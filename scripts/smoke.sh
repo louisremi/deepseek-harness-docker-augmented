@@ -13,6 +13,8 @@ image="${1:?usage: smoke.sh <image> [default|bwrap|ungoogled]}"
 variant="${2:-default}"
 case "${variant}" in default|bwrap|ungoogled) ;; *) echo "unknown variant ${variant}" >&2; exit 2 ;; esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/base-pin.sh
+. "${root}/scripts/base-pin.sh"
 suffix="${RANDOM}-$$"
 containers=()
 volumes=()
@@ -59,9 +61,9 @@ plugin_version() { jq -r --arg n "$1" '.dependencies[$n]' "${plugins}"; }
 plugin_enabled() { jq -e --arg n "$1" '.dshPlugins.enabled | index($n)' "${plugins}" >/dev/null; }
 
 # --- 1. upstream contract still holds ---------------------------------------
-base_ref="$(arg "BASE_${variant^^}")"
-base_tag="$(sed -n 's/^[^:]*:\([^@]*\)@sha256:.*/\1/p' <<<"${base_ref}")"
-expected_dsh="$(sed -E 's/-r[0-9]+(-[a-z]+\.[0-9]+)?$//' <<<"${base_tag}")"
+base_ref="$(base_pin "${variant^^}")"
+base_tag="$(base_tag_of "${base_ref}")"
+expected_dsh="$(base_dsh_version_of "${base_tag}")"
 actual_dsh="$(docker run --rm "${image}" --version 2>/dev/null | tail -n1)"
 [[ "${actual_dsh}" == "${expected_dsh}" ]] || fail "dsh --version: expected ${expected_dsh}, got ${actual_dsh}"
 pass "dsh ${actual_dsh} (${variant} variant, base ${base_tag})"
@@ -113,6 +115,11 @@ run '
   ! grep -q "SameSite=Strict" "$f"
 ' || fail "session cookie is not SameSite=Lax in compiled output"
 pass "SameSite=Lax present in dsh-host-authentication-token"
+run '
+  f=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js
+  test "$(grep -c "deepseek-harness-augmented: cross-site page loads" "$f")" = 1
+' || fail "cross-site page-load patch missing from dsh-client-connection"
+pass "cross-site page-load patch present in dsh-client-connection"
 
 # --- 4. tools ----------------------------------------------------------------
 gh_v="$(arg GH_VERSION)"; yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"
@@ -374,6 +381,32 @@ pass "dsh web: unauthenticated 401, token exchange sets ${set_cookie#*: }"
 code="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${cookie_jar}" "http://127.0.0.1:${port}/")"
 [[ "${code}" == 200 ]] || fail "authenticated GET / returned ${code}"
 pass "dsh web: authenticated GET / returns 200"
+
+# The cross-site page-load patch (Dockerfile; README, item 1). A top-level page
+# load from another site (PWA launch, link from another site) reaches the app;
+# every other cross-site request keeps dsh's 403.
+fence() {  # fence <path> [curl args...]; prints the status code
+  local path="$1"; shift
+  curl --silent --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}${path}"
+}
+page_load=(--header 'Sec-Fetch-Site: cross-site' --header 'Sec-Fetch-Mode: navigate' --header 'Sec-Fetch-Dest: document')
+fence_expect() {  # fence_expect <want> <label> <path> [curl args...]
+  local want="$1" label="$2" path="$3" got; shift 3
+  got="$(fence "${path}" "$@")"
+  [[ "${got}" == "${want}" ]] || fail "cross-site fence: ${label} returned ${got}, expected ${want}"
+}
+fence_expect 200 "signed-in page load of /" / --cookie "${cookie_jar}" "${page_load[@]}"
+fence_expect 401 "signed-out page load of /" / "${page_load[@]}"
+fence_expect 403 "page load of /api/download.file" /api/download.file --cookie "${cookie_jar}" "${page_load[@]}"
+fence_expect 403 "page load of /connect" /connect "${page_load[@]}"
+fence_expect 403 "form POST to /" / --request POST --cookie "${cookie_jar}" "${page_load[@]}"
+fence_expect 403 "fetch() of /" / --cookie "${cookie_jar}" --header 'Sec-Fetch-Site: cross-site' --header 'Sec-Fetch-Mode: cors' --header 'Sec-Fetch-Dest: empty'
+fence_expect 403 "iframe of /" / --cookie "${cookie_jar}" --header 'Sec-Fetch-Site: cross-site' --header 'Sec-Fetch-Mode: navigate' --header 'Sec-Fetch-Dest: iframe'
+fence_expect 403 "page load with a foreign Origin" / --cookie "${cookie_jar}" --header 'Origin: https://evil.example' "${page_load[@]}"
+fence_expect 403 "page load with an undeclared Host" / --cookie "${cookie_jar}" --header 'Host: evil.example' "${page_load[@]}"
+fence_expect 403 "WebSocket to /api/remote.mux" /api/remote.mux --cookie "${cookie_jar}" "${page_load[@]}" \
+  --header 'Connection: Upgrade' --header 'Upgrade: websocket' --header 'Sec-WebSocket-Version: 13' --header 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='
+pass "cross-site fence: a page load of / reaches the app (200 signed in, 401 signed out); /api, /connect, POST, fetch, iframe, foreign Origin/Host and WebSocket keep 403"
 
 logged "${main}" -q 'augmented: seeded' || fail "entrypoint did not seed the fresh volume"
 # Runtime proof that dsh-always-on loaded: its route answers 400 (missing

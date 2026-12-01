@@ -24,11 +24,43 @@ ships here as a plugin you can switch on (below).
 
 ## What's added on top of upstream
 
-**1. SameSite=Lax session cookie** (all variants). With `Strict`, an installed
-Android PWA can't log in, because it launches through an intent-initiated
-navigation. The value is compiled into dsh, so a guarded build-time patch
-rewrites it: an upstream change fails the build instead of shipping an
-unpatched image.
+**1. Two patches for a remote browser** (all variants). Both sit in code
+compiled into dsh (the cookie's `SameSite` value; the request-source fence),
+so guarded build-time patches make the changes, and an upstream change fails
+the build instead of shipping an unpatched image.
+
+- **SameSite=Lax session cookie.** With `Strict`, an installed Android PWA
+  can't log in, because it launches through an intent-initiated navigation.
+- **Cross-site page loads are admitted.** Since dsh 0.2.3, a request the
+  browser marks `Sec-Fetch-Site: cross-site` gets a bare `403 forbidden` on
+  every route, before sign-in, with no setting to change it (`--trusted-host`
+  does not help). Launching the installed PWA, following a link to the Harness
+  from another site, and returning from a sign-in provider on another site
+  are all such requests, so they ended on a black page reading `forbidden`,
+  while the same address typed into the browser worked. dsh 0.2.2 checked only
+  `/api` and `/connect`. The patch admits only a **top-level page load**: a
+  `GET`/`HEAD` in a tab or window (`Sec-Fetch-Mode: navigate`,
+  `Sec-Fetch-Dest: document`) outside `/api` and `/connect`. dsh still checks
+  the Host and the `Origin`, still asks for a session, and still refuses every
+  other cross-site request: a form post, a `fetch()`, a frame, a WebSocket,
+  and anything under `/api` or `/connect`.
+
+  **What it costs:** another site can make your browser open a page of your
+  Harness, as any link can. It cannot read the page, and every action the app
+  takes goes through `/api`, which stays closed to it. A plugin route that
+  changes something on a plain `GET` page load could be triggered that way;
+  none that ships in this image does (the closest: dsh-oidc-login's
+  `/auth/logout` can sign you out). The build compares dsh's own check,
+  unpatched and patched, over ~3.4 million requests and fails if anything
+  else changed ([scripts/test-dsh-fence.mjs](scripts/test-dsh-fence.mjs)).
+
+  This is a deliberate deviation from dsh, reported upstream in
+  [runzhliu/deepseek-harness-docker#52](https://github.com/runzhliu/deepseek-harness-docker/issues/52)
+  (the software repository, `deepseek-ai/deepseek-harness`, has issues
+  disabled). When a dsh release admits these page loads itself, the patch is
+  removed: the build's test reports it, and
+  [docs/agent/bump-upstream.md](docs/agent/bump-upstream.md) lists everything
+  to delete.
 
 **2. dsh plugins**, pre-installed in the `web` profile:
 
@@ -318,6 +350,11 @@ to follow, all verified on Unraid with `user: "99:100"`:
   `["web", "--patch", "/opt/deepseek-harness/web.cordis.patch.yml", "--no-open", "--trusted-host", "<public name>"]`.
   Since dsh 0.2.3 an undeclared name gets **403 on every route**, including
   the sign-in routes of dsh-oidc-login (before, only some routes checked it).
+  A `forbidden` page *with* the name declared is a different check, the
+  cross-site refusal. Inside the container,
+  `curl -o /dev/null -w '%{http_code}\n' -H 'Sec-Fetch-Site: cross-site' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' http://127.0.0.1:3080/`
+  answers 401 on this image (a page load is admitted, then asks for sign-in)
+  and 403 on an older or a plain upstream one (item 1 above).
 - **`DSH_DESKTOP_ENABLED=0`** turns off Xvfb, Chromium and noVNC, so ports 6080
   and 9222 never listen and [compose.yaml](compose.yaml)'s healthcheck stays
   unhealthy. Probe the web port alone:

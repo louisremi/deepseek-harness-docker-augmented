@@ -11,7 +11,8 @@
 #
 # Upstream's -market variant is deliberately not derived: dshmarket ships here
 # as a (disabled) profile plugin instead. On top of each base we add only:
-#   1. the SameSite=Lax session-cookie patch (guarded);
+#   1. two guarded patches for remote browsers: the SameSite=Lax session
+#      cookie, and cross-site page loads through dsh's request-source fence;
 #   2. developer tooling: apt tools, release binaries, npm CLIs and a Python
 #      venv (README.md "Developer tools"; AI CLIs are out of scope), on top of
 #      what upstream already ships;
@@ -102,6 +103,26 @@ RUN set -eux; \
     grep -q 'HttpOnly; SameSite=Lax' "$f" \
       || { echo "PATCH GUARD: session cookie string not found in dsh-host-authentication-token; upstream changed it" >&2; exit 1; }; \
     ! grep -q 'SameSite=Strict' "$f"
+
+# ---------- Patch: cross-site page loads -------------------------------------
+# The other half of the PWA path above. Since dsh 0.2.3 a request the browser
+# marks `Sec-Fetch-Site: cross-site` gets a bare 403 on every route, the page
+# itself included (0.2.2 checked only /api and /connect). Launching the
+# installed PWA, following a link from another site and returning from a
+# sign-in provider on another site are all such requests. The patch admits
+# only a top-level GET/HEAD page load (Sec-Fetch-Mode: navigate, Sec-Fetch-Dest:
+# document) outside /api and /connect; the Host and Origin checks and every
+# other cross-site refusal stay (why and what it costs: README, item 1).
+# test-dsh-fence.mjs first compares dsh's own fence, unpatched and patched,
+# over ~3.4M requests: the build fails if anything else changes. The patch
+# fails the build if upstream changes a line it relies on.
+COPY scripts/patch-dsh-fence.mjs scripts/test-dsh-fence.mjs /usr/local/lib/deepseek-harness-augmented/
+RUN set -eux; \
+    f="${DSH_MODULES}/dsh-client-connection/lib/index.js"; \
+    node /usr/local/lib/deepseek-harness-augmented/test-dsh-fence.mjs "$f"; \
+    node /usr/local/lib/deepseek-harness-augmented/patch-dsh-fence.mjs "$f"; \
+    test "$(grep -c 'deepseek-harness-augmented: cross-site page loads' "$f")" = 1; \
+    node --input-type=module -e "await import('$f')"
 
 # ---------- Debian developer packages ---------------------------------------
 # Upstream (node:24-trixie = buildpack-deps) already provides git, curl, wget,
@@ -287,11 +308,11 @@ CMD ["web", "--patch", "/opt/deepseek-harness/web.cordis.patch.yml", "--no-open"
 ARG IMAGE_VERSION=dev
 ARG IMAGE_REVISION=unknown
 LABEL org.opencontainers.image.title="DeepSeek Harness, augmented (${VARIANT})" \
-      org.opencontainers.image.description="runzhliu/deepseek-harness (${VARIANT} variant) with a SameSite=Lax session cookie, developer tooling, pre-installed dsh plugins and a model-facing AGENTS.md" \
+      org.opencontainers.image.description="runzhliu/deepseek-harness (${VARIANT} variant) with a SameSite=Lax session cookie, cross-site page loads admitted, developer tooling, pre-installed dsh plugins and a model-facing AGENTS.md" \
       org.opencontainers.image.source="https://github.com/louisremi/deepseek-harness-docker-augmented" \
       org.opencontainers.image.url="https://github.com/louisremi/deepseek-harness-docker-augmented" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.revision="${IMAGE_REVISION}" \
       io.github.louisremi.deepseek-harness-augmented.variant="${VARIANT}" \
-      io.github.louisremi.deepseek-harness-augmented.patches="samesite-lax"
+      io.github.louisremi.deepseek-harness-augmented.patches="samesite-lax,cross-site-page-loads"

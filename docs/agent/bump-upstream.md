@@ -79,6 +79,51 @@ exemption, is a human decision. Disabled plugins get an exemption
 automatically (`PLUGIN NOTICE` in the log); that is expected, not a failure.
 - Never add `chmod u+s` to make it pass.
 
+### `PATCH GUARD: …dsh-client-connection/lib/index.js: …` or `test-dsh-fence:` failures
+
+The cross-site page-load patch (`scripts/patch-dsh-fence.mjs`) or its test
+(`scripts/test-dsh-fence.mjs`) no longer fits the new dsh. Reproduce without
+Docker on the npm package of the new version:
+
+```bash
+v=<new dsh version, e.g. 0.2.4>
+curl -fsSL "https://registry.npmjs.org/@deepseek-ai/dsh-client-connection/-/dsh-client-connection-$v.tgz" | tar -xz -C "$TMPDIR"
+node scripts/test-dsh-fence.mjs "$TMPDIR/package/lib/index.js"
+```
+
+- **`expected exactly one … line, found 0`:** upstream rewrote the fence. Read
+  the new `isTrustedApiRequest` and its callers. If the only change is
+  formatting or naming, update the anchors in `patch-dsh-fence.mjs` and keep
+  the helper's conditions identical. If the fence now decides differently
+  (new conditions, a different place, other paths), **stop and report**: the
+  patch must be redesigned and that is a human decision.
+- **`unpatched dsh no longer refuses the PWA launch`:** upstream now admits
+  cross-site page loads itself. Good news: open a PR that removes everything
+  carrying this patch. Do not just delete the assertion. The set is:
+  - the Dockerfile step ("Patch: cross-site page loads"): its `COPY`, its
+    `RUN`, and the two `#   1.` bullet lines in the header comment;
+  - `scripts/patch-dsh-fence.mjs` and `scripts/test-dsh-fence.mjs`, and their
+    two lines in `.dockerignore`;
+  - `scripts/static-check.sh`: `fence_patch`, its `check` line, the two
+    `node --check` lines, and the `--online` `fence_test` step with its
+    `check` line (`fence_patch` greps the Dockerfile, so it fails otherwise);
+  - `scripts/smoke.sh`: the "cross-site page-load patch present" block, the
+    "cross-site fence" block, and its `pass` line;
+  - `scripts/write-manifest.sh`: its `grep -o 'deepseek-harness-augmented:
+    cross-site page loads'` line — the step runs under `set -euo pipefail`,
+    so leaving it fails the image build with no match;
+  - the `patches=` LABEL and the `description=` LABEL in the Dockerfile;
+  - `README.md` (item 1's second half, and the troubleshooting probe that
+    tells a 401 from a 403), `AGENTS.md` (item 1, the Map rows, and the
+    "stays narrow, tested and guarded" invariant), and this playbook's
+    `PATCH GUARD: …dsh-client-connection…` section;
+  - issue #238.
+- **`changed a decision it must not`:** the patch now changes something it
+  must not (a request it was never meant to admit). **Never** relax the test
+  to make the build pass. Stop and report, quoting the first failing request.
+- **`fence regions not found`:** the module was reorganised so the test cannot
+  load the fence on its own; update the region markers in `loadFence()` only.
+
 ### `PATCH GUARD: session cookie string not found in dsh-host-authentication-token`
 
 The browser login cookie (the one `/?token=` mints) is not where the step
