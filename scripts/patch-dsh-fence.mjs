@@ -43,14 +43,15 @@ const API_PATH = '/api';
 const CONNECT_PATH = '/connect';
 const RESERVED_PATHS = [API_PATH, CONNECT_PATH];
 
-// Lines the patch relies on. Each must appear exactly once.
+// Lines the patch relies on. Each must appear exactly once: CROSS_SITE_CHECK
+// is dsh's own line, PATCHED_CROSS_SITE_CHECK is what replaces it.
 const CROSS_SITE_CHECK = '\tif (header(request.headers, "sec-fetch-site") === "cross-site") return false;';
 const TRUST_FN = 'function isTrustedApiRequest(request, trustedHosts, bindHost, protocol = "http:") {';
 const HEADER_FN = 'function header(headers, name) {';
 const API_PATH_LINE = `const API_PATH = "${API_PATH}";`;
 const CONNECT_PATH_LINE = `const CONNECT_PATH = "${CONNECT_PATH}";`;
 
-const PATCHED_CHECK = '\tif (header(request.headers, "sec-fetch-site") === "cross-site" && !isAugmentedPageLoad(request)) return false;';
+const PATCHED_CROSS_SITE_CHECK = '\tif (header(request.headers, "sec-fetch-site") === "cross-site" && !isAugmentedPageLoad(request)) return false;';
 
 // The list as it appears in the helper's loop: `"/api", "/connect"`.
 const RESERVED_LIST = RESERVED_PATHS.map((path) => JSON.stringify(path)).join(', ');
@@ -98,8 +99,8 @@ export function patchFence(source) {
     if (n !== 1) throw new Error(`expected exactly one ${label} line, found ${n}: upstream changed the fence`);
   }
   if (source.includes('isAugmentedPageLoad')) throw new Error('isAugmentedPageLoad already defined');
-  const patched = source.replace(CROSS_SITE_CHECK, PATCHED_CHECK).replace(TRUST_FN, `${HELPER}${TRUST_FN}`);
-  if (count(patched, PATCHED_CHECK) !== 1 || count(patched, CROSS_SITE_CHECK) !== 0 || count(patched, MARK) !== 1) {
+  const patched = source.replace(CROSS_SITE_CHECK, PATCHED_CROSS_SITE_CHECK).replace(TRUST_FN, `${HELPER}${TRUST_FN}`);
+  if (count(patched, PATCHED_CROSS_SITE_CHECK) !== 1 || count(patched, CROSS_SITE_CHECK) !== 0 || count(patched, MARK) !== 1) {
     throw new Error('patch did not apply cleanly');
   }
   return patched;
