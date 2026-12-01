@@ -18,7 +18,8 @@ kernels without Landlock; runzhliu/deepseek-harness-docker#35) and `ungoogled`
    reaches a remote Harness (the Android PWA launch path needs both): the
    session cookie rewritten from **`SameSite=Strict` to `SameSite=Lax`**, and
    **cross-site top-level page loads** let through the request-source fence
-   (`scripts/patch-dsh-fence.mjs`; 0.2.3 refuses them on every route);
+   (`scripts/patch-dsh-fence.mjs`; 0.2.3 refuses them on every route, reported
+   as runzhliu/deepseek-harness-docker#52);
 2. **developer tooling**: apt tools, release binaries (gh, yq, fzf, atuin),
    npm CLIs and a Python library venv, listed with what each does in the
    "Developer tools" section of `README.md` (AI CLIs are out of scope);
@@ -56,7 +57,7 @@ short; do not put repository instructions there.
 | `tools/dsh-plugins/package.json` | dsh plugins of the seed profile (exact pins) and which start enabled (`dshPlugins.enabled`). Not an npm project. |
 | `tools/npm/package.json` + `package-lock.json` | npm CLIs (exact versions) and the `allowScripts` install-script policy. |
 | `tools/python/requirements.txt` | Python libraries (exact `==` pins, wheels only). |
-| `scripts/patch-dsh-fence.mjs` | Build-time: the cross-site page-load patch of `dsh-client-connection` (one guarded text replacement; `PATCH GUARD:` on any upstream change). |
+| `scripts/patch-dsh-fence.mjs` | Build-time: the cross-site page-load patch of `dsh-client-connection` (two guarded text replacements; `PATCH GUARD:` on any upstream change). |
 | `scripts/test-dsh-fence.mjs` | Its test: runs dsh's own fence unpatched and patched over ~3.4M requests and fails if any decision other than a cross-site top-level page load outside `/api` and `/connect` changes. Run by the build (on the base's file) and by `static-check.sh --online` (on npm). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules, README the why. |

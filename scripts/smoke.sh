@@ -380,7 +380,7 @@ code="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${
 [[ "${code}" == 200 ]] || fail "authenticated GET / returned ${code}"
 pass "dsh web: authenticated GET / returns 200"
 
-# The cross-site page-load patch (Dockerfile; README, item 2). A top-level page
+# The cross-site page-load patch (Dockerfile; README, item 1). A top-level page
 # load from another site (PWA launch, link from another site) reaches the app;
 # every other cross-site request keeps dsh's 403.
 fence() {  # fence <path> [curl args...]; prints the status code

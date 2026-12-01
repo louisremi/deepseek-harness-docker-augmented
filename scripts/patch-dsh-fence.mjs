@@ -1,6 +1,6 @@
 // Build-time patch: let a top-level page load from another site through dsh's
 // request-source fence (Dockerfile "Patch: cross-site page loads"; why:
-// README "What's added on top of upstream", item 2).
+// README "What's added on top of upstream", item 1).
 //
 //   node patch-dsh-fence.mjs <dsh-client-connection/lib/index.js>
 //
@@ -18,10 +18,17 @@
 // Everything else is untouched: the Host check (DNS rebinding), the Origin
 // check, and the cross-site refusal for every other request.
 //
-// The edit is one guarded text replacement in compiled output, like the
-// SameSite=Lax patch: if upstream changes any line it relies on, the build
+// The edit is two guarded text replacements in compiled output (the check
+// line, and the helper inserted before isTrustedApiRequest), like the
+// SameSite=Lax patch: if upstream changes any line they rely on, the build
 // fails instead of shipping an unpatched or half-patched image. The module
 // also exports patchFence() for scripts/test-dsh-fence.mjs.
+//
+// Reported upstream in runzhliu/deepseek-harness-docker#52 (the software
+// repo, deepseek-ai/deepseek-harness, has issues disabled). A dsh release
+// that admits top-level page loads itself makes this patch removable;
+// test-dsh-fence.mjs reports that case, and docs/agent/bump-upstream.md has
+// the steps.
 
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';

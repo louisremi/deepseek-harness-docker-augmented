@@ -24,9 +24,10 @@ ships here as a plugin you can switch on (below).
 
 ## What's added on top of upstream
 
-**1. Two patches for a remote browser** (all variants). Both values are
-compiled into dsh, so guarded build-time patches change them: an upstream
-change fails the build instead of shipping an unpatched image.
+**1. Two patches for a remote browser** (all variants). Both sit in code
+compiled into dsh (the cookie's `SameSite` value; the request-source fence),
+so guarded build-time patches make the changes, and an upstream change fails
+the build instead of shipping an unpatched image.
 
 - **SameSite=Lax session cookie.** With `Strict`, an installed Android PWA
   can't log in, because it launches through an intent-initiated navigation.
@@ -52,6 +53,14 @@ change fails the build instead of shipping an unpatched image.
   `/auth/logout` can sign you out). The build compares dsh's own check,
   unpatched and patched, over ~3.4 million requests and fails if anything
   else changed ([scripts/test-dsh-fence.mjs](scripts/test-dsh-fence.mjs)).
+
+  This is a deliberate deviation from dsh, reported upstream in
+  [runzhliu/deepseek-harness-docker#52](https://github.com/runzhliu/deepseek-harness-docker/issues/52)
+  (the software repository, `deepseek-ai/deepseek-harness`, has issues
+  disabled). When a dsh release admits these page loads itself, the patch is
+  removed: the build's test reports it, and
+  [docs/agent/bump-upstream.md](docs/agent/bump-upstream.md) lists everything
+  to delete.
 
 **2. dsh plugins**, pre-installed in the `web` profile:
 
