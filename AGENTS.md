@@ -14,8 +14,11 @@ arg), each `FROM` the matching upstream image of the same release `<X-rN>`:
 kernels without Landlock; runzhliu/deepseek-harness-docker#35) and `ungoogled`
 (`<X-rN>-ungoogled.<U>`). On top of each base it adds only:
 
-1. the session cookie rewritten from **`SameSite=Strict` to `SameSite=Lax`**
-   (the Android PWA launch path needs it);
+1. two guarded patches to dsh's compiled code, both for the browser that
+   reaches a remote Harness (the Android PWA launch path needs both): the
+   session cookie rewritten from **`SameSite=Strict` to `SameSite=Lax`**, and
+   **cross-site top-level page loads** let through the request-source fence
+   (`scripts/patch-dsh-fence.mjs`; 0.2.3 refuses them on every route);
 2. **developer tooling**: apt tools, release binaries (gh, yq, fzf, atuin),
    npm CLIs and a Python library venv, listed with what each does in the
    "Developer tools" section of `README.md` (AI CLIs are out of scope);
@@ -48,11 +51,13 @@ short; do not put repository instructions there.
 
 | Path | Purpose |
 | --- | --- |
-| `Dockerfile` | The image (all variants). Base pins and contract assertions, Lax patch, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment. |
+| `Dockerfile` | The image (all variants). Base pins and contract assertions, Lax and cross-site page-load patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment. |
 | `agents/AGENTS.md` | Model-facing instructions baked at `$DSH_AGENTS_HOME`. Its `<!-- commands -->` table is smoke-tested. |
 | `tools/dsh-plugins/package.json` | dsh plugins of the seed profile (exact pins) and which start enabled (`dshPlugins.enabled`). Not an npm project. |
 | `tools/npm/package.json` + `package-lock.json` | npm CLIs (exact versions) and the `allowScripts` install-script policy. |
 | `tools/python/requirements.txt` | Python libraries (exact `==` pins, wheels only). |
+| `scripts/patch-dsh-fence.mjs` | Build-time: the cross-site page-load patch of `dsh-client-connection` (one guarded text replacement; `PATCH GUARD:` on any upstream change). |
+| `scripts/test-dsh-fence.mjs` | Its test: runs dsh's own fence unpatched and patched over ~3.4M requests and fails if any decision other than a cross-site top-level page load outside `/api` and `/connect` changes. Run by the build (on the base's file) and by `static-check.sh --online` (on npm). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules, README the why. |
 | `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, then execs upstream's entrypoint. |
@@ -84,6 +89,15 @@ short; do not put repository instructions there.
 - **Bases = upstream `default`, `-bwrap.N` and `-ungoogled.N` of one release,
   each pinned by tag and digest.** Never `-market.*`, never `latest`, never
   variants of different upstream releases (static-check enforces it).
+- **The cross-site page-load patch stays narrow, tested and guarded.** It
+  may only admit a cross-site request that is a top-level `GET`/`HEAD` page
+  load (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`, not an
+  upgrade) outside `/api` and `/connect`; the Host and Origin checks are never
+  touched. Widening it (another method, mode, destination or path, `/api`
+  above all) is a human decision. `test-dsh-fence.mjs` must run before the
+  patch in the build; never weaken its expectations to make a build pass. If
+  upstream itself stops refusing page loads, the test reports that the patch
+  may be obsolete: remove the patch in a PR rather than relaxing the test.
 - **The Lax patch stays, with its guard; the base contract stays asserted.**
   The Lax step asserts the cookie string exists. The contract step installs
   nothing: it asserts that the sandbox chain still prefers bwrap, that dsh

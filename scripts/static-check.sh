@@ -43,6 +43,14 @@ lax_patch() {
   grep -qF 's/HttpOnly; SameSite=Strict/HttpOnly; SameSite=Lax/' Dockerfile \
     && grep -qF "grep -q 'HttpOnly; SameSite=Lax'" Dockerfile
 }
+fence_patch() {
+  grep -qxF 'COPY scripts/patch-dsh-fence.mjs scripts/test-dsh-fence.mjs /usr/local/lib/deepseek-harness-augmented/' Dockerfile \
+    && grep -qF 'f="${DSH_MODULES}/dsh-client-connection/lib/index.js"' Dockerfile \
+    && grep -qF 'node /usr/local/lib/deepseek-harness-augmented/test-dsh-fence.mjs "$f"' Dockerfile \
+    && grep -qF 'node /usr/local/lib/deepseek-harness-augmented/patch-dsh-fence.mjs "$f"' Dockerfile \
+    && grep -qF "grep -c 'deepseek-harness-augmented: cross-site page loads'" Dockerfile \
+    && grep -qF 'PATCH GUARD:' scripts/patch-dsh-fence.mjs
+}
 agents_home() {
   grep -qF "grep -q '\"DSH_AGENTS_HOME\"'" Dockerfile \
     && grep -qE '^    DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents \\$' Dockerfile \
@@ -65,6 +73,7 @@ copy_sources_in_context() {
 }
 check "bubblewrap contract assertion (bwrap variant) + sandbox-chain guard present, no local install, no setuid" bwrap_contract
 check "SameSite=Lax patch + guard present" lax_patch
+check "cross-site page-load patch: test, then guarded patch, of dsh-client-connection" fence_patch
 check "model-facing AGENTS.md wired through DSH_AGENTS_HOME (with guard)" agents_home
 check "BASH_ENV script baked, wired and syntax-checked in the build; compose sets no TMPDIR" bash_env
 check "every COPY source is allowed by the .dockerignore allow-list" copy_sources_in_context
@@ -413,6 +422,8 @@ check "augmented-bash-env parses (bash -n)" bash -n scripts/augmented-bash-env
 check "refresh-checksums.py compiles" python3 -m py_compile scripts/refresh-checksums.py
 check "install-dsh-plugins.mjs parses" node --check scripts/install-dsh-plugins.mjs
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
+check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
+check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs
 
 if (( online )); then
   step "npm registry resolution"
@@ -459,6 +470,21 @@ if (( online )); then
     [[ "${remote}" == "${digest}" ]] || { echo "  ${tag} is ${remote:-unknown}, pinned ${digest}" >&2; return 1; }
   }
   check "pocket-id:<tag> still resolves to the pinned digest" pocket_id_registry_pin
+
+  step "cross-site page-load patch against the pinned dsh"
+  # The build runs the same test on the base image's file; this catches an
+  # upstream change before a build is spent on it.
+  fence_test() {
+    local version tmp rc=0
+    version="$(sed -n 's/^ARG BASE_DEFAULT=[^:]*:\([^@]*\)@.*/\1/p' Dockerfile | sed -E 's/-r[0-9]+$//')"
+    tmp="$(mktemp -d)"
+    { curl -fsSL "https://registry.npmjs.org/@deepseek-ai/dsh-client-connection/-/dsh-client-connection-${version}.tgz" \
+        | tar -xz -C "${tmp}" \
+        && node scripts/test-dsh-fence.mjs "${tmp}/package/lib/index.js"; } || rc=$?
+    rm -rf "${tmp}"
+    return "${rc}"
+  }
+  check "test-dsh-fence.mjs passes on dsh-client-connection of the pinned dsh" fence_test
 
   step "release binary checksums (download + cross-check)"
   check "checksums match downloads and upstream-published sums" python3 scripts/refresh-checksums.py --verify
