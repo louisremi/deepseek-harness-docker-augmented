@@ -67,6 +67,13 @@ const dests = [undefined, 'document', 'iframe', 'frame', 'embed', 'object', 'emp
 function pathname(url) {
   return new URL(url, 'http://dsh.invalid').pathname;
 }
+/**
+* The paths the patch is expected to keep fenced. Deliberately a second copy of
+* the patch's list, not an import: an independent copy is what lets this test
+* notice a wrong entry in the patch's. Importing it makes the test agree with
+* whatever the patch says, and a patch that dropped /connect from its list then
+* passes here (verified: the mutation survives).
+*/
 function reserved(url) {
   const p = pathname(url);
   return ['/api', '/connect'].some((r) => p === r || p.startsWith(`${r}/`));

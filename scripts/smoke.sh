@@ -13,6 +13,8 @@ image="${1:?usage: smoke.sh <image> [default|bwrap|ungoogled]}"
 variant="${2:-default}"
 case "${variant}" in default|bwrap|ungoogled) ;; *) echo "unknown variant ${variant}" >&2; exit 2 ;; esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/base-pin.sh
+. "${root}/scripts/base-pin.sh"
 suffix="${RANDOM}-$$"
 containers=()
 volumes=()
@@ -59,9 +61,9 @@ plugin_version() { jq -r --arg n "$1" '.dependencies[$n]' "${plugins}"; }
 plugin_enabled() { jq -e --arg n "$1" '.dshPlugins.enabled | index($n)' "${plugins}" >/dev/null; }
 
 # --- 1. upstream contract still holds ---------------------------------------
-base_ref="$(arg "BASE_${variant^^}")"
-base_tag="$(sed -n 's/^[^:]*:\([^@]*\)@sha256:.*/\1/p' <<<"${base_ref}")"
-expected_dsh="$(sed -E 's/-r[0-9]+(-[a-z]+\.[0-9]+)?$//' <<<"${base_tag}")"
+base_ref="$(base_pin "${variant^^}")"
+base_tag="$(base_tag_of "${base_ref}")"
+expected_dsh="$(base_dsh_version_of "${base_tag}")"
 actual_dsh="$(docker run --rm "${image}" --version 2>/dev/null | tail -n1)"
 [[ "${actual_dsh}" == "${expected_dsh}" ]] || fail "dsh --version: expected ${expected_dsh}, got ${actual_dsh}"
 pass "dsh ${actual_dsh} (${variant} variant, base ${base_tag})"

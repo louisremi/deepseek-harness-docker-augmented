@@ -11,6 +11,8 @@ set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "${root}" || exit 2
+# shellcheck source=scripts/base-pin.sh
+. "${root}/scripts/base-pin.sh"
 online=0
 [[ "${1:-}" == "--online" ]] && online=1
 failures=0
@@ -476,7 +478,7 @@ if (( online )); then
   # upstream change before a build is spent on it.
   fence_test() {
     local version tmp rc=0
-    version="$(sed -n 's/^ARG BASE_DEFAULT=[^:]*:\([^@]*\)@.*/\1/p' Dockerfile | sed -E 's/-r[0-9]+$//')"
+    version="$(base_dsh_version_of "$(base_tag_of "$(base_pin DEFAULT)")")"
     tmp="$(mktemp -d)"
     { curl -fsSL "https://registry.npmjs.org/@deepseek-ai/dsh-client-connection/-/dsh-client-connection-${version}.tgz" \
         | tar -xz -C "${tmp}" \

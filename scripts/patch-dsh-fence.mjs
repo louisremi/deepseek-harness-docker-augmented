@@ -35,16 +35,25 @@ import { pathToFileURL } from 'node:url';
 
 const MARK = 'deepseek-harness-augmented: cross-site page loads';
 
+// The two path prefixes that keep dsh's full check. Named once: the anchors
+// below prove dsh still mounts its API and its launch-token exchange there,
+// and the helper's list is generated from these names, so adding one is a
+// single edit. test-dsh-fence.mjs keeps its own copy on purpose (see there).
+const API_PATH = '/api';
+const CONNECT_PATH = '/connect';
+const RESERVED_PATHS = [API_PATH, CONNECT_PATH];
+
 // Lines the patch relies on. Each must appear exactly once.
-const CHECK = '\tif (header(request.headers, "sec-fetch-site") === "cross-site") return false;';
+const CROSS_SITE_CHECK = '\tif (header(request.headers, "sec-fetch-site") === "cross-site") return false;';
 const TRUST_FN = 'function isTrustedApiRequest(request, trustedHosts, bindHost, protocol = "http:") {';
 const HEADER_FN = 'function header(headers, name) {';
-// The two path prefixes that keep the full check are literals below; these
-// assert dsh still mounts its API and launch-token exchange there.
-const API_PATH = 'const API_PATH = "/api";';
-const CONNECT_PATH = 'const CONNECT_PATH = "/connect";';
+const API_PATH_LINE = `const API_PATH = "${API_PATH}";`;
+const CONNECT_PATH_LINE = `const CONNECT_PATH = "${CONNECT_PATH}";`;
 
 const PATCHED_CHECK = '\tif (header(request.headers, "sec-fetch-site") === "cross-site" && !isAugmentedPageLoad(request)) return false;';
+
+// The list as it appears in the helper's loop: `"/api", "/connect"`.
+const RESERVED_LIST = RESERVED_PATHS.map((path) => JSON.stringify(path)).join(', ');
 
 const HELPER = `/**
 * ${MARK} (build-time patch, not upstream code).
@@ -64,7 +73,7 @@ function isAugmentedPageLoad(request) {
 	} catch {
 		return false;
 	}
-	for (const reserved of ["/api", "/connect"]) if (pathname === reserved || pathname.startsWith(\`\${reserved}/\`)) return false;
+	for (const reserved of [${RESERVED_LIST}]) if (pathname === reserved || pathname.startsWith(\`\${reserved}/\`)) return false;
 	return true;
 }
 `;
@@ -79,18 +88,18 @@ function count(source, needle) {
 export function patchFence(source) {
   if (source.includes(MARK)) throw new Error('already patched');
   for (const [label, needle] of [
-    ['cross-site check', CHECK],
+    ['cross-site check', CROSS_SITE_CHECK],
     ['isTrustedApiRequest', TRUST_FN],
     ['header()', HEADER_FN],
-    ['API_PATH = "/api"', API_PATH],
-    ['CONNECT_PATH = "/connect"', CONNECT_PATH],
+    [`API_PATH = "${API_PATH}"`, API_PATH_LINE],
+    [`CONNECT_PATH = "${CONNECT_PATH}"`, CONNECT_PATH_LINE],
   ]) {
     const n = count(source, needle);
     if (n !== 1) throw new Error(`expected exactly one ${label} line, found ${n}: upstream changed the fence`);
   }
   if (source.includes('isAugmentedPageLoad')) throw new Error('isAugmentedPageLoad already defined');
-  const patched = source.replace(CHECK, PATCHED_CHECK).replace(TRUST_FN, `${HELPER}${TRUST_FN}`);
-  if (count(patched, PATCHED_CHECK) !== 1 || count(patched, CHECK) !== 0 || count(patched, MARK) !== 1) {
+  const patched = source.replace(CROSS_SITE_CHECK, PATCHED_CHECK).replace(TRUST_FN, `${HELPER}${TRUST_FN}`);
+  if (count(patched, PATCHED_CHECK) !== 1 || count(patched, CROSS_SITE_CHECK) !== 0 || count(patched, MARK) !== 1) {
     throw new Error('patch did not apply cleanly');
   }
   return patched;

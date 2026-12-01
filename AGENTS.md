@@ -66,6 +66,7 @@ short; do not put repository instructions there.
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
 | `scripts/write-manifest.sh` | Produces `/opt/devtools/MANIFEST.txt`, the inventory used to skip no-op weekly publishes. |
+| `scripts/base-pin.sh` | Sourced by `static-check.sh` and `smoke.sh`: reads a base image pin out of the Dockerfile and the dsh version it names (`base_pin`, `base_tag_of`, `base_dsh_version_of`). |
 | `scripts/tag-scheme.sh` | Image name, tag suffix, variants and moving tags, defined once (sourced by `next-tag.sh`, `release-plan.sh` and `ci.yml`). |
 | `scripts/next-tag.sh` | Computes the next release tag `<X-rN>-augmented.<N>`. |
 | `scripts/release-plan.sh` | Publish decision, release-tag validation and per-variant tags, used by `ci.yml` (offline-tested by `static-check.sh`). |
