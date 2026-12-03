@@ -20,7 +20,7 @@ kernels without Landlock; runzhliu/deepseek-harness-docker#35) and `ungoogled`
    **cross-site top-level page loads** let through the request-source fence
    (`scripts/patch-dsh-fence.mjs`; 0.2.3 refuses them on every route, reported
    as runzhliu/deepseek-harness-docker#52);
-2. **developer tooling**: apt tools, release binaries (gh, yq, fzf, atuin),
+2. **developer tooling**: apt tools, release binaries (gh, yq, fzf, atuin, glab),
    npm CLIs and a Python library venv, listed with what each does in the
    "Developer tools" section of `README.md` (AI CLIs are out of scope);
 3. **dsh plugins** in a seed `web` profile: `@louisremi/dsh-always-on`

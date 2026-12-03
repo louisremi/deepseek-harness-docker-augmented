@@ -30,7 +30,7 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 | --- | --- |
 | Search | `rg` (ripgrep), `fd`, `fzf`, `grep` |
 | Files & data | `bat`, `tree`, `jq`, `yq` (Mike Farah's YAML/JSON/XML processor), `file`, `zip`, `unzip`, `rsync` |
-| Version control | `git`, `gh` (GitHub CLI) |
+| Version control | `git`, `gh` (GitHub CLI), `glab` (GitLab CLI) |
 | Shell & editing | `tmux`, `nano`, `shellcheck`, `atuin` (no shell integration configured) |
 | Network | `curl`, `wget`, `dig`, `ip`, `ss`, `ssh` |
 | Processes & debugging | `htop`, `ps`, `lsof`, `strace` |

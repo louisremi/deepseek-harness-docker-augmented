@@ -122,15 +122,16 @@ run '
 pass "cross-site page-load patch present in dsh-client-connection"
 
 # --- 4. tools ----------------------------------------------------------------
-gh_v="$(arg GH_VERSION)"; yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"
+gh_v="$(arg GH_VERSION)"; yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"; glab_v="$(arg GLAB_VERSION)"
 run "
   export HOME=/tmp
   gh --version | sed -n 1p | grep -F ' ${gh_v} '
   yq --version | grep -F '${yq_v}'
   test \"\$(fzf --version | awk '{print \$1}')\" = '${fzf_v}'
   atuin --version | grep -F '${atuin_v}'
+  test \"\$(XDG_CONFIG_HOME=\"\$(mktemp -d)\" glab --version | awk '{print \$2}')\" = '${glab_v}'
 " >/dev/null || fail "release binaries"
-pass "gh ${gh_v}, yq ${yq_v}, fzf ${fzf_v}, atuin ${atuin_v}"
+pass "gh ${gh_v}, yq ${yq_v}, fzf ${fzf_v}, atuin ${atuin_v}, glab ${glab_v}"
 
 # Every command the model-facing AGENTS.md promises must resolve.
 mapfile -t promised < <(sed -n '/^<!-- commands:/,/^<!-- \/commands -->/p' "${root}/agents/AGENTS.md" \

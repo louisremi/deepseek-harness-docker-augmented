@@ -99,6 +99,11 @@ def _yq_published(v: str, arch: str, url: str) -> str | None:
     return None
 
 
+def _glab_published(v: str, arch: str, url: str) -> str | None:
+    text = fetch(f"https://gitlab.com/gitlab-org/cli/-/releases/v{v}/downloads/checksums.txt").decode()
+    return sums_file_lookup(text, url.rsplit("/", 1)[-1])
+
+
 ATUIN_TARGET = {"amd64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"}
 
 TOOLS = [
@@ -125,6 +130,12 @@ TOOLS = [
         "atuinsh/atuin",
         lambda v, a: f"https://github.com/atuinsh/atuin/releases/download/v{v}/atuin-{ATUIN_TARGET[a]}.tar.gz",
         _atuin_published,
+    ),
+    Tool(
+        "GLAB",
+        "gitlab-org/cli",
+        lambda v, a: f"https://gitlab.com/gitlab-org/cli/-/releases/v{v}/downloads/glab_{v}_linux_{a}.tar.gz",
+        _glab_published,
     ),
 ]
 

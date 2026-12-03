@@ -102,8 +102,8 @@
       versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<prerelease>(?:alpha|beta|rc)\\.\\d+))?-r(?<build>\\d+)-ungoogled\\.(?<revision>\\d+)$',
     },
     {
-      description: 'GitHub release tags are v-prefixed',
-      matchDatasources: ['github-releases'],
+      description: 'GitHub/GitLab release tags are v-prefixed',
+      matchDatasources: ['github-releases', 'gitlab-releases'],
       extractVersion: '^v(?<version>\\d.*)$',
     },
     {
@@ -116,7 +116,7 @@
       description: 'Release binaries: refresh per-arch sha256 ARGs in the same commit',
       matchManagers: ['custom.regex'],
       matchFileNames: ['Dockerfile'],
-      matchDatasources: ['github-releases'],
+      matchDatasources: ['github-releases', 'gitlab-releases'],
       postUpgradeTasks: {
         commands: ['python3 scripts/refresh-checksums.py --tool {{{depName}}}'],
         fileFilters: ['Dockerfile'],
