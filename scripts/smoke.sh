@@ -123,7 +123,7 @@ run '
 pass "cross-site page-load patch present in dsh-client-connection"
 
 # --- 4. tools ----------------------------------------------------------------
-gh_v="$(arg GH_VERSION)"; yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"; glab_v="$(arg GLAB_VERSION)"
+gh_v="$(arg GH_VERSION)"; yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"; glab_v="$(arg GLAB_VERSION)"; ocr_v="$(arg OCR_VERSION)"
 run "
   export HOME=/tmp
   gh --version | sed -n 1p | grep -F ' ${gh_v} '
@@ -131,8 +131,32 @@ run "
   test \"\$(fzf --version | awk '{print \$1}')\" = '${fzf_v}'
   atuin --version | grep -F '${atuin_v}'
   test \"\$(XDG_CONFIG_HOME=\"\$(mktemp -d)\" glab --version | awk '{print \$2}')\" = '${glab_v}'
+  ocr --version | grep -F 'v${ocr_v}'
 " >/dev/null || fail "release binaries"
-pass "gh ${gh_v}, yq ${yq_v}, fzf ${fzf_v}, atuin ${atuin_v}, glab ${glab_v}"
+pass "gh ${gh_v}, yq ${yq_v}, fzf ${fzf_v}, atuin ${atuin_v}, glab ${glab_v}, ocr ${ocr_v}"
+
+# OCR's delegation mode is the supported path: it selects the files and rules,
+# the agent's own model does the review. Prove it works under the production
+# hardening (read-only rootfs, noexec /tmp, writable workspace only) and that
+# it writes no config to $HOME (it needs none).
+run '
+  set -e
+  export HOME=/tmp
+  rm -rf /workspace/ocr-smoke
+  mkdir -p /workspace/ocr-smoke && cd /workspace/ocr-smoke
+  git init -q
+  git config user.email smoke@example.invalid
+  git config user.name smoke
+  printf "package main\n" > main.go
+  git add main.go && git commit -qm init
+  printf "package main\n\nvar _ = 1\n" > main.go
+  ocr delegate preview --format json > /tmp/ocr-preview.json
+  jq -e ".mode == \"workspace\" and .reviewable_count == 1 and .reviewable_files[0].path == \"main.go\"" /tmp/ocr-preview.json >/dev/null
+  ocr delegate rule --format json main.go > /tmp/ocr-rules.json
+  jq -e ".groups | length > 0" /tmp/ocr-rules.json >/dev/null
+  test ! -e /tmp/.opencodereview
+' >/dev/null || fail "ocr delegate mode"
+pass "ocr delegate preview/rule work under the hardened runtime (read-only rootfs, noexec /tmp), no config writes"
 
 # Every command the model-facing AGENTS.md promises must resolve.
 mapfile -t promised < <(sed -n '/^<!-- commands:/,/^<!-- \/commands -->/p' "${root}/agents/AGENTS.md" \
@@ -319,6 +343,23 @@ if [[ "${variant}" == bwrap ]]; then
   [[ "$(cage "${proj}" 'cat "$TMPDIR/caged"; test ! -e /tmp/gone && echo fresh-tmp')" == $'caged\nfresh-tmp' ]] \
     || fail "a file written to \$TMPDIR in one bwrap cage is not visible in the next"
   pass "bwrap cage: TMPDIR=<project>/.tmp is writable and survives the next cage (its /tmp does not)"
+
+  # OCR delegate mode inside the agent's cage: read-only / (HOME=/workspace is
+  # therefore read-only), a fresh /tmp, only the project writable. It writes
+  # no config and needs no key, so it works exactly as an agent would run it.
+  in_scratch / sh -c "mkdir -p ${proj}/ocr && cd ${proj}/ocr && git init -q \
+    && git config user.email smoke@example.invalid && git config user.name smoke \
+    && printf 'package main\n' > main.go && git add main.go && git commit -qm init \
+    && printf 'package main\n\nvar _ = 1\n' > main.go"
+  got="$(cage "${proj}/ocr" '
+    set -e
+    ocr delegate preview --format json | jq -e ".mode == \"workspace\" and .reviewable_count == 1" >/dev/null
+    ocr delegate rule --format json main.go | jq -e ".groups | length > 0" >/dev/null
+    test ! -e /workspace/.opencodereview
+    echo delegate-ok
+  ')" || fail "ocr delegate mode failed inside the bwrap cage"
+  [[ "${got}" == delegate-ok ]] || fail "ocr delegate mode in the bwrap cage printed '${got}'"
+  pass "ocr delegate mode works in the bwrap cage (read-only HOME/root, fresh /tmp, no config writes)"
 fi
 
 # --- 7. seed profile ----------------------------------------------------------

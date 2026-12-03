@@ -132,7 +132,10 @@ disable seeding.
 upstream already ships (git, curl, wget, jq, ripgrep, zip, unzip, rsync,
 ssh, gcc/make, ImageMagick, Chromium, pnpm). Upstream's `dsh`, `node`,
 `python3` and `pnpm` keep PATH precedence; everything below is appended.
-AI coding-agent CLIs are out of scope on purpose.
+AI coding-agent CLIs are out of scope on purpose. The one LLM-backed tool is
+`ocr` (OpenCodeReview): it is a code-review CLI, installed in **delegation
+mode**, where the agent's own model performs the review, so the image carries
+no provider configuration and no API key.
 
 _Debian packages_ (apt; the browser needs the emoji font):
 
@@ -164,6 +167,20 @@ _Release binaries_, sha256-pinned per architecture:
 | `yq` | Mike Farah's YAML/JSON/XML processor |
 | `fzf` | Fuzzy finder |
 | `atuin` | Shell-history client (installed without account setup or shell integration) |
+| `ocr` | [OpenCodeReview](https://github.com/alibaba/open-code-review): deterministic file selection and review rules for the agent's own review (delegate mode; no LLM endpoint or key configured) |
+
+`ocr` is meant to be driven in **delegation mode**, which needs no provider
+setup: `ocr delegate preview --format json` lists the changed files worth
+reviewing, `ocr delegate rule --format json <path...>` returns the review
+rules that apply to them, and the agent (inside dsh, with its own model)
+reviews the diffs and reports the findings. Delegate mode writes nothing to
+`$HOME` and makes no network calls. The native pipeline (`ocr review`, which
+calls an LLM itself) is not configured: if a user wants it, `ocr config
+provider` / `ocr config model` write `$HOME/.opencodereview/config.json`, and
+`OCR_LLM_URL`/`OCR_LLM_TOKEN`/`OCR_LLM_MODEL` (or the `ANTHROPIC_*`
+equivalents) are read from the environment. Telemetry is off by default
+(enable it only with `OCR_ENABLE_TELEMETRY=1` or `telemetry.enabled: true` in
+that file), and the binary has no update check or self-updater.
 
 _npm CLIs_ (`/opt/devtools/npm`, pinned by lockfile):
 
@@ -493,7 +510,7 @@ Notes from a real deployment (each of these cost us a debugging session):
 ```
 Renovate (every 2h, self-hosted in Actions)
   └─ PR per update: upstream images (3 pins, one PR) · gh/yq/fzf/atuin/glab (+ sha256 refresh)
-                    · dsh plugins · npm CLIs · Python libs · Actions      + "Dependency Dashboard" issue
+                    · ocr (weekly, + sha256 refresh) · dsh plugins · npm CLIs · Python libs · Actions      + "Dependency Dashboard" issue
        └─ CI: static checks → build 3 variants × amd64+arm64 → smoke test each → `images`
             ├─ green → GitHub auto-merge → main CI (build + smoke)
             │            └─ if the PR changed an upstream image pin → publish the 3 variant tags + moving tags

@@ -104,6 +104,11 @@ def _glab_published(v: str, arch: str, url: str) -> str | None:
     return sums_file_lookup(text, url.rsplit("/", 1)[-1])
 
 
+def _ocr_published(v: str, arch: str, url: str) -> str | None:
+    text = fetch(f"https://github.com/alibaba/open-code-review/releases/download/v{v}/sha256sum.txt").decode()
+    return sums_file_lookup(text, url.rsplit("/", 1)[-1])
+
+
 ATUIN_TARGET = {"amd64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"}
 
 TOOLS = [
@@ -136,6 +141,12 @@ TOOLS = [
         "gitlab-org/cli",
         lambda v, a: f"https://gitlab.com/gitlab-org/cli/-/releases/v{v}/downloads/glab_{v}_linux_{a}.tar.gz",
         _glab_published,
+    ),
+    Tool(
+        "OCR",
+        "alibaba/open-code-review",
+        lambda v, a: f"https://github.com/alibaba/open-code-review/releases/download/v{v}/opencodereview-linux-{a}",
+        _ocr_published,
     ),
 ]
 
