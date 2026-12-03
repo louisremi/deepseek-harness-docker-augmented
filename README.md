@@ -91,7 +91,7 @@ dsh-plugin-chrome-controller is not published to npm, so it is pinned to a
 release commit of [cyberofficial's repository](https://github.com/cyberofficial/dsh-plugin-chrome-controller)
 (`github:cyberofficial/dsh-plugin-chrome-controller#<sha>`). The extension
 must match: load the `extension` folder of the same release
-([v0.1.105](https://github.com/cyberofficial/dsh-plugin-chrome-controller/releases/tag/v0.1.105)).
+([v0.1.106](https://github.com/cyberofficial/dsh-plugin-chrome-controller/releases/tag/v0.1.106)).
 
 dsh-workspace-mcp is not published to npm and has no releases, so it is pinned
 to a Git commit (`github:Momojie-S/dsh-workspace-mcp#<sha>`) and built while

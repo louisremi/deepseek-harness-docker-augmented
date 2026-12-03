@@ -502,13 +502,36 @@ pass "composition: enabled plugins composed, disabled plugins not"
 # desktop: the session controller's nativeOpen is off and the Host's
 # open-in-app catalog is disabled, so menus stop offering "Show in folder" /
 # "Open in <app>" that would open nothing a browser user can see.
+# From 0.8.0 those values are `!!js` expressions of DSH_ALWAYS_ON (`0` turns
+# the plugin off and leaves DSH stock), which --dump-config prints without
+# evaluating: each value is evaluated here, as dsh does at startup, with
+# DSH_ALWAYS_ON unset and, from 0.8.0, set to 0.
 if at_least 0.5.0; then
   rows="$(sed -n '/^# == .*patched by .*@louisremi\/dsh-always-on/,/^# == /p' <<<"${dump}")"
-  grep -A3 -- '- id: session-controller' <<<"${rows}" | grep -q 'nativeOpen: false' \
-    || fail "dsh-always-on did not turn nativeOpen off on session-controller"
-  grep -A8 -- '- id: open-in-app' <<<"${rows}" | grep -q 'disabled: true' \
-    || fail "dsh-always-on did not disable the Host open-in-app plugin"
+  row_value() {  # row_value <row id> <key> <lines after the id>; prints the raw YAML value
+    grep -A"$3" -- "- id: $1" <<<"${rows}" | sed -n "s/^ *$2: //p" | head -n1
+  }
+  eval_value() {  # eval_value <raw YAML value> [DSH_ALWAYS_ON]; prints the value dsh starts with
+    local raw="$1" expr
+    case "${raw}" in
+      '!!js '*) expr="${raw#'!!js '}"; expr="${expr#\"}"; expr="${expr%\"}" ;;
+      *) printf '%s\n' "${raw}"; return ;;
+    esac
+    docker exec ${2:+-e DSH_ALWAYS_ON="$2"} "${main}" node -e \
+      'const v = eval(process.argv[1]); console.log(v === undefined ? "undefined" : JSON.stringify(v))' "${expr}"
+  }
+  native_open="$(row_value session-controller nativeOpen 3)"
+  open_in_app="$(row_value open-in-app disabled 8)"
+  [[ "$(eval_value "${native_open}")" == false ]] \
+    || fail "dsh-always-on did not turn nativeOpen off on session-controller (got: ${native_open:-nothing})"
+  [[ "$(eval_value "${open_in_app}")" == true ]] \
+    || fail "dsh-always-on did not disable the Host open-in-app plugin (got: ${open_in_app:-nothing})"
   pass "composition: dsh-always-on turns desktop opening off (session-controller nativeOpen: false, open-in-app disabled)"
+  if at_least 0.8.0; then
+    [[ "$(eval_value "${native_open}" 0)" == undefined && "$(eval_value "${open_in_app}" 0)" == false ]] \
+      || fail "DSH_ALWAYS_ON=0 does not leave session-controller nativeOpen and open-in-app stock"
+    pass "composition: DSH_ALWAYS_ON=0 leaves desktop opening stock (nativeOpen unset, open-in-app enabled)"
+  fi
 fi
 
 # Later `dsh plugin` operations must work against the seeded store (no
