@@ -405,7 +405,7 @@ losing a device), and it reuses the existing account, client and secret. It
 creates:
 
 - the owner account from `DSH_AUTH_OWNER` / `DSH_OIDC_ALLOWED_EMAILS`, as an
-   admin whose e-mail is already verified (Pocket ID only sets that on sign-up,
+  admin whose e-mail is already verified (Pocket ID only sets that on sign-up,
   so doing it here matters: dsh-oidc-login refuses an identity its provider
   marks unverified);
 - the `dsh` OIDC client (confidential, callback
