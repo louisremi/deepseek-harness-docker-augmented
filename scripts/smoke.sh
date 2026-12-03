@@ -20,13 +20,14 @@ containers=()
 volumes=()
 cookie_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie.XXXXXX")"
 headers="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-headers.XXXXXX")"
+stock_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-stock.XXXXXX")"
 
 # shellcheck disable=SC2317  # invoked by the trap (shellcheck < 0.10 misses it)
 cleanup() {
   local c v
   for c in "${containers[@]}"; do docker container rm --force "${c}" >/dev/null 2>&1 || true; done
   for v in "${volumes[@]}"; do docker volume rm "${v}" >/dev/null 2>&1 || true; done
-  rm -f "${cookie_jar}" "${headers}"
+  rm -f "${cookie_jar}" "${headers}" "${stock_jar}"
 }
 trap cleanup EXIT INT TERM
 
@@ -501,37 +502,42 @@ pass "composition: enabled plugins composed, disabled plugins not"
 # From 0.5.0, dsh-always-on's bundle patch tells the Harness it has no
 # desktop: the session controller's nativeOpen is off and the Host's
 # open-in-app catalog is disabled, so menus stop offering "Show in folder" /
-# "Open in <app>" that would open nothing a browser user can see.
-# From 0.8.0 those values are `!!js` expressions of DSH_ALWAYS_ON (`0` turns
-# the plugin off and leaves DSH stock), which --dump-config prints without
-# evaluating: each value is evaluated here, as dsh does at startup, with
-# DSH_ALWAYS_ON unset and, from 0.8.0, set to 0.
+# "Open in <app>" that would open nothing a browser user can see. Checked on
+# the running Harness, not in --dump-config: from 0.8.0 the patch writes these
+# values as `!!js` expressions of DSH_ALWAYS_ON, which the dump does not
+# evaluate. From 0.8.0, DSH_ALWAYS_ON=0 must leave DSH stock: the plugin does
+# not load and the open-in-app catalog is served again.
+remote() {  # remote <port> <method> <JSON args>; prints the Remote call's value
+  local response
+  response="$(curl --fail --silent --cookie "${cookie_jar}" --header 'Content-Type: application/json' \
+    --header "Origin: http://127.0.0.1:$1" \
+    --data "{\"type\":\"client-request\",\"rpcId\":\"smoke\",\"method\":\"$2\",\"payload\":{\"args\":$3}}" \
+    "http://127.0.0.1:$1/api/$2")" || return 1
+  jq -c 'if .result.ok then .result.value else error("\(.result)") end' <<<"${response}"
+}
+open_in_app() {  # open_in_app <port> [cookie jar]; prints the status code of the open-in-app catalog
+  curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${2:-${cookie_jar}}" "http://127.0.0.1:$1/open-in-app/apps"
+}
 if at_least 0.5.0; then
-  rows="$(sed -n '/^# == .*patched by .*@louisremi\/dsh-always-on/,/^# == /p' <<<"${dump}")"
-  row_value() {  # row_value <row id> <key> <lines after the id>; prints the raw YAML value
-    grep -A"$3" -- "- id: $1" <<<"${rows}" | sed -n "s/^ *$2: //p" | head -n1
-  }
-  eval_value() {  # eval_value <raw YAML value> [DSH_ALWAYS_ON]; prints the value dsh starts with
-    local raw="$1" expr
-    case "${raw}" in
-      '!!js '*) expr="${raw#'!!js '}"; expr="${expr#\"}"; expr="${expr%\"}" ;;
-      *) printf '%s\n' "${raw}"; return ;;
-    esac
-    docker exec ${2:+-e DSH_ALWAYS_ON="$2"} "${main}" node -e \
-      'const v = eval(process.argv[1]); console.log(v === undefined ? "undefined" : JSON.stringify(v))' "${expr}"
-  }
-  native_open="$(row_value session-controller nativeOpen 3)"
-  open_in_app="$(row_value open-in-app disabled 8)"
-  [[ "$(eval_value "${native_open}")" == false ]] \
-    || fail "dsh-always-on did not turn nativeOpen off on session-controller (got: ${native_open:-nothing})"
-  [[ "$(eval_value "${open_in_app}")" == true ]] \
-    || fail "dsh-always-on did not disable the Host open-in-app plugin (got: ${open_in_app:-nothing})"
-  pass "composition: dsh-always-on turns desktop opening off (session-controller nativeOpen: false, open-in-app disabled)"
-  if at_least 0.8.0; then
-    [[ "$(eval_value "${native_open}" 0)" == undefined && "$(eval_value "${open_in_app}" 0)" == false ]] \
-      || fail "DSH_ALWAYS_ON=0 does not leave session-controller nativeOpen and open-in-app stock"
-    pass "composition: DSH_ALWAYS_ON=0 leaves desktop opening stock (nativeOpen unset, open-in-app enabled)"
-  fi
+  got="$(remote "${port}" session/canOpenWorkspacePath '{}')" || got="(call failed)"
+  [[ "${got}" == false ]] || fail "dsh-always-on: session/canOpenWorkspacePath returned ${got}, expected false (nativeOpen not off?)"
+  got="$(open_in_app "${port}")"
+  [[ "${got}" == 404 ]] || fail "dsh-always-on: GET /open-in-app/apps returned ${got}, expected 404 (open-in-app not disabled?)"
+  pass "dsh-always-on turns desktop opening off (session/canOpenWorkspacePath false, /open-in-app/apps 404)"
+fi
+if at_least 0.8.0; then
+  stock="dsh-augmented-smoke-stock-${suffix}"
+  stock_port="$(start "${stock}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_ALWAYS_ON=0)"
+  wait_ready "${stock}" "${stock_port}"
+  # Its own cookie jar: cookies ignore the port, so this sign-in must not
+  # replace the main container's session.
+  curl --silent --output /dev/null --cookie-jar "${stock_jar}" "http://127.0.0.1:${stock_port}/?token=${token}"
+  got="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${stock_jar}" "http://127.0.0.1:${stock_port}/api/download.file")"
+  [[ "${got}" == 404 ]] || fail "DSH_ALWAYS_ON=0: GET /api/download.file returned ${got}, expected 404 (plugin still loaded?)"
+  got="$(open_in_app "${stock_port}" "${stock_jar}")"
+  [[ "${got}" == 200 ]] || fail "DSH_ALWAYS_ON=0: GET /open-in-app/apps returned ${got}, expected 200 (stock catalog not restored?)"
+  docker rm -f "${stock}" >/dev/null
+  pass "DSH_ALWAYS_ON=0 leaves DSH stock (dsh-always-on not loaded: /api/download.file 404; /open-in-app/apps 200)"
 fi
 
 # Later `dsh plugin` operations must work against the seeded store (no
