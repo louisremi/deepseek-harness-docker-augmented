@@ -172,6 +172,10 @@ ARG FZF_SHA256_ARM64=bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833ae
 ARG ATUIN_VERSION=18.25.1
 ARG ATUIN_SHA256_AMD64=f2bc97588d5aa91f49b992298544e13776df044cb4baf606875c7cc8444e9e00
 ARG ATUIN_SHA256_ARM64=a76aff915be408f15eca033dfbd555bb8d1237e83b09562f7481636f7894555f
+# renovate: datasource=gitlab-releases depName=gitlab-org/cli
+ARG GLAB_VERSION=1.134.0
+ARG GLAB_SHA256_AMD64=cf27589ab886285a89666d7e58dbd602ece1b54a0d98d99fad1b6b080aa4fa86
+ARG GLAB_SHA256_ARM64=6947614392e2046ea25578bbe1c34ed1b4bd0a63ba7ad20b9a3e5a0759b8b403
 
 # hadolint ignore=DL3008
 RUN set -eux; \
@@ -201,11 +205,17 @@ RUN set -eux; \
     mkdir "$tmp/atuin"; tar -xzf "$tmp/atuin.tgz" -C "$tmp/atuin"; \
     install -m 0755 "$tmp/atuin/atuin-${atuin_target}/atuin" /usr/local/bin/atuin; \
     \
+    fetch "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${TARGETARCH}.tar.gz" "$tmp/glab.tgz"; \
+    echo "$(sha GLAB)  $tmp/glab.tgz" | sha256sum --check --strict -; \
+    mkdir "$tmp/glab"; tar -xzf "$tmp/glab.tgz" -C "$tmp/glab" bin/glab; \
+    install -m 0755 "$tmp/glab/bin/glab" /usr/local/bin/glab; \
+    \
     rm -rf "$tmp"; \
     test "$(dpkg-query -W -f='${Version}' gh)" = "${GH_VERSION}"; \
     yq --version | grep -F "${YQ_VERSION}"; \
     test "$(fzf --version | awk '{print $1}')" = "${FZF_VERSION}"; \
-    atuin --version | grep -F "${ATUIN_VERSION}"
+    atuin --version | grep -F "${ATUIN_VERSION}"; \
+    test "$(XDG_CONFIG_HOME="$(mktemp -d)" glab --version | awk '{print $2}')" = "${GLAB_VERSION}"
 
 # ---------- npm developer CLIs ----------------------------------------------
 # A locked project under /opt/devtools/npm instead of `npm i -g`, so Renovate

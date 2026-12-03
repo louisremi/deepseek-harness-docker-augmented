@@ -160,6 +160,7 @@ _Release binaries_, sha256-pinned per architecture:
 | Tool | What it's for |
 | --- | --- |
 | `gh` | GitHub CLI: PRs, issues, releases from the terminal |
+| `glab` | GitLab CLI: merge requests, issues, pipelines from the terminal |
 | `yq` | Mike Farah's YAML/JSON/XML processor |
 | `fzf` | Fuzzy finder |
 | `atuin` | Shell-history client (installed without account setup or shell integration) |
@@ -491,7 +492,7 @@ Notes from a real deployment (each of these cost us a debugging session):
 
 ```
 Renovate (every 2h, self-hosted in Actions)
-  └─ PR per update: upstream images (3 pins, one PR) · gh/yq/fzf/atuin (+ sha256 refresh)
+  └─ PR per update: upstream images (3 pins, one PR) · gh/yq/fzf/atuin/glab (+ sha256 refresh)
                     · dsh plugins · npm CLIs · Python libs · Actions      + "Dependency Dashboard" issue
        └─ CI: static checks → build 3 variants × amd64+arm64 → smoke test each → `images`
             ├─ green → GitHub auto-merge → main CI (build + smoke)

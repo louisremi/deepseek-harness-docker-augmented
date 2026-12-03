@@ -54,6 +54,7 @@ printf 'gh=%s\n' "$(dpkg-query -W -f='${Version}' gh)"
 printf 'yq=%s\n' "$(yq --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 printf 'fzf=%s\n' "$(fzf --version | awk '{print $1}')"
 printf 'atuin=%s\n' "$(atuin --version | awk '{print $2}')"
+printf 'glab=%s\n' "$(XDG_CONFIG_HOME="$(mktemp -d)" glab --version | awk '{print $2}')"
 
 section "npm (/opt/devtools/npm, installed tree)"
 node -e '
