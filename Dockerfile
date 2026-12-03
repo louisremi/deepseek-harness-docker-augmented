@@ -176,6 +176,10 @@ ARG ATUIN_SHA256_ARM64=a76aff915be408f15eca033dfbd555bb8d1237e83b09562f7481636f7
 ARG GLAB_VERSION=1.134.0
 ARG GLAB_SHA256_AMD64=cf27589ab886285a89666d7e58dbd602ece1b54a0d98d99fad1b6b080aa4fa86
 ARG GLAB_SHA256_ARM64=6947614392e2046ea25578bbe1c34ed1b4bd0a63ba7ad20b9a3e5a0759b8b403
+# renovate: datasource=github-releases depName=alibaba/open-code-review
+ARG OCR_VERSION=1.14.8
+ARG OCR_SHA256_AMD64=fd82b5ddc1599fbad0680231a74e5292d4d7158522642e06c9229ed6ef32365f
+ARG OCR_SHA256_ARM64=09b9eef03fc433742ba224dfdc9036603ca4d4e5c9b58cb8716009332bded040
 
 # hadolint ignore=DL3008
 RUN set -eux; \
@@ -210,12 +214,17 @@ RUN set -eux; \
     mkdir "$tmp/glab"; tar -xzf "$tmp/glab.tgz" -C "$tmp/glab" bin/glab; \
     install -m 0755 "$tmp/glab/bin/glab" /usr/local/bin/glab; \
     \
+    fetch "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-${TARGETARCH}" "$tmp/ocr"; \
+    echo "$(sha OCR)  $tmp/ocr" | sha256sum --check --strict -; \
+    install -m 0755 "$tmp/ocr" /usr/local/bin/ocr; \
+    \
     rm -rf "$tmp"; \
     test "$(dpkg-query -W -f='${Version}' gh)" = "${GH_VERSION}"; \
     yq --version | grep -F "${YQ_VERSION}"; \
     test "$(fzf --version | awk '{print $1}')" = "${FZF_VERSION}"; \
     atuin --version | grep -F "${ATUIN_VERSION}"; \
-    test "$(XDG_CONFIG_HOME="$(mktemp -d)" glab --version | awk '{print $2}')" = "${GLAB_VERSION}"
+    test "$(XDG_CONFIG_HOME="$(mktemp -d)" glab --version | awk '{print $2}')" = "${GLAB_VERSION}"; \
+    ocr --version | grep -F "v${OCR_VERSION}"
 
 # ---------- npm developer CLIs ----------------------------------------------
 # A locked project under /opt/devtools/npm instead of `npm i -g`, so Renovate

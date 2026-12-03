@@ -20,9 +20,10 @@ kernels without Landlock; runzhliu/deepseek-harness-docker#35) and `ungoogled`
    **cross-site top-level page loads** let through the request-source fence
    (`scripts/patch-dsh-fence.mjs`; 0.2.3 refuses them on every route, reported
    as runzhliu/deepseek-harness-docker#52);
-2. **developer tooling**: apt tools, release binaries (gh, yq, fzf, atuin, glab),
+2. **developer tooling**: apt tools, release binaries (gh, yq, fzf, atuin, glab, ocr),
    npm CLIs and a Python library venv, listed with what each does in the
-   "Developer tools" section of `README.md` (AI CLIs are out of scope);
+   "Developer tools" section of `README.md` (AI coding-agent CLIs are out of
+   scope; `ocr` is a delegation-mode review CLI);
 3. **dsh plugins** in a seed `web` profile: `@louisremi/dsh-always-on`
    (enabled: Download/Show files/Edit instead of the dead "open locally"
    buttons), `@louisremi/dsh-oidc-login` (enabled, inert until `DSH_OIDC_*`
@@ -114,7 +115,11 @@ short; do not put repository instructions there.
 - **Upstream binaries keep PATH precedence.** Devtools are *appended* to PATH.
   Never bundle `pnpm` (upstream pins its own for `dsh plugin`), and never
   replace upstream's node or python3.
-- **No AI CLIs** (Claude Code, Gemini, Codex, Cursor, Task Master, …).
+- **No AI coding-agent CLIs** (Claude Code, Gemini, Codex, Cursor, Task Master, …).
+  The one LLM-backed tool is `ocr` (OpenCodeReview), a code-review CLI installed
+  in **delegation mode**: it selects files and resolves rules, the agent's own
+  model reviews, so no provider configuration or API key is baked in. Its
+  native pipeline (`ocr review` with a provider key) is out of scope.
 - **Plugins:** a plugin that ships enabled must be compatible with the base
   dsh (the build fails otherwise). Only disabled plugins get an exact-version
   exemption. Moving a plugin between enabled and disabled is a human decision.

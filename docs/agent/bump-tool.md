@@ -1,12 +1,12 @@
 # Playbook: tool / library bump failed
 
-## Checksums (release binaries: gh, yq, fzf, atuin, glab)
+## Checksums (release binaries: gh, yq, fzf, atuin, glab, ocr)
 
 Symptoms: `sha256sum: WARNING: 1 computed checksum did NOT match`, a 404 in a
 `fetch`, or `static-check` "checksum drift".
 
 ```bash
-python3 scripts/refresh-checksums.py --tool <depName>   # cli/cli, mikefarah/yq, junegunn/fzf, atuinsh/atuin, gitlab-org/cli
+python3 scripts/refresh-checksums.py --tool <depName>   # cli/cli, mikefarah/yq, junegunn/fzf, atuinsh/atuin, gitlab-org/cli, alibaba/open-code-review
 ```
 
 - If it aborts with *downloaded != published*: **stop**. That is a potential

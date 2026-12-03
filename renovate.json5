@@ -125,6 +125,12 @@
       },
     },
     {
+      description: 'OpenCodeReview releases every few days: one PR a week bounds CI churn',
+      matchDepNames: ['alibaba/open-code-review'],
+      schedule: ['* 0-5 * * 1'],
+      commitMessageTopic: 'OpenCodeReview (ocr)',
+    },
+    {
       description: 'Python libs: TypeScript-style exact pins, grouped weekly to limit rebuild churn',
       matchManagers: ['pip_requirements'],
       groupName: 'python libraries',

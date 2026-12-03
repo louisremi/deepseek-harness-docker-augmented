@@ -31,6 +31,7 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 | Search | `rg` (ripgrep), `fd`, `fzf`, `grep` |
 | Files & data | `bat`, `tree`, `jq`, `yq` (Mike Farah's YAML/JSON/XML processor), `file`, `zip`, `unzip`, `rsync` |
 | Version control | `git`, `gh` (GitHub CLI), `glab` (GitLab CLI) |
+| Code review | `ocr` (OpenCodeReview; delegate mode, no LLM key configured) |
 | Shell & editing | `tmux`, `nano`, `shellcheck`, `atuin` (no shell integration configured) |
 | Network | `curl`, `wget`, `dig`, `ip`, `ss`, `ssh` |
 | Processes & debugging | `htop`, `ps`, `lsof`, `strace` |
@@ -43,6 +44,10 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 
 - `gh` is not logged in. Ask the user for a token (`GH_TOKEN`) or to run
   `gh auth login`; never ask them to paste secrets into files you commit.
+- `ocr` runs in delegation mode: `ocr delegate preview --format json` selects
+  the files to review and `ocr delegate rule --format json <path...>` gives
+  their review rules; you review the diffs with your own model. It needs no
+  key and makes no network calls. Native `ocr review` is not configured.
 - Use `tmux` for long-running servers you need to keep alive while you work.
 - `desloppify scan --path .` then `desloppify next` reviews code quality; it
   writes `.desloppify/` in the project (add it to `.gitignore`).
