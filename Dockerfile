@@ -26,11 +26,11 @@
 # The three bases always come from the same upstream release (<X-rN>);
 # scripts/static-check.sh enforces it and Renovate bumps them as one group.
 # renovate: datasource=docker depName=upstream-default packageName=runzhliu/deepseek-harness
-ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r1@sha256:8750b4818da03c32c2a68b7c4599b8347b75f6a23188b832834c04779c655902
+ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2@sha256:26ba143d06778595037a21c27432d6265200f6d48581a614961c8bfde639a4c8
 # renovate: datasource=docker depName=upstream-bwrap packageName=runzhliu/deepseek-harness
-ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r1-bwrap.1@sha256:5ebfaec53ffe2ab8beb061c5f59433ab5f6112fea7e1e36e7e81d078f7c27fd6
+ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2-bwrap.1@sha256:cca16cce866eeb4b9f5a27e4c07fae9a77b2ad3c7f4fee7e014406d944298361
 # renovate: datasource=docker depName=upstream-ungoogled packageName=runzhliu/deepseek-harness
-ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r1-ungoogled.1@sha256:5d2740ef681ea5468d00ad04ad9b575b529679a62e5287249ee778d81d6810fb
+ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2-ungoogled.1@sha256:cb0f27547cedeb669d54f09b9e360b56cff2d309409a34a920f1b1cd20710aa1
 ARG VARIANT=default
 
 FROM ${BASE_DEFAULT} AS base-default
