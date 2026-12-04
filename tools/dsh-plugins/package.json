@@ -7,7 +7,7 @@
     "@louisremi/dsh-always-on": "0.8.0",
     "@louisremi/dsh-oidc-login": "0.3.0",
     "@momojie-s/dsh-workspace-mcp": "github:Momojie-S/dsh-workspace-mcp#9e8e81316d4f9f9b7fcdad692e1c9f57e7b6ebfd",
-    "@xbzbing/dsh-git-panel": "1.17.3",
+    "@xbzbing/dsh-git-panel": "1.18.0",
     "dsh-plugin-chrome-controller": "github:cyberofficial/dsh-plugin-chrome-controller#d3862f4acb5997adb8ac0a8638a9dada92963625",
     "dsh-plugin-subscriptions": "0.9.16",
     "dshmarket": "1.85.2"
