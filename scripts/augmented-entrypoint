@@ -43,6 +43,12 @@ else
     if (have["@louisremi/dsh-docker-adapter"]) {
       console.error("augmented: @louisremi/dsh-docker-adapter is superseded by @louisremi/dsh-always-on and conflicts with it; run: dsh plugin --profile web remove @louisremi/dsh-docker-adapter")
     }
+    // Older images seeded dsh-always-on into the profile. The image now runs
+    // the copy upstream bundles (its patch is in the CMD), so a profile copy
+    // loads the plugin a second time and keeps upstream from linking its own.
+    if (have["@louisremi/dsh-always-on"]) {
+      console.error("augmented: this image runs the @louisremi/dsh-always-on bundled by upstream (on by default, DSH_ALWAYS_ON=1); your web profile still has its own copy (" + have["@louisremi/dsh-always-on"] + "), which loads it twice; to remove it: dsh plugin --profile web remove @louisremi/dsh-always-on")
+    }
     for (const [name, version] of Object.entries(list.dependencies || {})) {
       if (have[name]) continue
       console.error("augmented: this image bundles " + name + "@" + version + " (" + (enabled.has(name) ? "enabled" : "disabled") + " by default) but your existing web profile does not have it; to add it: dsh plugin --profile web add " + (version.startsWith("github:") ? version : name + "@" + version))

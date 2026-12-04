@@ -21,6 +21,11 @@ services:
       DSH_WEB_RELAY_INTERFACE: ${DSH_WEB_RELAY_INTERFACE:-}
       DSH_DESKTOP_PUBLIC_PORT: ${DSH_DESKTOP_PORT:-6080}
       HOME: /workspace
+      # dsh-always-on (bundled by upstream, on by default in this image):
+      # DSH_ALWAYS_ON=0 restores stock dsh; DSH_ALWAYS_ON_CDN=0 opens files in
+      # a plain-text editor that never loads Monaco from cdn.jsdelivr.net.
+      DSH_ALWAYS_ON: ${DSH_ALWAYS_ON:-1}
+      DSH_ALWAYS_ON_CDN: ${DSH_ALWAYS_ON_CDN:-1}
       # Optional sign-in through an OpenID Connect provider (README: "Optional:
       # sign in with Pocket ID"; compose.pocket-id.yaml sets these). Empty = the
       # launch-token link only, as upstream.
