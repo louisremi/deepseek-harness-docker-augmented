@@ -556,3 +556,7 @@ See [AGENTS.md](AGENTS.md). In short: `scripts/static-check.sh --online`, then
 
 Setting up this repository or a fork from scratch (secrets, Renovate app,
 branch protection): see [SETUP.md](SETUP.md).
+
+## Contributing
+
+Contributions are welcome through [issues](https://github.com/louisremi/deepseek-harness-docker-augmented/issues) and [pull requests](https://github.com/louisremi/deepseek-harness-docker-augmented/pulls).
