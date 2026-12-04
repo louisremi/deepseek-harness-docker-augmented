@@ -8,7 +8,7 @@ Usage:
                                   postUpgradeTasks needs); falls back to all
                                   tools when git is unavailable
   refresh-checksums.py --tool N   recompute one tool; N is the Renovate depName
-                                  (cli/cli, mikefarah/yq, ...) or ARG prefix (GH)
+                                  (mikefarah/yq, ...) or ARG prefix (YQ)
   refresh-checksums.py --all      recompute every tool
   refresh-checksums.py --check    offline structural check: every tool has a
                                   version and two well-formed sha256 ARGs
@@ -59,18 +59,13 @@ def sums_file_lookup(text: str, filename: str) -> str | None:
 
 @dataclass
 class Tool:
-    key: str  # ARG prefix, e.g. GH -> GH_VERSION, GH_SHA256_AMD64
+    key: str  # ARG prefix, e.g. YQ -> YQ_VERSION, YQ_SHA256_AMD64
     dep: str  # Renovate depName in the Dockerfile annotation
     url: Callable[[str, str], str]  # (version, arch) -> asset URL
     published: Callable[[str, str, str], str | None] | None = None  # (version, arch, url) -> expected sha
 
     def filename(self, version: str, arch: str) -> str:
         return self.url(version, arch).rsplit("/", 1)[-1]
-
-
-def _gh_published(v: str, arch: str, url: str) -> str | None:
-    text = fetch(f"https://github.com/cli/cli/releases/download/v{v}/gh_{v}_checksums.txt").decode()
-    return sums_file_lookup(text, url.rsplit("/", 1)[-1])
 
 
 def _fzf_published(v: str, arch: str, url: str) -> str | None:
@@ -99,11 +94,6 @@ def _yq_published(v: str, arch: str, url: str) -> str | None:
     return None
 
 
-def _glab_published(v: str, arch: str, url: str) -> str | None:
-    text = fetch(f"https://gitlab.com/gitlab-org/cli/-/releases/v{v}/downloads/checksums.txt").decode()
-    return sums_file_lookup(text, url.rsplit("/", 1)[-1])
-
-
 def _ocr_published(v: str, arch: str, url: str) -> str | None:
     text = fetch(f"https://github.com/alibaba/open-code-review/releases/download/v{v}/sha256sum.txt").decode()
     return sums_file_lookup(text, url.rsplit("/", 1)[-1])
@@ -112,12 +102,6 @@ def _ocr_published(v: str, arch: str, url: str) -> str | None:
 ATUIN_TARGET = {"amd64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"}
 
 TOOLS = [
-    Tool(
-        "GH",
-        "cli/cli",
-        lambda v, a: f"https://github.com/cli/cli/releases/download/v{v}/gh_{v}_linux_{a}.deb",
-        _gh_published,
-    ),
     Tool(
         "YQ",
         "mikefarah/yq",
@@ -135,12 +119,6 @@ TOOLS = [
         "atuinsh/atuin",
         lambda v, a: f"https://github.com/atuinsh/atuin/releases/download/v{v}/atuin-{ATUIN_TARGET[a]}.tar.gz",
         _atuin_published,
-    ),
-    Tool(
-        "GLAB",
-        "gitlab-org/cli",
-        lambda v, a: f"https://gitlab.com/gitlab-org/cli/-/releases/v{v}/downloads/glab_{v}_linux_{a}.tar.gz",
-        _glab_published,
     ),
     Tool(
         "OCR",

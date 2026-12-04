@@ -28,11 +28,11 @@
 # The three bases always come from the same upstream release (<X-rN>);
 # scripts/static-check.sh enforces it and Renovate bumps them as one group.
 # renovate: datasource=docker depName=upstream-default packageName=runzhliu/deepseek-harness
-ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2@sha256:26ba143d06778595037a21c27432d6265200f6d48581a614961c8bfde639a4c8
+ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r3@sha256:f127256df11d9e919272fb5431b8cdcd40786845371c8dc4611cc737264f250a
 # renovate: datasource=docker depName=upstream-bwrap packageName=runzhliu/deepseek-harness
-ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2-bwrap.1@sha256:cca16cce866eeb4b9f5a27e4c07fae9a77b2ad3c7f4fee7e014406d944298361
+ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r3-bwrap.1@sha256:aa074af371133af40b0f6c4c737ba9c7c489fa0d7da70ce6a954b3a289e8dcc9
 # renovate: datasource=docker depName=upstream-ungoogled packageName=runzhliu/deepseek-harness
-ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2-ungoogled.1@sha256:cb0f27547cedeb669d54f09b9e360b56cff2d309409a34a920f1b1cd20710aa1
+ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r3-ungoogled.1@sha256:acb10a50cb9c5a28326ca03e17b2d6722e4ff1f791d81e6a4f49a8823009841e
 ARG VARIANT=default
 
 FROM ${BASE_DEFAULT} AS base-default
@@ -64,6 +64,8 @@ ENV BASH_ENV=
 # bwrap variant: a non-setuid bwrap the runtime user can execute (the runtime
 # keeps no-new-privileges; compose.bwrap.yaml has the security_opt values).
 # Every variant: CHROMIUM_FLAVOR matches (catches a swapped base pin).
+# Every variant: upstream ships gh and glab in /usr/local/bin (we no longer
+# install them; README "Developer tools" lists them with a *).
 # Every variant: upstream bundles @louisremi/dsh-always-on (its bundle patch is
 # in upstream's CMD, restated below) and it honours DSH_ALWAYS_ON, which we set
 # to 1 at the end; the plugin is no longer in our seed profile.
@@ -85,6 +87,10 @@ RUN set -eux; \
     if [ -e /opt/deepseek-harness/bwrap-bash-env ]; then \
       echo "NOTE: the ${VARIANT} base ships /opt/deepseek-harness/bwrap-bash-env (upstream's BASH_ENV); augmented-bash-env replaces it for every variant (README: Scratch files and /tmp)."; \
     fi; \
+    for cli in gh glab; do \
+      test -x "/usr/local/bin/${cli}" \
+        || { echo "PATCH GUARD: base image no longer ships ${cli} in /usr/local/bin; reinstall it here (checksum-pinned) or drop it from the docs" >&2; exit 1; }; \
+    done; \
     always_on=/opt/deepseek-harness/plugins/dsh-always-on; \
     test -f "${always_on}/package.json" && test -f "${always_on}/cordis.patch.yml" \
       || { echo "PATCH GUARD: base image no longer bundles dsh-always-on at ${always_on}; re-add it to tools/dsh-plugins (enabled) before shipping" >&2; exit 1; }; \
@@ -166,10 +172,9 @@ RUN set -eux; \
     ln -sf /usr/bin/batcat /usr/local/bin/bat
 
 # ---------- Release binaries (checksum-pinned, both architectures) ---------
-# renovate: datasource=github-releases depName=cli/cli
-ARG GH_VERSION=2.106.0
-ARG GH_SHA256_AMD64=d76d387b8fe7619b9b7bfdf40883fa2b38f6e80cf773a3f4b1fcd5e8070ab346
-ARG GH_SHA256_ARM64=8951c515bd53f48b5b98803441d88673651beac96cebbc07a04c3311867148e5
+# gh and glab are not here: upstream ships both (since 0.2.3-alpha.3-r3,
+# checksum-pinned, with GH_CONFIG_DIR / GLAB_CONFIG_DIR under the Harness
+# home); the contract step above asserts they are still on PATH.
 # renovate: datasource=github-releases depName=mikefarah/yq
 ARG YQ_VERSION=4.54.3
 ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
@@ -182,10 +187,6 @@ ARG FZF_SHA256_ARM64=bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833ae
 ARG ATUIN_VERSION=18.25.1
 ARG ATUIN_SHA256_AMD64=f2bc97588d5aa91f49b992298544e13776df044cb4baf606875c7cc8444e9e00
 ARG ATUIN_SHA256_ARM64=a76aff915be408f15eca033dfbd555bb8d1237e83b09562f7481636f7894555f
-# renovate: datasource=gitlab-releases depName=gitlab-org/cli
-ARG GLAB_VERSION=1.134.0
-ARG GLAB_SHA256_AMD64=cf27589ab886285a89666d7e58dbd602ece1b54a0d98d99fad1b6b080aa4fa86
-ARG GLAB_SHA256_ARM64=6947614392e2046ea25578bbe1c34ed1b4bd0a63ba7ad20b9a3e5a0759b8b403
 # renovate: datasource=github-releases depName=alibaba/open-code-review
 ARG OCR_VERSION=1.14.8
 ARG OCR_SHA256_AMD64=fd82b5ddc1599fbad0680231a74e5292d4d7158522642e06c9229ed6ef32365f
@@ -202,10 +203,6 @@ RUN set -eux; \
     fetch() { curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 --output "$2" "$1"; }; \
     tmp="$(mktemp -d)"; \
     \
-    fetch "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${TARGETARCH}.deb" "$tmp/gh.deb"; \
-    echo "$(sha GH)  $tmp/gh.deb" | sha256sum --check --strict -; \
-    apt-get update; apt-get install --yes --no-install-recommends "$tmp/gh.deb"; rm -rf /var/lib/apt/lists/*; \
-    \
     fetch "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" "$tmp/yq"; \
     echo "$(sha YQ)  $tmp/yq" | sha256sum --check --strict -; \
     install -m 0755 "$tmp/yq" /usr/local/bin/yq; \
@@ -219,21 +216,14 @@ RUN set -eux; \
     mkdir "$tmp/atuin"; tar -xzf "$tmp/atuin.tgz" -C "$tmp/atuin"; \
     install -m 0755 "$tmp/atuin/atuin-${atuin_target}/atuin" /usr/local/bin/atuin; \
     \
-    fetch "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_${TARGETARCH}.tar.gz" "$tmp/glab.tgz"; \
-    echo "$(sha GLAB)  $tmp/glab.tgz" | sha256sum --check --strict -; \
-    mkdir "$tmp/glab"; tar -xzf "$tmp/glab.tgz" -C "$tmp/glab" bin/glab; \
-    install -m 0755 "$tmp/glab/bin/glab" /usr/local/bin/glab; \
-    \
     fetch "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-${TARGETARCH}" "$tmp/ocr"; \
     echo "$(sha OCR)  $tmp/ocr" | sha256sum --check --strict -; \
     install -m 0755 "$tmp/ocr" /usr/local/bin/ocr; \
     \
     rm -rf "$tmp"; \
-    test "$(dpkg-query -W -f='${Version}' gh)" = "${GH_VERSION}"; \
     yq --version | grep -F "${YQ_VERSION}"; \
     test "$(fzf --version | awk '{print $1}')" = "${FZF_VERSION}"; \
     atuin --version | grep -F "${ATUIN_VERSION}"; \
-    test "$(XDG_CONFIG_HOME="$(mktemp -d)" glab --version | awk '{print $2}')" = "${GLAB_VERSION}"; \
     ocr --version | grep -F "v${OCR_VERSION}"
 
 # ---------- npm developer CLIs ----------------------------------------------
