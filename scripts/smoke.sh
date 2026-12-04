@@ -123,17 +123,27 @@ run '
 pass "cross-site page-load patch present in dsh-client-connection"
 
 # --- 4. tools ----------------------------------------------------------------
-gh_v="$(arg GH_VERSION)"; yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"; glab_v="$(arg GLAB_VERSION)"; ocr_v="$(arg OCR_VERSION)"
+yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"; ocr_v="$(arg OCR_VERSION)"
 run "
   export HOME=/tmp
-  gh --version | sed -n 1p | grep -F ' ${gh_v} '
   yq --version | grep -F '${yq_v}'
   test \"\$(fzf --version | awk '{print \$1}')\" = '${fzf_v}'
   atuin --version | grep -F '${atuin_v}'
-  test \"\$(XDG_CONFIG_HOME=\"\$(mktemp -d)\" glab --version | awk '{print \$2}')\" = '${glab_v}'
   ocr --version | grep -F 'v${ocr_v}'
 " >/dev/null || fail "release binaries"
-pass "gh ${gh_v}, yq ${yq_v}, fzf ${fzf_v}, atuin ${atuin_v}, glab ${glab_v}, ocr ${ocr_v}"
+pass "yq ${yq_v}, fzf ${fzf_v}, atuin ${atuin_v}, ocr ${ocr_v}"
+# gh and glab come from upstream (README "Developer tools", *): only check that
+# they still run, and that their config lives in the Harness home as upstream
+# set it up (so `gh auth login` survives a restart on the read-only rootfs).
+run '
+  test "${GH_CONFIG_DIR}" = /home/node/.dsh/gh
+  test "${GLAB_CONFIG_DIR}" = /home/node/.dsh/glab-cli
+  # No Harness-home volume here (read-only rootfs): point both at scratch dirs.
+  export HOME=/tmp GH_CONFIG_DIR="$(mktemp -d)" GLAB_CONFIG_DIR="$(mktemp -d)"
+  gh --version | grep -q "^gh version "
+  glab --version | grep -q "^glab "
+' >/dev/null || fail "upstream gh/glab missing, broken, or their config dirs moved out of the Harness home"
+pass "gh and glab from upstream (config in the Harness home)"
 
 # OCR's delegation mode is the supported path: it selects the files and rules,
 # the agent's own model does the review. Prove it works under the production

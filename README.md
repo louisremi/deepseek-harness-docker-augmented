@@ -180,12 +180,18 @@ _Release binaries_, sha256-pinned per architecture:
 
 | Tool | What it's for |
 | --- | --- |
-| `gh` | GitHub CLI: PRs, issues, releases from the terminal |
-| `glab` | GitLab CLI: merge requests, issues, pipelines from the terminal |
+| `gh`* | GitHub CLI: PRs, issues, releases from the terminal |
+| `glab`* | GitLab CLI: merge requests, issues, pipelines from the terminal |
 | `yq` | Mike Farah's YAML/JSON/XML processor |
 | `fzf` | Fuzzy finder |
 | `atuin` | Shell-history client (installed without account setup or shell integration) |
 | `ocr` | [OpenCodeReview](https://github.com/alibaba/open-code-review): deterministic file selection and review rules for the agent's own review (delegate mode; no LLM endpoint or key configured) |
+
+\* Bundled in the upstream image (checksum-pinned by upstream since
+`0.2.3-alpha.3-r3`), not installed by this one. Their logins persist in the
+Harness home (`GH_CONFIG_DIR=/home/node/.dsh/gh`,
+`GLAB_CONFIG_DIR=/home/node/.dsh/glab-cli`), so `gh auth login` survives a
+restart.
 
 `ocr` is meant to be driven in **delegation mode**, which needs no provider
 setup: `ocr delegate preview --format json` lists the changed files worth
@@ -528,7 +534,7 @@ Notes from a real deployment (each of these cost us a debugging session):
 
 ```
 Renovate (every 2h, self-hosted in Actions)
-  └─ PR per update: upstream images (3 pins, one PR) · gh/yq/fzf/atuin/glab (+ sha256 refresh)
+  └─ PR per update: upstream images (3 pins, one PR) · yq/fzf/atuin/ocr (+ sha256 refresh)
                     · ocr (weekly, + sha256 refresh) · dsh plugins · npm CLIs · Python libs · Actions      + "Dependency Dashboard" issue
        └─ CI: static checks → build 3 variants × amd64+arm64 → smoke test each → `images`
             ├─ green → GitHub auto-merge → main CI (build + smoke)

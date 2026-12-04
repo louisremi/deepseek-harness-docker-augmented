@@ -20,10 +20,11 @@ kernels without Landlock; runzhliu/deepseek-harness-docker#35) and `ungoogled`
    **cross-site top-level page loads** let through the request-source fence
    (`scripts/patch-dsh-fence.mjs`; 0.2.3 refuses them on every route, reported
    as runzhliu/deepseek-harness-docker#52);
-2. **developer tooling**: apt tools, release binaries (gh, yq, fzf, atuin, glab, ocr),
+2. **developer tooling**: apt tools, release binaries (yq, fzf, atuin, ocr),
    npm CLIs and a Python library venv, listed with what each does in the
    "Developer tools" section of `README.md` (AI coding-agent CLIs are out of
-   scope; `ocr` is a delegation-mode review CLI);
+   scope; `ocr` is a delegation-mode review CLI). `gh` and `glab` are listed
+   there too, marked `*`: upstream ships them, we do not install them;
 3. **dsh plugins**: upstream's bundled `@louisremi/dsh-always-on` switched
    on (`ENV DSH_ALWAYS_ON=1`; upstream ships it off; Download/Show files/Edit
    instead of the dead "open locally" buttons; its patch is in upstream's
