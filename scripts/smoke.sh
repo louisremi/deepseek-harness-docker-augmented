@@ -136,11 +136,12 @@ pass "yq ${yq_v}, fzf ${fzf_v}, atuin ${atuin_v}, ocr ${ocr_v}"
 # they still run, and that their config lives in the Harness home as upstream
 # set it up (so `gh auth login` survives a restart on the read-only rootfs).
 run '
-  export HOME=/tmp
-  gh --version | grep -q "^gh version "
-  XDG_CONFIG_HOME="$(mktemp -d)" glab --version | grep -q "^glab "
   test "${GH_CONFIG_DIR}" = /home/node/.dsh/gh
   test "${GLAB_CONFIG_DIR}" = /home/node/.dsh/glab-cli
+  # No Harness-home volume here (read-only rootfs): point both at scratch dirs.
+  export HOME=/tmp GH_CONFIG_DIR="$(mktemp -d)" GLAB_CONFIG_DIR="$(mktemp -d)"
+  gh --version | grep -q "^gh version "
+  glab --version | grep -q "^glab "
 ' >/dev/null || fail "upstream gh/glab missing, broken, or their config dirs moved out of the Harness home"
 pass "gh and glab from upstream (config in the Harness home)"
 
