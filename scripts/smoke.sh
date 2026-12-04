@@ -372,6 +372,8 @@ while read -r name; do
   if plugin_enabled "${name}"; then [[ "${selected}" == true ]] || fail "${name} should be enabled in the seed profile"
   else [[ "${selected}" == false ]] || fail "${name} should be disabled in the seed profile"; fi
 done < <(plugin_names)
+[[ "$(jq '.dependencies["@louisremi/dsh-always-on"] // empty' <<<"${seed_manifest}")" == "" ]] \
+  || fail "seed profile has its own @louisremi/dsh-always-on (the image must run upstream's bundled copy only)"
 pass "seed web profile: $(plugin_names | while read -r n; do printf '%s@%s(%s) ' "${n}" "$(plugin_version "${n}")" "$(plugin_enabled "${n}" && echo on || echo off)"; done)"
 
 # --- 8. runtime: dsh web on a fresh named volume -----------------------------
@@ -386,7 +388,7 @@ start() {  # start <name> <docker run args...> [-- <extra dsh web args>]; prints
   if (( ${#dsh_args[@]} )); then
     # Our ENTRYPOINT runs the image CMD; restate it to append dsh web arguments.
     docker run --detach --name "${name}" --publish 127.0.0.1::3080 "${hardening[@]}" --shm-size 1g "${run_args[@]}" "${image}" \
-      web --patch /opt/deepseek-harness/web.cordis.patch.yml --no-open "${dsh_args[@]}" >/dev/null
+      web --patch /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml --patch /opt/deepseek-harness/web.cordis.patch.yml --no-open "${dsh_args[@]}" >/dev/null
   else
     docker run --detach --name "${name}" --publish 127.0.0.1::3080 "${hardening[@]}" --shm-size 1g "${run_args[@]}" "${image}" >/dev/null
   fi
@@ -452,38 +454,37 @@ fence_expect 403 "WebSocket to /api/remote.mux" /api/remote.mux --cookie "${cook
 pass "cross-site fence: a page load of / reaches the app (200 signed in, 401 signed out); /api, /connect, POST, fetch, iframe, foreign Origin/Host and WebSocket keep 403"
 
 logged "${main}" -q 'augmented: seeded' || fail "entrypoint did not seed the fresh volume"
+# dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
+# which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with
+# no configuration, linked into the profile by upstream's entrypoint, without
+# the "path already exists" warning a profile copy would cause.
+always_on_dir=/opt/deepseek-harness/plugins/dsh-always-on
+[[ "$(docker image inspect --format '{{ json .Config.Env }}' "${image}" | jq -r '.[] | select(startswith("DSH_ALWAYS_ON="))')" == DSH_ALWAYS_ON=1 ]] \
+  || fail "image ENV does not set DSH_ALWAYS_ON=1 (upstream's default is 0: the plugin would be off)"
+in_container "${main}" "test \"\$(readlink -f \"\$DSH_HOME/profiles/web/node_modules/@louisremi/dsh-always-on\")\" = ${always_on_dir}" \
+  || fail "the web profile's @louisremi/dsh-always-on does not resolve to upstream's bundled copy ${always_on_dir}"
+! logged "${main}" -q 'dsh-always-on file plugin path already exists' \
+  || fail "upstream's entrypoint found a dsh-always-on already in the seeded profile"
 # Runtime proof that dsh-always-on loaded: its route answers 400 (missing
 # path) once authenticated; without the plugin dsh answers 404.
 code="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${cookie_jar}" "http://127.0.0.1:${port}/api/download.file")"
 [[ "${code}" == 400 ]] || fail "GET /api/download.file returned ${code}, expected 400 (dsh-always-on not loaded?)"
 code="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/api/download.file")"
 [[ "${code}" == 401 ]] || fail "unauthenticated GET /api/download.file returned ${code}, expected 401"
-pass "fresh volume seeded; dsh-always-on loaded (/api/download.file: 401 unauthenticated, 400 authenticated)"
+pass "fresh volume seeded; upstream's dsh-always-on on by default (DSH_ALWAYS_ON=1, linked from ${always_on_dir}; /api/download.file: 401 unauthenticated, 400 authenticated)"
 
 # dsh-always-on's trust boundary over HTTP. Every route it serves is on the
 # authenticated /api connection: no cookie -> 401, a cross-site or
 # foreign-Origin request -> 403 even with the cookie, and the owner's own
 # request reaches the handler (400 for an empty body). A route this plugin
 # version does not have answers 401 unauthenticated too, so only the
-# authenticated probe proves the route exists; routes added by newer versions
-# are probed when the pinned version is new enough to ship them (0.4.0: create,
-# rename and delete a file; 0.5.0: folders, restore, zip; 0.6.0: upload, which
-# streams a raw body and so is probed with octet-stream).
-always_on_version="$(plugin_version @louisremi/dsh-always-on)"
-at_least() { [[ "$(printf '%s\n' "$1" "${always_on_version}" | sort -V | head -n1)" == "$1" ]]; }
-always_on_routes=(save.file)
-always_on_reads=(download.file)
-if at_least 0.4.0; then
-  always_on_routes+=(create.file create.folder rename.file delete.file)
-fi
-if at_least 0.5.0; then
-  always_on_routes+=(rename.folder delete.folder restore.entry)
-  always_on_reads+=(folder.summary download.folder)
-fi
-always_on_uploads=()
-if at_least 0.6.0; then
-  always_on_uploads+=(upload.file)
-fi
+# authenticated probe proves the route exists. upload.file streams a raw body,
+# so it is probed with octet-stream. The base guard (Dockerfile) requires a
+# copy that reads DSH_ALWAYS_ON, i.e. >= 0.8.0, which ships every route below.
+always_on_version="$(docker run --rm --entrypoint node "${image}" -p "require('${always_on_dir}/package.json').version")"
+always_on_routes=(save.file create.file create.folder rename.file delete.file rename.folder delete.folder restore.entry)
+always_on_reads=(download.file folder.summary download.folder)
+always_on_uploads=(upload.file)
 api() {  # api <path> [curl args...]; prints the status code
   local path="$1"; shift
   curl --silent --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}/api/${path}"
@@ -527,11 +528,11 @@ pass "dsh-always-on@${always_on_version} routes: 401 unauthenticated, 403 cross-
 # files and folders, and a folder .zip that unzip accepts. Each one also
 # follows the session's sandbox mode: read-only, out-of-workspace and
 # symlink-escape writes are refused. Checks newer than the pin are skipped.
-docker exec -i "${main}" node --input-type=module - <"${root}/scripts/smoke-always-on.mjs" \
+docker exec -i --env ALWAYS_ON_DIR="${always_on_dir}" "${main}" node --input-type=module - <"${root}/scripts/smoke-always-on.mjs" \
   || fail "dsh-always-on's file operations failed on the image's own stack, or wrote where the session's sandbox mode forbids it"
 pass "dsh-always-on file operations work on the image's stack and follow the session sandbox (see the ok lines above)"
 
-dump="$(in_container "${main}" 'dsh --profile web --dump-config --patch /opt/deepseek-harness/web.cordis.patch.yml')"
+dump="$(in_container "${main}" 'dsh --profile web --dump-config --patch /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml --patch /opt/deepseek-harness/web.cordis.patch.yml')"
 while read -r name; do
   if plugin_enabled "${name}"; then
     grep -qE "^# == ${name//./\\.}(,|\$)" <<<"${dump}" || fail "enabled plugin ${name} contributes no rows"
@@ -539,15 +540,19 @@ while read -r name; do
     fail "disabled plugin ${name} is composed"
   fi
 done < <(plugin_names)
-pass "composition: enabled plugins composed, disabled plugins not"
-# From 0.5.0, dsh-always-on's bundle patch tells the Harness it has no
-# desktop: the session controller's nativeOpen is off and the Host's
-# open-in-app catalog is disabled, so menus stop offering "Show in folder" /
-# "Open in <app>" that would open nothing a browser user can see. Checked on
-# the running Harness, not in --dump-config: from 0.8.0 the patch writes these
-# values as `!!js` expressions of DSH_ALWAYS_ON, which the dump does not
-# evaluate. From 0.8.0, DSH_ALWAYS_ON=0 must leave DSH stock: the plugin does
-# not load and the open-in-app catalog is served again.
+# dsh-always-on comes once, from upstream's --patch layer: a second row from a
+# profile bundle would load it twice.
+[[ "$(grep -cE '^- id: dsh-always-on$' <<<"${dump}")" == 1 ]] || fail "dsh-always-on is inserted $(grep -cE '^- id: dsh-always-on$' <<<"${dump}") times, expected once"
+grep -qxF "# == ${always_on_dir}/cordis.patch.yml" <<<"${dump}" || fail "dsh-always-on's row does not come from upstream's --patch ${always_on_dir}/cordis.patch.yml"
+pass "composition: enabled plugins composed, disabled plugins not; dsh-always-on once, from upstream's --patch"
+# dsh-always-on's patch tells the Harness it has no desktop: the session
+# controller's nativeOpen is off and the Host's open-in-app catalog is
+# disabled, so menus stop offering "Show in folder" / "Open in <app>" that
+# would open nothing a browser user can see. Checked on the running Harness,
+# not in --dump-config: the patch writes these values as `!!js` expressions of
+# DSH_ALWAYS_ON, which the dump does not evaluate. DSH_ALWAYS_ON=0 must leave
+# DSH stock: the plugin does not load and the open-in-app catalog is served
+# again.
 remote() {  # remote <port> <method> <JSON args>; prints the Remote call's value
   local response
   response="$(curl --fail --silent --cookie "${cookie_jar}" --header 'Content-Type: application/json' \
@@ -559,27 +564,23 @@ remote() {  # remote <port> <method> <JSON args>; prints the Remote call's value
 open_in_app() {  # open_in_app <port> [cookie jar]; prints the status code of the open-in-app catalog
   curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${2:-${cookie_jar}}" "http://127.0.0.1:$1/open-in-app/apps"
 }
-if at_least 0.5.0; then
-  got="$(remote "${port}" session/canOpenWorkspacePath '{}')" || got="(call failed)"
-  [[ "${got}" == false ]] || fail "dsh-always-on: session/canOpenWorkspacePath returned ${got}, expected false (nativeOpen not off?)"
-  got="$(open_in_app "${port}")"
-  [[ "${got}" == 404 ]] || fail "dsh-always-on: GET /open-in-app/apps returned ${got}, expected 404 (open-in-app not disabled?)"
-  pass "dsh-always-on turns desktop opening off (session/canOpenWorkspacePath false, /open-in-app/apps 404)"
-fi
-if at_least 0.8.0; then
-  stock="dsh-augmented-smoke-stock-${suffix}"
-  stock_port="$(start "${stock}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_ALWAYS_ON=0)"
-  wait_ready "${stock}" "${stock_port}"
-  # Its own cookie jar: cookies ignore the port, so this sign-in must not
-  # replace the main container's session.
-  curl --silent --output /dev/null --cookie-jar "${stock_jar}" "http://127.0.0.1:${stock_port}/?token=${token}"
-  got="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${stock_jar}" "http://127.0.0.1:${stock_port}/api/download.file")"
-  [[ "${got}" == 404 ]] || fail "DSH_ALWAYS_ON=0: GET /api/download.file returned ${got}, expected 404 (plugin still loaded?)"
-  got="$(open_in_app "${stock_port}" "${stock_jar}")"
-  [[ "${got}" == 200 ]] || fail "DSH_ALWAYS_ON=0: GET /open-in-app/apps returned ${got}, expected 200 (stock catalog not restored?)"
-  docker rm -f "${stock}" >/dev/null
-  pass "DSH_ALWAYS_ON=0 leaves DSH stock (dsh-always-on not loaded: /api/download.file 404; /open-in-app/apps 200)"
-fi
+got="$(remote "${port}" session/canOpenWorkspacePath '{}')" || got="(call failed)"
+[[ "${got}" == false ]] || fail "dsh-always-on: session/canOpenWorkspacePath returned ${got}, expected false (nativeOpen not off?)"
+got="$(open_in_app "${port}")"
+[[ "${got}" == 404 ]] || fail "dsh-always-on: GET /open-in-app/apps returned ${got}, expected 404 (open-in-app not disabled?)"
+pass "dsh-always-on turns desktop opening off (session/canOpenWorkspacePath false, /open-in-app/apps 404)"
+stock="dsh-augmented-smoke-stock-${suffix}"
+stock_port="$(start "${stock}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_ALWAYS_ON=0)"
+wait_ready "${stock}" "${stock_port}"
+# Its own cookie jar: cookies ignore the port, so this sign-in must not
+# replace the main container's session.
+curl --silent --output /dev/null --cookie-jar "${stock_jar}" "http://127.0.0.1:${stock_port}/?token=${token}"
+got="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${stock_jar}" "http://127.0.0.1:${stock_port}/api/download.file")"
+[[ "${got}" == 404 ]] || fail "DSH_ALWAYS_ON=0: GET /api/download.file returned ${got}, expected 404 (plugin still loaded?)"
+got="$(open_in_app "${stock_port}" "${stock_jar}")"
+[[ "${got}" == 200 ]] || fail "DSH_ALWAYS_ON=0: GET /open-in-app/apps returned ${got}, expected 200 (stock catalog not restored?)"
+docker rm -f "${stock}" >/dev/null
+pass "DSH_ALWAYS_ON=0 leaves DSH stock (dsh-always-on not loaded: /api/download.file 404; /open-in-app/apps 200)"
 
 # Later `dsh plugin` operations must work against the seeded store (no
 # ERR_PNPM_UNEXPECTED_STORE) - offline, so reinstall from the lockfile.
@@ -667,15 +668,17 @@ oldvol="dsh-augmented-smoke-old-${suffix}"; volumes+=("${oldvol}")
 docker volume create "${oldvol}" >/dev/null
 docker run --rm --volume "${oldvol}:/home/node/.dsh" --entrypoint sh "${image}" -ec '
   mkdir -p /home/node/.dsh/profiles/web
-  printf "%s\n" "{\"name\":\"dsh-profile-web\",\"private\":true,\"dependencies\":{},\"dsh\":{\"profile\":{\"bundles\":[\"@deepseek-ai/dsh-base\",\"@deepseek-ai/dsh-web-app\"]}}}" \
+  printf "%s\n" "{\"name\":\"dsh-profile-web\",\"private\":true,\"dependencies\":{\"@louisremi/dsh-always-on\":\"0.7.0\"},\"dsh\":{\"profile\":{\"bundles\":[\"@deepseek-ai/dsh-base\",\"@deepseek-ai/dsh-web-app\"]}}}" \
     > /home/node/.dsh/profiles/web/package.json
   printf "[]\n" > /home/node/.dsh/profiles/web/cordis.patch.yml'
 old="dsh-augmented-smoke-oldprofile-${suffix}"
 port="$(start "${old}" --volume "${oldvol}:/home/node/.dsh")"
 wait_ready "${old}" "${port}"
-logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-always-on' || fail "no hint for an existing profile without the plugins"
+logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-oidc-login' || fail "no hint for an existing profile without the plugins"
+logged "${old}" -q 'augmented: this image runs the @louisremi/dsh-always-on bundled by upstream' \
+  || fail "no hint for an existing profile that still has its own dsh-always-on (seeded by an older image)"
 ! logged "${old}" -q 'augmented: seeded' || fail "entrypoint overwrote an existing profile"
-in_container "${old}" '! grep -q dsh-always-on "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' || fail "existing profile was modified"
-pass "existing profile left untouched, missing plugins reported"
+in_container "${old}" '! grep -q dsh-oidc-login "$DSH_HOME/profiles/web/package.json" && grep -q "\"@louisremi/dsh-always-on\":\"0.7.0\"" "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' || fail "existing profile was modified"
+pass "existing profile left untouched, missing plugins and its stale dsh-always-on reported"
 
 echo "smoke test passed for ${image} (${variant})"

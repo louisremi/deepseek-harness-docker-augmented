@@ -16,7 +16,9 @@
 #   2. developer tooling: apt tools, release binaries, npm CLIs and a Python
 #      venv (README.md "Developer tools"; AI CLIs are out of scope), on top of
 #      what upstream already ships;
-#   3. dsh plugins pre-installed in a seed `web` profile (tools/dsh-plugins);
+#   3. dsh plugins pre-installed in a seed `web` profile (tools/dsh-plugins),
+#      and upstream's bundled @louisremi/dsh-always-on switched on
+#      (DSH_ALWAYS_ON=1; upstream ships it off);
 #   4. a model-facing AGENTS.md describing all of the above (agents/AGENTS.md);
 #   5. BASH_ENV, giving the agent's shell a persistent per-project TMPDIR
 #      (scripts/augmented-bash-env).
@@ -26,11 +28,11 @@
 # The three bases always come from the same upstream release (<X-rN>);
 # scripts/static-check.sh enforces it and Renovate bumps them as one group.
 # renovate: datasource=docker depName=upstream-default packageName=runzhliu/deepseek-harness
-ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r1@sha256:8750b4818da03c32c2a68b7c4599b8347b75f6a23188b832834c04779c655902
+ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2@sha256:26ba143d06778595037a21c27432d6265200f6d48581a614961c8bfde639a4c8
 # renovate: datasource=docker depName=upstream-bwrap packageName=runzhliu/deepseek-harness
-ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r1-bwrap.1@sha256:5ebfaec53ffe2ab8beb061c5f59433ab5f6112fea7e1e36e7e81d078f7c27fd6
+ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2-bwrap.1@sha256:cca16cce866eeb4b9f5a27e4c07fae9a77b2ad3c7f4fee7e014406d944298361
 # renovate: datasource=docker depName=upstream-ungoogled packageName=runzhliu/deepseek-harness
-ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r1-ungoogled.1@sha256:5d2740ef681ea5468d00ad04ad9b575b529679a62e5287249ee778d81d6810fb
+ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r2-ungoogled.1@sha256:cb0f27547cedeb669d54f09b9e360b56cff2d309409a34a920f1b1cd20710aa1
 ARG VARIANT=default
 
 FROM ${BASE_DEFAULT} AS base-default
@@ -62,6 +64,9 @@ ENV BASH_ENV=
 # bwrap variant: a non-setuid bwrap the runtime user can execute (the runtime
 # keeps no-new-privileges; compose.bwrap.yaml has the security_opt values).
 # Every variant: CHROMIUM_FLAVOR matches (catches a swapped base pin).
+# Every variant: upstream bundles @louisremi/dsh-always-on (its bundle patch is
+# in upstream's CMD, restated below) and it honours DSH_ALWAYS_ON, which we set
+# to 1 at the end; the plugin is no longer in our seed profile.
 RUN set -eux; \
     case "${VARIANT}" in default|bwrap|ungoogled) ;; \
       *) echo "unsupported VARIANT=${VARIANT} (default|bwrap|ungoogled)" >&2; exit 1 ;; esac; \
@@ -80,6 +85,11 @@ RUN set -eux; \
     if [ -e /opt/deepseek-harness/bwrap-bash-env ]; then \
       echo "NOTE: the ${VARIANT} base ships /opt/deepseek-harness/bwrap-bash-env (upstream's BASH_ENV); augmented-bash-env replaces it for every variant (README: Scratch files and /tmp)."; \
     fi; \
+    always_on=/opt/deepseek-harness/plugins/dsh-always-on; \
+    test -f "${always_on}/package.json" && test -f "${always_on}/cordis.patch.yml" \
+      || { echo "PATCH GUARD: base image no longer bundles dsh-always-on at ${always_on}; re-add it to tools/dsh-plugins (enabled) before shipping" >&2; exit 1; }; \
+    grep -q "process.env.DSH_ALWAYS_ON === '0'" "${always_on}/cordis.patch.yml" \
+      || { echo "PATCH GUARD: the base's dsh-always-on bundle patch no longer reads DSH_ALWAYS_ON; our DSH_ALWAYS_ON=1 would not switch it on" >&2; exit 1; }; \
     want_flavor=debian; [ "${VARIANT}" != ungoogled ] || want_flavor=ungoogled; \
     test "${CHROMIUM_FLAVOR:-}" = "${want_flavor}" \
       || { echo "PATCH GUARD: VARIANT=${VARIANT} expects CHROMIUM_FLAVOR=${want_flavor}, base has '${CHROMIUM_FLAVOR:-}'" >&2; exit 1; }
@@ -303,6 +313,13 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/devto
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 \
     BASH_ENV=${BASH_ENV_SCRIPT}
 
+# Upstream bundles @louisremi/dsh-always-on (Download / Show files / Edit,
+# Files-tree management, no "Open in <app>") but ships it off (DSH_ALWAYS_ON=0).
+# This image is for remote browsers, where it is the point: on by default.
+# DSH_ALWAYS_ON=0 at run time restores stock dsh; DSH_ALWAYS_ON_CDN=0 keeps
+# its editor off cdn.jsdelivr.net (README "dsh plugins").
+ENV DSH_ALWAYS_ON=1
+
 # ---------- Manifest (drives "publish only when something changed") --------
 COPY scripts/write-manifest.sh /usr/local/lib/deepseek-harness-augmented/write-manifest.sh
 RUN set -eux; \
@@ -321,7 +338,7 @@ USER node
 WORKDIR /workspace
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/augmented-entrypoint"]
-CMD ["web", "--patch", "/opt/deepseek-harness/web.cordis.patch.yml", "--no-open"]
+CMD ["web", "--patch", "/opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml", "--patch", "/opt/deepseek-harness/web.cordis.patch.yml", "--no-open"]
 
 # Metadata last so a new revision only changes image config.
 ARG IMAGE_VERSION=dev

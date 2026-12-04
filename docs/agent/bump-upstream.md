@@ -186,7 +186,12 @@ Per pin, Renovate's versioning regexes enforce one line: `BASE_DEFAULT` follows
   explain why in the commit message.
 - `CMD … differs from upstream's` in smoke: upstream changed its default
   command. Our `ENTRYPOINT` resets it, so copy upstream's new `CMD` into the
-  Dockerfile verbatim.
+  Dockerfile verbatim, and into `start()` in `scripts/smoke.sh`, the
+  `--dump-config` line there and the reverse-proxy `command:` in `README.md`.
+- `PATCH GUARD: base image no longer bundles dsh-always-on` or `… no longer
+  reads DSH_ALWAYS_ON`: upstream dropped or changed its bundled copy. This
+  image ships the plugin on: re-add it to `tools/dsh-plugins/package.json`
+  (enabled) or adapt to the new switch; do not ship without it.
 - A command listed in `agents/AGENTS.md` disappeared from the base: install it
   (apt list in the Dockerfile) or remove it from the file. The file must stay
   true.

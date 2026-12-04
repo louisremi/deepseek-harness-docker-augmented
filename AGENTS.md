@@ -24,12 +24,15 @@ kernels without Landlock; runzhliu/deepseek-harness-docker#35) and `ungoogled`
    npm CLIs and a Python library venv, listed with what each does in the
    "Developer tools" section of `README.md` (AI coding-agent CLIs are out of
    scope; `ocr` is a delegation-mode review CLI);
-3. **dsh plugins** in a seed `web` profile: `@louisremi/dsh-always-on`
-   (enabled: Download/Show files/Edit instead of the dead "open locally"
-   buttons), `@louisremi/dsh-oidc-login` (enabled, inert until `DSH_OIDC_*`
-   is set: sign-in at `/auth/login` through an OIDC provider such as Pocket ID,
-   with its own dsh authentication provider; dsh's own `/` sign-in keeps working), `dshmarket`,
-   `dsh-plugin-subscriptions`, `@xbzbing/dsh-git-panel`,
+3. **dsh plugins**: upstream's bundled `@louisremi/dsh-always-on` switched
+   on (`ENV DSH_ALWAYS_ON=1`; upstream ships it off; Download/Show files/Edit
+   instead of the dead "open locally" buttons; its patch is in upstream's
+   `CMD`, and it is deliberately *not* in the seed profile, which would load
+   it twice), and in a seed `web` profile: `@louisremi/dsh-oidc-login`
+   (enabled, inert until `DSH_OIDC_*` is set: sign-in at `/auth/login`
+   through an OIDC provider such as Pocket ID, with its own dsh
+   authentication provider; dsh's own `/` sign-in keeps working),
+   `dshmarket`, `dsh-plugin-subscriptions`, `@xbzbing/dsh-git-panel`,
    `dsh-plugin-chrome-controller` and `@momojie-s/dsh-workspace-mcp`
    (installed, disabled; the last two are not on npm, so they are pinned to a
    `github:` commit);
@@ -85,10 +88,12 @@ short; do not put repository instructions there.
 - **Stay close to upstream.** Add only the five things above. Do not change
   upstream's entrypoint behaviour, CMD (restated verbatim because our
   `ENTRYPOINT` resets it; smoke-tested), users, ports or ENV beyond `PATH`
-  (appended), `DSH_AGENTS_HOME`, the Playwright download switches and
-  `BASH_ENV`. `BASH_ENV` is a deliberate, maintainer-approved exception: the
-  per-project `TMPDIR` must be computed inside the sandbox on every tool call
-  (see `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.
+  (appended), `DSH_AGENTS_HOME`, the Playwright download switches,
+  `DSH_ALWAYS_ON=1` (upstream bundles dsh-always-on off; this image exists
+  for remote browsers, where it is the point) and `BASH_ENV`. `BASH_ENV` is
+  a deliberate, maintainer-approved exception: the per-project `TMPDIR`
+  must be computed inside the sandbox on every tool call (see
+  `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.
 - **Bases = upstream `default`, `-bwrap.N` and `-ungoogled.N` of one release,
   each pinned by tag and digest.** Never `-market.*`, never `latest`, never
   variants of different upstream releases (static-check enforces it).

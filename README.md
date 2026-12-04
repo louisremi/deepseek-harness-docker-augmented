@@ -62,17 +62,31 @@ the build instead of shipping an unpatched image.
   [docs/agent/bump-upstream.md](docs/agent/bump-upstream.md) lists everything
   to delete.
 
-**2. dsh plugins**, pre-installed in the `web` profile:
+**2. dsh plugins**: dsh-always-on switched on, the others pre-installed in the `web` profile:
 
 | Plugin | Default | What it does |
 | --- | --- | --- |
-| [@louisremi/dsh-always-on](https://github.com/louisremi/dsh-always-on) | **on** | The Harness runs remotely, so "show file location" and "Open in app" have no desktop to reach. This plugin replaces them with **Download file**, **Show files** (sidebar explorer) and an in-browser **Edit** button, and adds file management to the Files tree: **New file / New folder**, **Upload files** from your computer, **Rename or move**, **Delete** (to a `.tmp/deleted/` trash, with a 10-second **Restore**) and **Download as .zip** for folders. It also tells the Harness it has no desktop, so menus stop offering "Show in folder" and "Open in <app>". |
+| [@louisremi/dsh-always-on](https://github.com/louisremi/dsh-always-on) | **on** (bundled by upstream, which ships it off) | The Harness runs remotely, so "show file location" and "Open in app" have no desktop to reach. This plugin replaces them with **Download file**, **Show files** (sidebar explorer) and an in-browser **Edit** button, and adds file management to the Files tree: **New file / New folder**, **Upload files** from your computer, **Rename or move**, **Delete** (to a `.tmp/deleted/` trash, with a 10-second **Restore**) and **Download as .zip** for folders. It also tells the Harness it has no desktop, so menus stop offering "Show in folder" and "Open in <app>". |
 | [dshmarket](https://github.com/dsh-market/dsh-market) | off | Community plugin market. Seeded with `allowRestart: false`, because the container owns the lifecycle: restart the container instead. |
 | [dsh-plugin-subscriptions](https://github.com/V1ki/dsh-plugin-subscriptions) | off | Use ChatGPT (Codex), Claude, Grok, Copilot and Antigravity subscriptions as model providers. |
 | [@xbzbing/dsh-git-panel](https://github.com/xbzbing/dsh-git-panel) | off | IDE-style **Git** panel: branch and history graph, commit / amend / stage / discard, stash, tags and syntax-highlighted diffs, plus a branch marker in the input bar. It reads **and writes** the workspace repository, and its "AI suggest" button sends the diff to your configured model provider. |
 | [@louisremi/dsh-oidc-login](https://github.com/louisremi/dsh-oidc-login) | **on** (inert until configured) | Sign in with an OpenID Connect provider (e.g. a self-hosted Pocket ID: passkey-only) instead of the launch-token link. Does nothing until `DSH_OIDC_ISSUER` is set; the token link always keeps working. See [Optional: sign in with Pocket ID](#optional-sign-in-with-pocket-id). |
 | [dsh-plugin-chrome-controller](https://github.com/cyberofficial/dsh-plugin-chrome-controller) | off | `dsh_browser_*` tools that drive **your own Chrome** (tabs, clicks, typing, downloads) through a companion Chrome extension that pairs with DSH Web. The extension is not in the image: load the plugin's `extension` folder in Chrome and pair it from **Settings → Chrome browser**. Pairing over a remote DSH Web needs HTTPS. Its `dsh_browser_save_file` tool saves files fetched with a tab's signed-in session into the workspace, under `.tmp/downloads/`. |
 | [@momojie-s/dsh-workspace-mcp](https://github.com/Momojie-S/dsh-workspace-mcp) | off | Loads **MCP servers per workspace**. A project's own `.dsh/mcp.servers.yml` (stdio or streamable-http servers, same fields as dsh's official MCP client) applies only to sessions whose working directory is that project; the tools are registered for the agent and removed with it, so projects never see each other's servers. It reconnects dropped servers automatically and reloads when the file changes. A project without the file loads nothing. **It starts the commands that file names**, so only enable it for projects you trust. |
+
+Upstream bundles dsh-always-on in every image but leaves it off
+(`DSH_ALWAYS_ON=0`); this image sets `DSH_ALWAYS_ON=1`, so it runs with no
+configuration. Its version is upstream's (see upstream's release notes). Two
+environment variables, both read at start-up (also in
+[compose.yaml](compose.yaml)):
+
+- `DSH_ALWAYS_ON=0` switches it off: the Harness behaves exactly as stock dsh
+  ("Show in folder" and "Open in <app>" come back).
+- `DSH_ALWAYS_ON_CDN=0` opens files in a plain-text editor and never loads
+  Monaco from `cdn.jsdelivr.net` (air-gapped or restricted networks).
+
+Its patch is an argument of the image's `CMD`, so a `command:` of your own
+must keep it (see [Behind a reverse proxy](#behind-a-reverse-proxy-or-with-the-desktop-off)).
 
 Turn the "off" plugins on from the sidebar's **Plugins** page. They are
 already installed, so this needs no network. A plugin that ships off may
@@ -114,11 +128,15 @@ name as a global one shadows it for that project only.
 Seeding happens at start-up: a Harness home (`/home/node/.dsh`, named volume
 or bind mount) **without** a `web` profile gets a copy of the image's profile
 and pnpm store. An **existing** profile is never modified. Instead the logs
-print the command for every bundled plugin it lacks:
+print the command for every bundled plugin it lacks, and for a plugin to
+remove:
 
 ```bash
-docker compose exec deepseek-harness dsh plugin --profile web add @louisremi/dsh-always-on@<version>
-# replaced by dsh-always-on (same routes): remove it first if you had it
+docker compose exec deepseek-harness dsh plugin --profile web add @louisremi/dsh-oidc-login@<version>
+# seeded by images before 0.2.3-alpha.3-r2: upstream's copy now runs, a profile
+# copy would load the plugin twice
+docker compose exec deepseek-harness dsh plugin --profile web remove @louisremi/dsh-always-on
+# replaced by dsh-always-on (same routes)
 docker compose exec deepseek-harness dsh plugin --profile web remove @louisremi/dsh-docker-adapter
 ```
 
@@ -365,7 +383,8 @@ to follow, all verified on Unraid with `user: "99:100"`:
 - **Reverse proxy** (Tailscale, Caddy, …): dsh checks the `Host`/`Origin`
   header, so add `--trusted-host <public name>` to `command:`. Restating
   `command:` replaces the image's `CMD`, so keep its arguments too:
-  `["web", "--patch", "/opt/deepseek-harness/web.cordis.patch.yml", "--no-open", "--trusted-host", "<public name>"]`.
+  `["web", "--patch", "/opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml", "--patch", "/opt/deepseek-harness/web.cordis.patch.yml", "--no-open", "--trusted-host", "<public name>"]`.
+  Without the first `--patch`, dsh-always-on does not load.
   Since dsh 0.2.3 an undeclared name gets **403 on every route**, including
   the sign-in routes of dsh-oidc-login (before, only some routes checked it).
   A `forbidden` page *with* the name declared is a different check, the
