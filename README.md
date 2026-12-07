@@ -442,9 +442,11 @@ with `--trusted-host` (see [Behind a reverse proxy](#behind-a-reverse-proxy-or-w
 since dsh 0.2.3, `/auth/login` answers 403 without it.
 
 The bootstrap prints one link. Open it, click **Add Passkey**, and you are in
-dsh. It is idempotent: re-run it any time for a fresh link (for example after
-losing a device), and it reuses the existing account, client and secret. It
-creates:
+dsh. The link is single use and valid for one hour: the bootstrap asks for a
+one-hour code because Pocket ID gives codes of 15 minutes or less (its default)
+only 6 characters, which its login page refuses (it requires at least 12). It
+is idempotent: re-run it any time for a fresh link (for example after losing a
+device), and it reuses the existing account, client and secret. It creates:
 
 - the owner account from `DSH_AUTH_OWNER` / `DSH_OIDC_ALLOWED_EMAILS`, as an
   admin whose e-mail is already verified (Pocket ID only sets that on sign-up,
@@ -452,7 +454,12 @@ creates:
   marks unverified);
 - the `dsh` OIDC client (confidential, callback
   `https://<DSH_OIDC_PUBLIC_URL>/auth/callback`, **All Users**), so no client
-  ID has to be copied anywhere — `compose.pocket-id.yaml` sets it to `dsh`;
+  ID has to be copied anywhere — `compose.pocket-id.yaml` sets it to `dsh`.
+  Its launch URL is `https://<DSH_OIDC_PUBLIC_URL>/auth/login`, so dsh appears
+  on Pocket ID's **My Apps** page (without one, Pocket ID hides the client).
+  A client created by an earlier bootstrap gets the launch URL on the next
+  run; one whose launch URL was set to something else is left alone, with a
+  warning;
 - that client's secret, from `pocket-id/secrets/dsh_oidc_client_secret`, a
   file `scripts/pocket-id-setup.sh` generated. Pocket ID only keeps its hash.
 

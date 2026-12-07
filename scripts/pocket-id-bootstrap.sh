@@ -30,6 +30,8 @@ api_key_file="${POCKET_ID_API_KEY_FILE:-/run/secrets/pocket_id_api_key}"
 secret_file="${DSH_OIDC_CLIENT_SECRET_FILE:-/run/secrets/dsh_oidc_client_secret}"
 client_id="${DSH_OIDC_CLIENT_ID:-dsh}"
 callback="${dsh_url%/}/auth/callback"
+# Pocket ID lists a client under "My Apps" only when it has a launch URL.
+launch_url="${dsh_url%/}/auth/login"
 
 die() { echo "pocket-id-bootstrap: $*" >&2; exit 1; }
 log() { printf '  %s\n' "$*"; }
@@ -79,15 +81,33 @@ fi
 clients="$(api GET /api/oidc/clients)"
 client="$(echo "${clients}" | jq -c --arg id "${client_id}" '.data[] | select(.id == $id)')"
 if [[ -z "${client}" ]]; then
-  api POST /api/oidc/clients "$(jq -nc --arg id "${client_id}" --arg cb "${callback}" \
-    '{id: $id, name: "DeepSeek Harness", callbackURLs: [$cb], isPublic: false, isGroupRestricted: false, pkceEnabled: false, skipConsent: false}')" >/dev/null
-  log "created client ${client_id} (confidential, All Users, callback ${callback})"
+  api POST /api/oidc/clients "$(jq -nc --arg id "${client_id}" --arg cb "${callback}" --arg launch "${launch_url}" \
+    '{id: $id, name: "DeepSeek Harness", callbackURLs: [$cb], launchURL: $launch, isPublic: false, isGroupRestricted: false, pkceEnabled: false, skipConsent: false}')" >/dev/null
+  log "created client ${client_id} (confidential, All Users, callback ${callback}, launch URL ${launch_url})"
 else
   callbacks="$(echo "${client}" | jq -r '.callbackURLs[]?' | tr '\n' ' ')"
   if [[ " ${callbacks} " == *" ${callback} "* ]]; then
     log "client ${client_id} already exists with the right callback"
   else
     log "WARNING: client ${client_id} exists but its callbacks are '${callbacks%,}'; add ${callback} in Pocket ID"
+  fi
+  # Clients created by earlier versions of this script have no launch URL, so
+  # Pocket ID hides them from "My Apps". PUT replaces the whole client: send
+  # back every field of OidcClientUpdateDto as Pocket ID returns it (secrets in
+  # credentials are read-only and ignored), with only launchURL added.
+  current="$(api GET "/api/oidc/clients/${client_id}")"
+  current_launch="$(echo "${current}" | jq -r '.launchURL // ""')"
+  if [[ -z "${current_launch}" ]]; then
+    api PUT "/api/oidc/clients/${client_id}" "$(echo "${current}" | jq -c --arg launch "${launch_url}" \
+      '{name, description, callbackURLs, logoutCallbackURLs, backchannelLogoutURL, isPublic, pkceEnabled,
+        requiresReauthentication, requiresPushedAuthorizationRequests, skipConsent, credentials,
+        hasLogo, hasDarkLogo, isGroupRestricted, accessTokenDurationMinutes, refreshTokenDurationMinutes,
+        launchURL: $launch}')" >/dev/null
+    log "set the launch URL of client ${client_id} to ${launch_url} (shows it in My Apps)"
+  elif [[ "${current_launch}" == "${launch_url}" ]]; then
+    log "client ${client_id} already has the right launch URL"
+  else
+    log "WARNING: client ${client_id} has launch URL '${current_launch}'; set it to ${launch_url} in Pocket ID"
   fi
 fi
 
@@ -103,7 +123,11 @@ else
 fi
 
 # --- one login link for the owner --------------------------------------------
-token="$(api POST "/api/users/${user_id}/one-time-access-token" '{}' | jq -r .token)"
+# An explicit TTL above 15 minutes: Pocket ID defaults to 15 minutes and gives
+# codes that short-lived only 6 characters, which its login page (/lc/<code>,
+# "Login Code" field) refuses: it requires at least 12. One hour gets a
+# 12-character code, like Pocket ID's own `one-time-access-token` command.
+token="$(api POST "/api/users/${user_id}/one-time-access-token" '{"ttl": 3600}' | jq -r .token)"
 [[ -n "${token}" && "${token}" != null ]] || die "Pocket ID did not return a login code"
 cat <<EOF
 
@@ -113,5 +137,5 @@ Open this once, then click "Add Passkey" (it signs you in without a passkey):
 
 Then sign in to dsh at ${dsh_url%/}/auth/login with that passkey (bookmark it:
 dsh's own page at / does not link to it), and the setup is done. The code is
-single use and short lived; re-run this script for a fresh one.
+single use and valid for one hour; re-run this script for a fresh one.
 EOF
