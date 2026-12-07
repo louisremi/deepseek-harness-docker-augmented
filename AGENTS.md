@@ -8,11 +8,12 @@ watches this repository's issues and CI), and to any other coding agent.
 
 It builds `docker.io/louisremi/deepseek-harness-augmented`: a derivative of
 **every upstream `runzhliu/deepseek-harness` image except `-market`**, kept as
-close to upstream as possible. One Dockerfile, three variants (`VARIANT` build
+close to upstream as possible. One Dockerfile, four variants (`VARIANT` build
 arg), each `FROM` the matching upstream image of the same release `<X-rN>`:
 `default` (`<X-rN>`), `bwrap` (`<X-rN>-bwrap.<B>`, bubblewrap sandbox for
-kernels without Landlock; runzhliu/deepseek-harness-docker#35) and `ungoogled`
-(`<X-rN>-ungoogled.<U>`). On top of each base it adds only:
+kernels without Landlock; runzhliu/deepseek-harness-docker#35), `ungoogled`
+(`<X-rN>-ungoogled.<U>`) and `superagent` (`FROM` the bwrap base; item 6
+below). On top of each base it adds only:
 
 1. two guarded patches to dsh's compiled code, both for the browser that
    reaches a remote Harness (the Android PWA launch path needs both): the
@@ -40,12 +41,20 @@ kernels without Landlock; runzhliu/deepseek-harness-docker#35) and `ungoogled`
 4. a **model-facing `agents/AGENTS.md`**, wired through `DSH_AGENTS_HOME`, which
    tells the agent what it runs in and which tools it has;
 5. a **`BASH_ENV` script** that gives the agent's shell a persistent
-   per-project `TMPDIR` (`<project>/.tmp`).
+   per-project `TMPDIR` (`<project>/.tmp`);
+6. **superagent variant only**: our fork of the DSH Super Agent prototype
+   (louisremi/dsh-superagent-prototype, branch `augmented`, pinned by commit
+   `ARG SUPERAGENT_REVISION` + tarball `SUPERAGENT_SHA256`), built in a
+   builder stage with the fork's own lockfile, type-check and tests, packed
+   into `/opt/dsh-superagent`, linked **enabled** into the seed profile
+   (`install-dsh-plugins.mjs --superagent`), with a defaults database that
+   starts paused with every Source and evaluation off, plus `git-lfs`
+   (README "Superagent variant", issue #276).
 
-Everything is pinned, and Renovate keeps every pin current. CI builds the 3
+Everything is pinned, and Renovate keeps every pin current. CI builds the 4
 variants for amd64 and arm64 on native runners, smoke-tests each, and
-publishes three tags `<X-rN>[-<variant>.<M>]-augmented.<N>` plus the moving
-tags `latest` (default), `bwrap` and `ungoogled` when an upstream bump merges,
+publishes four tags `<X-rN>[-<variant>.<M>][-superagent]-augmented.<N>` plus the moving
+tags `latest` (default), `bwrap`, `ungoogled` and `superagent` when an upstream bump merges,
 on the weekly run if an image changed, or when a maintainer creates a GitHub
 Release. Each publish has one GitHub Release, named after the default tag.
 
@@ -57,17 +66,17 @@ short; do not put repository instructions there.
 
 | Path | Purpose |
 | --- | --- |
-| `Dockerfile` | The image (all variants). Base pins and contract assertions, Lax and cross-site page-load patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment. |
+| `Dockerfile` | The image (all variants). Base pins and contract assertions, the superagent builder stage, Lax and cross-site page-load patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment (`# renovate-git-refs:` for the superagent commit). |
 | `agents/AGENTS.md` | Model-facing instructions baked at `$DSH_AGENTS_HOME`. Its `<!-- commands -->` table is smoke-tested. |
 | `tools/dsh-plugins/package.json` | dsh plugins of the seed profile (exact pins) and which start enabled (`dshPlugins.enabled`). Not an npm project. |
 | `tools/npm/package.json` + `package-lock.json` | npm CLIs (exact versions) and the `allowScripts` install-script policy. |
 | `tools/python/requirements.txt` | Python libraries (exact `==` pins, wheels only). |
 | `scripts/patch-dsh-fence.mjs` | Build-time: the cross-site page-load patch of `dsh-client-connection` (two guarded text replacements; `PATCH GUARD:` on any upstream change). |
 | `scripts/test-dsh-fence.mjs` | Its test: runs dsh's own fence unpatched and patched over ~3.4M requests and fails if any decision other than a cross-site top-level page load outside `/api` and `/connect` changes. Run by the build (on the base's file) and by `static-check.sh --online` (on npm). |
-| `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. |
+| `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules, README the why. |
-| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, then execs upstream's entrypoint. |
-| `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums. |
+| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, then execs upstream's entrypoint. Superagent variant: also seeds the defaults database where `state/superagent` does not exist yet. |
+| `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
 | `scripts/write-manifest.sh` | Produces `/opt/devtools/MANIFEST.txt`, the inventory used to skip no-op weekly publishes. |
@@ -75,7 +84,7 @@ short; do not put repository instructions there.
 | `scripts/tag-scheme.sh` | Image name, tag suffix, variants and moving tags, defined once (sourced by `next-tag.sh`, `release-plan.sh` and `ci.yml`). |
 | `scripts/next-tag.sh` | Computes the next release tag `<X-rN>-augmented.<N>`. |
 | `scripts/release-plan.sh` | Publish decision, release-tag validation and per-variant tags, used by `ci.yml` (offline-tested by `static-check.sh`). |
-| `compose.yaml`, `compose.bwrap.yaml` | Example deployment (mirrors upstream's hardening) and the overlay for the bwrap variant. |
+| `compose.yaml`, `compose.bwrap.yaml`, `compose.superagent.yaml` | Example deployment (mirrors upstream's hardening), the overlay for the bwrap variant, and the one for the superagent variant (on top of both: its tag, `DSH_SUPERAGENT_PUBLIC_PORT`, `DSH_SUPERAGENT_TRUSTED_HOSTS`). |
 | `compose.pocket-id.yaml`, `.env.pocket-id.example`, `scripts/pocket-id-setup.sh`, `scripts/pocket-id-bootstrap.sh` | Optional sign-in deployment (not in the image): a pinned, hardened Pocket ID (passkey-only OIDC provider, no SMTP) for dsh-oidc-login. `static-check.sh` asserts the overlay stays hardened, sign-up-free, telemetry-free and key-from-secret; `--online` re-resolves the image tag to confirm the pinned digest. `pocket-id-bootstrap.sh` is the one-shot, idempotent `setup`-profile service that registers the admin, the `dsh` client and its secret through Pocket ID's API (the API key is mounted only there), then prints a one-time login link. |
 | `compose.tsdproxy.yaml`, `tsdproxy/tsdproxy.yaml`, `docs/tailnet-pocket-id-tsdproxy.md` | Optional tailnet-only deployment (not in the image), on top of the Pocket ID overlay: tsdproxy 2.x (pinned by tag and digest, Renovate keeps it below 3) serves dsh and Pocket ID on their own tailnet names, with no published web port (noVNC stays on loopback). `tsdproxy/authkey` is git-ignored. The guide is the step-by-step setup, security model and troubleshooting. |
 | `.github/release.yml` | Categories for generated release notes. |
@@ -87,7 +96,7 @@ short; do not put repository instructions there.
 
 ## Invariants: never break these
 
-- **Stay close to upstream.** Add only the five things above. Do not change
+- **Stay close to upstream.** Add only the six things above. Do not change
   upstream's entrypoint behaviour, CMD (restated verbatim because our
   `ENTRYPOINT` resets it; smoke-tested), users, ports or ENV beyond `PATH`
   (appended), `DSH_AGENTS_HOME`, the Playwright download switches,
@@ -98,7 +107,19 @@ short; do not put repository instructions there.
   `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.
 - **Bases = upstream `default`, `-bwrap.N` and `-ungoogled.N` of one release,
   each pinned by tag and digest.** Never `-market.*`, never `latest`, never
-  variants of different upstream releases (static-check enforces it).
+  variants of different upstream releases (static-check enforces it). The
+  superagent variant adds no base: it is built `FROM` the bwrap one.
+- **The superagent variant builds our fork, not upstream's prototype.** Its
+  source is a commit of louisremi/dsh-superagent-prototype `augmented`, pinned
+  with the tarball's sha256 (refresh it with
+  `python3 scripts/refresh-checksums.py --tool dsh-superagent`, never by
+  hand), and the build runs the fork's frozen lockfile, type-check and tests.
+  Fix a failure in the fork, not with a patch file here. The plugin ships
+  enabled, so dsh's compatibility check must pass without an exemption (widen
+  `engines.dsh` in the fork). A fresh deployment stays paused with every
+  Source and evaluation off; changing those defaults is a human decision.
+  Other variants never contain it (the build asserts so). pnpm exists only in
+  the builder stage.
 - **The cross-site page-load patch stays narrow, tested and guarded.** It
   may only admit a cross-site request that is a top-level `GET`/`HEAD` page
   load (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`, not an
@@ -112,8 +133,8 @@ short; do not put repository instructions there.
   The Lax step asserts the cookie string exists. The contract step installs
   nothing: it asserts that the sandbox chain still prefers bwrap, that dsh
   still reads `DSH_AGENTS_HOME`, that each variant's `CHROMIUM_FLAVOR`
-  matches, and for `bwrap` that the base provides a non-setuid `bwrap` usable
-  by `node`. If a guard fails after an upstream bump, *investigate*; do not
+  matches, and for `bwrap` and `superagent` that the base provides a
+  non-setuid `bwrap` usable by `node`. If a guard fails after an upstream bump, *investigate*; do not
   delete the guard. If upstream itself now ships Lax, the step still passes:
   leave it and mention it in the PR. If upstream stops publishing a variant,
   that is a human decision (see `docs/agent/bump-upstream.md`).
@@ -158,7 +179,7 @@ short; do not put repository instructions there.
 scripts/static-check.sh            # fast, offline
 scripts/static-check.sh --online   # + npm ci dry-run, wheel resolution for both arches, checksum verification
 # with Docker available:
-for v in default bwrap ungoogled; do
+for v in default bwrap ungoogled superagent; do
   docker buildx build --platform linux/amd64 --build-arg VARIANT=$v --load -t dsh-aug:$v .
   scripts/smoke.sh dsh-aug:$v $v
 done
@@ -169,14 +190,16 @@ No Docker? Push to a branch with an open PR and let CI build it:
 
 ## Tag scheme
 
-One publish = three immutable tags sharing N, e.g. `0.2.1-alpha.2-r1-augmented.2`,
-`0.2.1-alpha.2-r1-bwrap.1-augmented.2` and `0.2.1-alpha.2-r1-ungoogled.1-augmented.2`
-(each is the variant's upstream tag + `-augmented.<N>`), plus the moving tags
-`latest` (default), `bwrap` and `ungoogled`. N counts publishes per upstream
+One publish = four immutable tags sharing N, e.g. `0.2.1-alpha.2-r1-augmented.2`,
+`0.2.1-alpha.2-r1-bwrap.1-augmented.2`, `0.2.1-alpha.2-r1-ungoogled.1-augmented.2`
+and `0.2.1-alpha.2-r1-bwrap.1-superagent-augmented.2` (each is the upstream tag
+of the variant's base, then `-superagent` for that variant, then
+`-augmented.<N>`; `scripts/tag-scheme.sh` defines it), plus the moving tags
+`latest` (default), `bwrap`, `ungoogled` and `superagent`. N counts publishes per upstream
 release (tool bumps, Debian security rebuilds), across variants. The release
 (and the tag a maintainer creates by hand) is the default variant's tag;
 `scripts/next-tag.sh` computes it and `release-plan.sh variant-tags` derives the
-other two. Never publish by hand over an existing tag (CI re-checks all three
+others. Never publish by hand over an existing tag (CI re-checks all four
 are free right before pushing). Releases from before the variant split are
 named after the bwrap tag (`…-bwrap.1-augmented.1`) and remain valid release
 baselines. Earlier schemes (`-dev.N` on `louisremi/deepseek-harness-dev`

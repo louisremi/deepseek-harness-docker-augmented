@@ -1,18 +1,20 @@
 name: CI
 
-# validate -> build+smoke (3 variants x amd64/arm64, native runners) -> images -> publish
+# validate -> build+smoke (4 variants x amd64/arm64, native runners) -> images -> publish
 #
 # Variants (scripts/tag-scheme.sh): default, bwrap, ungoogled, each FROM the
-# matching upstream image. PRs (Renovate bumps, agent fixes): build and smoke
-# all six, push nothing. Branch protection requires `review-gate / gate`,
+# matching upstream image, and superagent (the bwrap base plus our
+# dsh-superagent fork). PRs (Renovate bumps, agent fixes): build and smoke
+# all eight, push nothing. Branch protection requires `review-gate / gate`,
 # `validate` and `images` (the aggregate of the build matrix); GitHub
 # auto-merges green Renovate PRs, but anything maintainer-agent may have
 # touched waits for a human at `review-gate` (see the job below).
 #
 # Publishing pushes each variant/architecture by digest, then per variant a
 # multi-arch manifest under its immutable tag (`release-plan.sh variant-tags`)
-# and its moving tag (latest / bwrap / ungoogled). One GitHub Release, named
-# after the default variant's tag <X-rN>-augmented.<N>, covers all three. It
+# and its moving tag (latest / bwrap / ungoogled / superagent). One GitHub
+# Release, named after the default variant's tag <X-rN>-augmented.<N>, covers
+# all four. It
 # happens only when `validate` decides so (scripts/release-plan.sh):
 #   - push to main that changed an upstream base image pin (tag or digest)
 #     since the latest GitHub release -> publish, then create that release
@@ -155,7 +157,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [default, bwrap, ungoogled]
+        variant: [default, bwrap, ungoogled, superagent]
         arch: [amd64, arm64]
         include:
           - arch: amd64
@@ -180,9 +182,9 @@ jobs:
       # Ubuntu 24.04 runners restrict unprivileged user namespaces through
       # AppArmor (host sysctl), and Docker's docker-default AppArmor profile
       # forbids bwrap's mounts ("Failed to make / slave"), so smoke.sh also
-      # passes apparmor=unconfined for the bwrap variant.
+      # passes apparmor=unconfined for the bwrap and superagent variants.
       - name: Allow unprivileged user namespaces (bwrap smoke test)
-        if: env.ENABLED == 'true' && matrix.variant == 'bwrap'
+        if: env.ENABLED == 'true' && (matrix.variant == 'bwrap' || matrix.variant == 'superagent')
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - uses: docker/setup-buildx-action@v4

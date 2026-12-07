@@ -62,6 +62,24 @@ excludes the base dsh fails the build: hold it back and say so.
   needs build scripts (the published tarball should be prebuilt): **stop and
   report**.
 
+## dsh-superagent (superagent variant: `ARG SUPERAGENT_REVISION`)
+
+Renovate follows the tip of louisremi/dsh-superagent-prototype `augmented`
+and refreshes `SUPERAGENT_SHA256` with
+`python3 scripts/refresh-checksums.py --tool dsh-superagent` (never by hand:
+it also checks that the tarball is the pinned commit). Only the superagent
+build legs are affected. Failures:
+
+- `sha256sum: WARNING` / checksum mismatch: rerun the refresh script.
+- The fork's `pnpm install --frozen-lockfile`, `tsc`, `vitest` or `build`
+  fails inside `superagent-build`: the bug is in the fork. Fix it there
+  (a new commit on `augmented`; Renovate picks it up), or hold the pin back.
+  Never patch the fork from this repository.
+- `PLUGIN GUARD: dsh-superagent@… is enabled by default but incompatible`:
+  widen `engines.dsh` in the fork, after checking the new dsh.
+- Smoke `superagent API` failures: the fork's owner, same-origin or
+  published-port checks changed; compare with its `tests/http.spec.ts`.
+
 ## Python (`tools/python/requirements.txt`)
 
 The venv installs **wheels only** for CPython 3.13 on x86_64 and aarch64.

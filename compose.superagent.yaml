@@ -1,0 +1,21 @@
+# Overlay for the superagent variant: the bwrap variant plus our fork of the
+# DSH Super Agent prototype (README: "Superagent variant"). Run it as its own
+# project, with its own volumes, next to (not instead of) a personal Harness:
+#
+#   DSH_PORT=3082 DSH_DESKTOP_PORT=6082 \
+#     docker compose -p dsh-superagent -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+#
+# A fresh Harness home starts with the plugin enabled but paused, every Source
+# and evaluation off; set it up in the Superagent panel. Executors work with
+# danger-full-access inside the container: mount only the project they work on,
+# never a Docker socket or your home.
+services:
+  deepseek-harness:
+    image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-superagent}
+    environment:
+      # The panel API answers only same-origin requests on loopback. Docker
+      # publishes the Web server on DSH_PORT, which the browser sends as Host.
+      DSH_SUPERAGENT_PUBLIC_PORT: ${DSH_PORT:-3080}
+      # Comma-separated names a reverse proxy presents for the panel (e.g.
+      # superagent.example.ts.net); also add them with --trusted-host.
+      DSH_SUPERAGENT_TRUSTED_HOSTS: ${DSH_SUPERAGENT_TRUSTED_HOSTS:-}

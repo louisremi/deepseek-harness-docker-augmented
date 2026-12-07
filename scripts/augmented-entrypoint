@@ -6,10 +6,17 @@
 # SEED_DIR. A Harness home without a `web` profile (fresh named volume, empty
 # bind mount, tmpfs) gets a copy. A profile that already exists is never
 # modified: for each baked plugin it lacks, print the command that adds it.
+#
+# Superagent variant: the seed profile also enables dsh-superagent, whose state
+# lives in ${DSH_HOME}/state/superagent. A home without that directory gets the
+# image's defaults database (processing paused, every Source and evaluation
+# off); an existing one is never touched. An existing profile without the
+# plugin gets the commands that add it.
 set -eu
 
 seed=/opt/deepseek-harness-augmented/seed
 plugins=/opt/deepseek-harness-augmented/dsh-plugins.json
+superagent_defaults=/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
 home="${DSH_HOME:-/home/node/.dsh}"
 profile="${home}/profiles/web"
 
@@ -54,6 +61,27 @@ else
       console.error("augmented: this image bundles " + name + "@" + version + " (" + (enabled.has(name) ? "enabled" : "disabled") + " by default) but your existing web profile does not have it; to add it: dsh plugin --profile web add " + (version.startsWith("github:") ? version : name + "@" + version))
     }
   ' "${plugins}" "${profile}/package.json" || true
+  if [ -e "${superagent_defaults}" ] && ! grep -q '"dsh-superagent"' "${profile}/package.json" 2>/dev/null; then
+    echo "augmented: this image bundles dsh-superagent (enabled by default) but your existing web profile does not have it; to add it: dsh plugin --profile web add --ignore-scripts link:/opt/dsh-superagent, then give it a stateDir in ${profile}/cordis.patch.yml (README: Superagent variant)" >&2
+  fi
+fi
+
+# Superagent defaults: only where no state exists yet, and only when the
+# profile in use enables the plugin from this image (a seeded profile, or one
+# the user wired the same way).
+superagent_state="${home}/state/superagent"
+if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ ! -e "${superagent_state}" ] \
+    && grep -q '"dsh-superagent"' "${profile}/package.json" 2>/dev/null; then
+  if mkdir -p "${home}/state" \
+      && mkdir -m 0700 "${superagent_state}.augmented-seed.$$" \
+      && cp "${superagent_defaults}" "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \
+      && chmod 0600 "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \
+      && mv "${superagent_state}.augmented-seed.$$" "${superagent_state}"; then
+    echo "augmented: seeded ${superagent_state} (Superagent paused, Sources and evaluation off; set it up in the Superagent panel)" >&2
+  else
+    rm -rf "${superagent_state}.augmented-seed.$$"
+    echo "augmented: could not seed ${superagent_state}; dsh-superagent will start with its own defaults (not paused)" >&2
+  fi
 fi
 
 exec /usr/local/bin/deepseek-harness-entrypoint "$@"

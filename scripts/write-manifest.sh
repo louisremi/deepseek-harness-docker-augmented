@@ -5,7 +5,7 @@
 # rebuild is worth a new tag. Must not contain timestamps, build IDs or
 # anything else that changes when the contents do not.
 #
-#   BASE_IMAGE=<ref> VARIANT=<default|bwrap|ungoogled> SEED_DIR=<dir> write-manifest.sh
+#   BASE_IMAGE=<ref> VARIANT=<default|bwrap|ungoogled|superagent> SEED_DIR=<dir> write-manifest.sh
 set -euo pipefail
 
 export HOME=/tmp
@@ -48,6 +48,12 @@ node -e '
   try { compat = JSON.parse(fs.readFileSync(dir + "/compatibility.json", "utf8")) } catch {}
   for (const [key, versions] of Object.entries(compat).sort()) console.log(`exemption ${key} dsh=${versions.join(",")}`)
 ' "${seed}"
+
+if [[ -f /opt/deepseek-harness-augmented/superagent/source.txt ]]; then
+  section "dsh-superagent (louisremi/dsh-superagent-prototype)"
+  cat /opt/deepseek-harness-augmented/superagent/source.txt
+  printf 'git-lfs=%s\n' "$(git lfs version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
+fi
 
 section "release binaries"
 printf 'yq=%s\n' "$(yq --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
