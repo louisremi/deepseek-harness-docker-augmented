@@ -496,6 +496,10 @@ if [[ "${variant}" == superagent ]]; then
     curl --silent --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}/orchestrator/api/${path}"
   }
   sa_json() { curl --silent --fail --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' "$@"; }
+  sa_up() {  # the plugin registers /orchestrator only once it activated: 404 means it did not
+    if logged "${main}" -q 'did not activate'; then docker logs "${main}" >&2; fail "superagent: an entry did not activate"; fi
+  }
+  sa_up
   code="$(sa state --header 'x-orchestrator-request: 1')"
   [[ "${code}" == 401 ]] || fail "superagent: unauthenticated GET state returned ${code}, expected 401"
   code="$(sa executor/pause --request POST --header 'x-orchestrator-request: 1' --header 'content-type: application/json' --data '{"paused":false}')"
@@ -505,7 +509,11 @@ if [[ "${variant}" == superagent ]]; then
   code="$(sa state --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state on an undeclared published port returned ${code}, expected 403"
   pass "superagent API: 401 without sign-in, 403 on a published port that DSH_SUPERAGENT_PUBLIC_PORT does not declare"
-  docker rm -f "${main}" >/dev/null
+  # Stop gracefully: the plugin holds a lock on its state directory, which a
+  # killed container leaves behind (stale only after 30 s), so the next start
+  # on the same volume would not activate the plugin.
+  docker stop --time 60 "${main}" >/dev/null
+  docker rm "${main}" >/dev/null
   # Again with the published port declared, as compose.superagent.yaml does.
   sa_host_port="$(( 20000 + RANDOM % 20000 ))"
   containers+=("${main}")
@@ -515,6 +523,7 @@ if [[ "${variant}" == superagent ]]; then
   wait_ready "${main}" "${port}"
   curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
   ! logged "${main}" -q "augmented: seeded /home/node/.dsh/state/superagent" || fail "superagent defaults were seeded over existing state"
+  sa_up
   api_base="http://127.0.0.1:${port}/orchestrator/api"
   code="$(sa state --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' --header 'Origin: http://evil.example')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state with a foreign Origin returned ${code}, expected 403"
@@ -530,7 +539,7 @@ if [[ "${variant}" == superagent ]]; then
   sa_json --request PUT --header 'content-type: application/json' --data "{\"value\":{\"mode\":\"observe\",\"timeoutSeconds\":120,\"model\":null},\"revision\":${rev}}" \
     "${api_base}/settings/eval" >/dev/null || fail "superagent: saving the eval block failed"
   pass "superagent API: owner-only, same-origin on the declared published port; fresh volume paused, Sources and evaluation off"
-  docker restart "${main}" >/dev/null
+  docker restart --time 60 "${main}" >/dev/null
   wait_ready "${main}" "${port}"
   curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
   settings="$(sa_json "${api_base}/settings")" || fail "superagent: GET settings after restart failed"
