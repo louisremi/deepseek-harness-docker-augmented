@@ -99,7 +99,7 @@ superagent_build() {
     && grep -qxF 'FROM base-bwrap AS base-superagent' Dockerfile \
     && grep -qxF 'FROM superagent-build AS superagent-for-superagent' Dockerfile \
     && grep -qF 'SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain the superagent plugin' Dockerfile \
-    && grep -qF 'extra=(--superagent /opt/dsh-superagent)' Dockerfile \
+    && grep -qF '/opt/deepseek-harness-augmented/dsh-plugins.json --superagent /opt/dsh-superagent;' Dockerfile \
     && ! grep -q 'dsh-superagent' tools/dsh-plugins/package.json; }; then
     echo "  superagent build steps changed (checksummed source, frozen lockfile, tests, bwrap base, guard, seed profile)" >&2; return 1
   fi

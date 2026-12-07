@@ -98,7 +98,7 @@ RUN set -eux; \
     tar -xzf /tmp/dsh-superagent-*.tgz --strip-components=1 -C "${pkg}"; \
     rm /tmp/dsh-superagent-*.tgz; \
     cp pnpm-lock.yaml "${pkg}/"; \
-    (cd "${pkg}" && corepack pnpm install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted); \
+    corepack pnpm --dir "${pkg}" install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted; \
     rm -rf "${pkg}/pnpm-lock.yaml" "${pkg}/node_modules/.modules.yaml" "${pkg}/node_modules/.pnpm" "${pkg}"/node_modules/.pnpm-workspace-state*; \
     for dep in $(node -p "Object.keys(require('./package.json').dependencies ?? {}).join(' ')"); do \
       test -f "${pkg}/node_modules/${dep}/package.json" || { echo "SUPERAGENT GUARD: production dependency ${dep} missing" >&2; exit 1; }; \
@@ -114,9 +114,7 @@ RUN set -eux; \
     test ! -e "${meta}/orchestrator.sqlite-wal" || { echo "SUPERAGENT GUARD: the defaults DB left a WAL file" >&2; exit 1; }; \
     printf 'revision=%s\nsource-sha256=%s\nversion=%s\n' "${SUPERAGENT_REVISION}" "${SUPERAGENT_SHA256}" \
       "$(node -p "require('${pkg}/package.json').version")" > "${meta}/source.txt"
-# Root-owned in the final image: read-only for the runtime user.
-USER root
-RUN chown -R root:root /out && chmod 0644 /out/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
+# Root-owned in the final image (COPY --chown below): read-only for the runtime user.
 
 # The other variants copy an empty /out. BuildKit only builds superagent-build
 # when VARIANT=superagent selects it.
@@ -269,7 +267,7 @@ RUN set -eux; \
 # VARIANT=superagent only (the other variants copy nothing and assert so).
 # git-lfs: the worker git configuration the plugin writes declares the LFS
 # filters (required), so a repository using LFS needs the binary.
-COPY --from=superagent /out/ /
+COPY --from=superagent --chown=root:root /out/ /
 # The import proves the packed plugin loads on this dsh with its production
 # dependencies and the runtime's SDK peers (an error would otherwise only show
 # at start).
@@ -288,6 +286,8 @@ RUN set -eux; \
     grep -qx "revision=${SUPERAGENT_REVISION}" /opt/deepseek-harness-augmented/superagent/source.txt; \
     test -f /opt/dsh-superagent/lib/index.js; \
     test -s /opt/deepseek-harness-augmented/superagent/orchestrator.sqlite; \
+    chmod -R go-w /opt/dsh-superagent /opt/deepseek-harness-augmented/superagent; \
+    chmod 0644 /opt/deepseek-harness-augmented/superagent/orchestrator.sqlite; \
     node --input-type=module -e "await import('/opt/dsh-superagent/lib/index.js')"
 
 # ---------- Release binaries (checksum-pinned, both architectures) ---------
@@ -390,9 +390,13 @@ RUN install -d -o node -g node "${SEED_DIR}"
 USER node
 RUN set -eux; \
     test -z "$(ls -A "${DSH_HOME}")"; \
-    extra=(); [ "${VARIANT}" != superagent ] || extra=(--superagent /opt/dsh-superagent); \
-    node /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs \
-      /opt/deepseek-harness-augmented/dsh-plugins.json "${extra[@]}"; \
+    if [ "${VARIANT}" = superagent ]; then \
+      node /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs \
+        /opt/deepseek-harness-augmented/dsh-plugins.json --superagent /opt/dsh-superagent; \
+    else \
+      node /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs \
+        /opt/deepseek-harness-augmented/dsh-plugins.json; \
+    fi; \
     mv "${DSH_HOME}/profiles" "${DSH_HOME}/pnpm-store" "${SEED_DIR}/"; \
     rm -rf "${DSH_HOME}/npm-cache" "${DSH_HOME}/logs"; \
     test -z "$(ls -A "${DSH_HOME}")" \
