@@ -39,9 +39,10 @@
     managerFilePatterns: ['/(^|/)tools/npm/package\\.json$/', '/(^|/)tools/dsh-plugins/package\\.json$/'],
   },
 
-  // Only the Pocket ID overlay: compose.yaml's own image is our moving tag.
+  // Only the Pocket ID and tsdproxy overlays: compose.yaml's own image is our
+  // moving tag.
   'docker-compose': {
-    managerFilePatterns: ['/(^|/)compose\\.pocket-id\\.yaml$/'],
+    managerFilePatterns: ['/(^|/)compose\\.pocket-id\\.yaml$/', '/(^|/)compose\\.tsdproxy\\.yaml$/'],
   },
 
   customManagers: [
@@ -69,6 +70,17 @@
       prBodyNotes: [
         'Pocket ID is not in the image: it is the example sign-in deployment of compose.pocket-id.yaml. static-check re-checks the hardened overlay, and `--online` re-resolves the tag to confirm the pinned digest.',
       ],
+    },
+    {
+      description: 'tsdproxy (compose.tsdproxy.yaml, example deployment): 2.x only, tag + digest',
+      matchManagers: ['docker-compose'],
+      matchPackageNames: ['almeidapaulopt/tsdproxy'],
+      // 3.x is still in beta (`latest` and `3` point to it), and the docs site
+      // already shows options 2.x rejects. Moving to 3 is a deliberate change
+      // to tsdproxy/tsdproxy.yaml and the guide, not a Renovate bump.
+      allowedVersions: '<3',
+      pinDigests: true,
+      commitMessageTopic: 'tsdproxy image',
     },
     {
       description: 'Upstream DSH images: one PR for all three variant pins (same upstream release), every revision incl. alpha/rc, pinned by digest, no delay',

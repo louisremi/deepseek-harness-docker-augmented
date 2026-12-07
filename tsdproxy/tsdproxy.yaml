@@ -1,0 +1,29 @@
+# tsdproxy 2.x configuration for compose.tsdproxy.yaml, mounted at /config.
+# Guide: docs/tailnet-pocket-id-tsdproxy.md.
+#
+# 2.x refuses to start on keys it does not know, such as the `dashboard:`
+# section the current docs site shows ("field dashboard not found in type
+# config.config").
+defaultProxyProvider: default
+docker:
+  local:
+    host: unix:///var/run/docker.sock
+    targetHostname: host.docker.internal
+    # Reach each container at its address on the shared compose network.
+    # Without it tsdproxy dials host.docker.internal:<port>, which fails
+    # because no web port is published (502, "connection refused").
+    tryDockerInternalNetwork: true
+    defaultProxyProvider: default
+tailscale:
+  providers:
+    default:
+      # A reusable, non-ephemeral auth key, in a file next to this one
+      # (git-ignored, mode 600). Empty would mean one interactive approval
+      # link per node in the logs instead.
+      authKey: ""
+      authKeyFile: /config/authkey
+      controlUrl: https://controlplane.tailscale.com
+  dataDir: /data/
+http:
+  hostname: 0.0.0.0
+  port: 8080

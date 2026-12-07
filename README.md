@@ -441,6 +441,12 @@ Reach dsh under the name in `DSH_OIDC_PUBLIC_URL`, and declare that name
 with `--trusted-host` (see [Behind a reverse proxy](#behind-a-reverse-proxy-or-with-the-desktop-off)):
 since dsh 0.2.3, `/auth/login` answers 403 without it.
 
+**Tailnet only, no public port:** [compose.tsdproxy.yaml](compose.tsdproxy.yaml)
+adds [tsdproxy](https://github.com/almeidapaulopt/tsdproxy) on top of this
+overlay, so dsh and Pocket ID are served only on your Tailscale tailnet, each
+with its own HTTPS name. The step-by-step guide, with its security model and
+troubleshooting, is [docs/tailnet-pocket-id-tsdproxy.md](docs/tailnet-pocket-id-tsdproxy.md).
+
 The bootstrap prints one link. Open it, click **Add Passkey**, and you are in
 dsh. The link is single use and valid for one hour: the bootstrap asks for a
 one-hour code because Pocket ID gives codes of 15 minutes or less (its default)
@@ -515,10 +521,14 @@ Notes from a real deployment (each of these cost us a debugging session):
 - **Unraid:** keep Pocket ID's `data` directory off `/mnt/user` (shfs/FUSE);
   use `DSH_AUTH_DATA_DIR=/mnt/cache/appdata/pocket-id/data`. The `secrets`
   directory is fine on the share.
-- **tsdproxy** provisions one Tailscale node per proxied service. The first
-  start of the proxy prints a one-time approval link in `docker logs tsdproxy`
-  (`https://login.tailscale.com/a/…`): open it, or the name never resolves.
-  Note the node's address (`tailscale status | grep <proxy name>`); dsh has no
+- **tsdproxy** provisions one Tailscale node per proxied service (complete
+  setup: [docs/tailnet-pocket-id-tsdproxy.md](docs/tailnet-pocket-id-tsdproxy.md)).
+  With a reusable auth key (`authKeyFile`) nodes join on their own; without
+  one, the first start of the proxy prints a one-time approval link in
+  `docker logs tsdproxy` (`https://login.tailscale.com/a/…`): open it, or the
+  name never resolves. If no web port is published, set
+  `tryDockerInternalNetwork: true`, or tsdproxy dials `host.docker.internal`
+  and answers 502. Note the node's address (`tailscale status | grep <proxy name>`); dsh has no
   MagicDNS in its container, so it must reach the name explicitly:
 
   ```yaml

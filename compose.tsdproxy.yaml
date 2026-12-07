@@ -1,0 +1,70 @@
+# Optional overlay: reach dsh and Pocket ID only from your tailnet, over HTTPS,
+# through tsdproxy (one Tailscale node per service). Use it on top of the
+# Pocket ID overlay. Guide: docs/tailnet-pocket-id-tsdproxy.md.
+#
+#   docker compose -f compose.yaml -f compose.pocket-id.yaml -f compose.tsdproxy.yaml up -d
+#
+# What it changes:
+#   - adds tsdproxy, configured by tsdproxy/tsdproxy.yaml (auth key in
+#     tsdproxy/authkey, git-ignored);
+#   - Pocket ID: no published port; https://<TSDPROXY_AUTH_NAME>.<tailnet>.ts.net
+#   - dsh: no published web port (noVNC stays on 127.0.0.1, never proxied);
+#     https://<TSDPROXY_DSH_NAME>.<tailnet>.ts.net, declared with
+#     --trusted-host, and the Pocket ID name resolved to its tailnet node
+#     (containers have no MagicDNS).
+#
+# Needs Docker Compose >= 2.24 (`!reset` / `!override`).
+services:
+  tsdproxy:
+    # Pinned to the 2.x line, which tsdproxy/tsdproxy.yaml is written for:
+    # `latest` and `3` now point to 3.0 betas.
+    image: almeidapaulopt/tsdproxy:2.3.4@sha256:f2285da7d5d792ac348dd2a91f2acf7b92f7e0c8800fc6af3141a557b35ec320
+    volumes:
+      # tsdproxy watches container labels. Access to the Docker socket is
+      # root-equivalent on the host: see the guide's security notes.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # One tsnet state directory per proxy: node keys, certificates. Keep it,
+      # or every restart registers new nodes (and new tailnet IPs).
+      - tsdproxy-data:/data
+      - ${TSDPROXY_CONFIG_DIR:-./tsdproxy}:/config
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    # No published port: the dashboard (8080) is not needed, and tsdproxy
+    # auto-enables unauthenticated local admin access when it runs in Docker.
+    restart: unless-stopped
+
+  pocket-id:
+    # Reachable only through its tailnet node.
+    ports: !reset []
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: ${TSDPROXY_AUTH_NAME:-auth}
+      tsdproxy.port.1: "443/https:1411/http"
+
+  deepseek-harness:
+    # The web port is reachable only through the tailnet node; noVNC has no
+    # authentication of its own, so it stays on loopback and is never proxied.
+    ports: !override
+      - "127.0.0.1:${DSH_DESKTOP_PORT:-6080}:6080"
+    # The image's CMD, restated with the public name declared (README: "Behind
+    # a reverse proxy"): without it, dsh answers 403 on every route, sign-in
+    # included.
+    command:
+      - web
+      - --patch
+      - /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml
+      - --patch
+      - /opt/deepseek-harness/web.cordis.patch.yml
+      - --no-open
+      - --trusted-host
+      - ${DSH_TRUSTED_HOST:?set DSH_TRUSTED_HOST to the dsh tailnet name, e.g. dsh.tailXXXX.ts.net}
+    # dsh's server fetches Pocket ID's discovery document and tokens itself.
+    extra_hosts:
+      - "${POCKET_ID_HOST:?set POCKET_ID_HOST}:${POCKET_ID_ADDRESS:?set POCKET_ID_ADDRESS}"
+    labels:
+      tsdproxy.enable: "true"
+      tsdproxy.name: ${TSDPROXY_DSH_NAME:-dsh}
+      tsdproxy.port.1: "443/https:3080/http"
+
+volumes:
+  tsdproxy-data:
