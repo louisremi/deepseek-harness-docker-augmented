@@ -1,7 +1,13 @@
-# Playbook: upstream DSH image bump failed
+# Upstream DSH image bump failed
 
 Renovate bumped the three base pins `ARG BASE_DEFAULT`, `ARG BASE_BWRAP` and
-`ARG BASE_UNGOOGLED` (tag + digest, one grouped PR) and CI went red.
+`ARG BASE_UNGOOGLED` (tag + digest, one grouped PR) and CI went red, or a
+patch or contract guard fired on any build. Each section below starts from
+the exact message in the log.
+
+**Stop and report** below means: the fix is a maintainer decision, not a
+workaround. Leave the PR red and open an issue (or comment on the PR) with
+what changed upstream and the options you see.
 
 ## 0. Do all three pins name the same upstream release?
 
@@ -20,8 +26,8 @@ same moment. Check Docker Hub
 
 ### `PATCH GUARD: dsh-sandbox-local no longer prefers bwrap on linux`
 
-Upstream changed the sandbox runner chain. Find its new shape (no Docker here,
-so read the published npm package that matches the DSH version; the tag
+Upstream changed the sandbox runner chain. Find its new shape (without Docker,
+read the published npm package that matches the DSH version; the tag
 `0.2.1-alpha.2-r1` corresponds to `@deepseek-ai/dsh@0.2.1-alpha.2`):
 
 ```bash
@@ -55,6 +61,7 @@ These only run for `VARIANT=bwrap`.
   plain image), **stop and report**. Dropping the variant, or installing
   bubblewrap ourselves, is a human decision that also touches `renovate.json5`,
   `scripts/tag-scheme.sh`, `ci.yml`, `scripts/static-check.sh` and `AGENTS.md`.
+- Never add `chmod u+s` to make it pass.
 
 ### `PATCH GUARD: VARIANT=… expects CHROMIUM_FLAVOR=…`
 
@@ -77,7 +84,6 @@ supports it (`npm view <plugin> versions peerDependencies`) and bump the pin.
 If there is none, **stop and report**: shipping it disabled, or with an
 exemption, is a human decision. Disabled plugins get an exemption
 automatically (`PLUGIN NOTICE` in the log); that is expected, not a failure.
-- Never add `chmod u+s` to make it pass.
 
 ### `PATCH GUARD: …dsh-client-connection/lib/index.js: …` or `test-dsh-fence:` failures
 
@@ -115,7 +121,7 @@ node scripts/test-dsh-fence.mjs "$TMPDIR/package/lib/index.js"
   - the `patches=` LABEL and the `description=` LABEL in the Dockerfile;
   - `README.md` (item 1's second half, and the troubleshooting probe that
     tells a 401 from a 403), `AGENTS.md` (item 1, the Map rows, and the
-    "stays narrow, tested and guarded" invariant), and this playbook's
+    "stays narrow, tested and guarded" invariant), and this file's
     `PATCH GUARD: …dsh-client-connection…` section;
   - issue #238.
 - **`changed a decision it must not`:** the patch now changes something it
@@ -139,7 +145,7 @@ docker run --rm --entrypoint sh "$img" -c \
   'grep -rln "SameSite=" /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/*/lib'
 ```
 
-No Docker here? `npm pack` the candidates (`dsh-host-authentication-token`,
+Without Docker, `npm pack` the candidates (`dsh-host-authentication-token`,
 `dsh-client-connection`, `dsh-web-app`) at the DSH version and grep them.
 
 - **Moved, same literal:** point `f=` in the Dockerfile step, the guard

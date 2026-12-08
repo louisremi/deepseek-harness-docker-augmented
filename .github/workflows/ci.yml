@@ -3,11 +3,10 @@ name: CI
 # validate -> build+smoke (3 variants x amd64/arm64, native runners) -> images -> publish
 #
 # Variants (scripts/tag-scheme.sh): default, bwrap, ungoogled, each FROM the
-# matching upstream image. PRs (Renovate bumps, agent fixes): build and smoke
-# all six, push nothing. Branch protection requires `review-gate / gate`,
-# `validate` and `images` (the aggregate of the build matrix); GitHub
-# auto-merges green Renovate PRs, but anything maintainer-agent may have
-# touched waits for a human at `review-gate` (see the job below).
+# matching upstream image. PRs: build and smoke all six, push nothing. Branch
+# protection requires `validate` and `images` (the aggregate of the build
+# matrix); a ruleset on main requires one approving review, which the Renovate
+# app bypasses, so GitHub auto-merges green Renovate PRs (SETUP.md).
 #
 # Publishing pushes each variant/architecture by digest, then per variant a
 # multi-arch manifest under its immutable tag (`release-plan.sh variant-tags`)
@@ -59,24 +58,6 @@ env:
   IMAGE: docker.io/louisremi/deepseek-harness-augmented
 
 jobs:
-  # Human-review gate from maintainer-agent (reusable workflow). Only a pure
-  # Renovate bump skips review; anything the agent (or anyone else) wrote
-  # waits for a maintainer to approve the `agent-review` environment.
-  # Required check: `review-gate / gate`. See
-  # https://github.com/louisremi/maintainer-agent#watching-a-repository
-  review-gate:
-    if: github.event_name == 'pull_request'
-    uses: louisremi/maintainer-agent/.github/workflows/review-gate.yml@d22aea1cc84427e852ded3140430a4aa6f377a18 # v0.3.0
-    with:
-      bot_branches: "renovate/*"
-      bot_authors: "29139614+renovate[bot]@users.noreply.github.com"
-      bot_pr_author: ${{ vars.RENOVATE_PR_AUTHOR }}
-      ci_workflow: ci.yml
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: write
-
   validate:
     runs-on: ubuntu-26.04
     timeout-minutes: 20
