@@ -179,6 +179,18 @@ Per pin, Renovate's versioning regexes enforce one line: `BASE_DEFAULT` follows
 `<X.Y.Z[-pre.N]>-r<N>`, `BASE_BWRAP` follows `…-r<N>-bwrap.<M>` and
 `BASE_UNGOOGLED` follows `…-r<N>-ungoogled.<M>`. Never `-market.*`, never `latest`.
 
+The same regexes decide which tag is newer: a pre-release tag is compared as
+a whole (`alpha.4-r1` > `alpha.3-r3`), a final release's `-r<N>` as a build
+number. If upstream changes its tag scheme, update them and the release order
+in `scripts/test-renovate-versioning.mjs`; `static-check.sh --online` runs it
+on Renovate's own code. A wrong order never fails a run: Renovate just never
+proposes the release.
+
+**Upstream published a release but no PR appeared?** Run
+`scripts/static-check.sh --online` first, then a lookup-only Renovate run
+(Actions → Renovate → Run workflow, log level `debug`, dry run): the
+`upstream-*` deps list the updates Renovate found.
+
 ## 3. Other upstream changes
 
 - Base OS changed (not trixie / Python not 3.13): Python wheels may no longer
