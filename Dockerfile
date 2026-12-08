@@ -27,7 +27,9 @@
 #      (DSH_ALWAYS_ON=1; upstream ships it off);
 #   4. a model-facing AGENTS.md describing all of the above (agents/AGENTS.md);
 #   5. BASH_ENV, giving the agent's shell a persistent per-project TMPDIR
-#      (scripts/augmented-bash-env).
+#      (scripts/augmented-bash-env);
+#   6. VARIANT=superagent only: our dsh-superagent fork, built in the
+#      superagent-build stage below and seeded enabled and paused, plus git-lfs.
 # Everything is pinned and kept current by Renovate (renovate.json5). Read the
 # repository's AGENTS.md before editing this file.
 
@@ -46,8 +48,13 @@ ARG VARIANT=default
 # codeload tarball of that commit: `python3 scripts/refresh-checksums.py
 # --tool dsh-superagent` recomputes it (Renovate runs it on every bump).
 # renovate-git-refs: depName=dsh-superagent packageName=https://github.com/louisremi/dsh-superagent-prototype branch=augmented
-ARG SUPERAGENT_REVISION=b2526e94750c656f35057bc6dad6ea0917cdd0cf
-ARG SUPERAGENT_SHA256=72aeb281538e6119d52645cfe93663a232d765ba89a9e75fa6d620c4aace4786
+ARG SUPERAGENT_REVISION=c4bad787e0b91984ecf06b578ec73263f4399e25
+ARG SUPERAGENT_SHA256=4f2729dc2ba403aa28eb7fdafe34d0949c063152c6306e361b35848333ba6af7
+# Where the superagent variant puts the plugin and its defaults (database,
+# source.txt); scripts/augmented-entrypoint, smoke.sh and write-manifest.sh
+# name the same paths.
+ARG SUPERAGENT_PLUGIN_DIR=/opt/dsh-superagent
+ARG SUPERAGENT_DEFAULTS_DIR=/opt/deepseek-harness-augmented/superagent
 
 FROM ${BASE_DEFAULT} AS base-default
 FROM ${BASE_BWRAP} AS base-bwrap
@@ -70,6 +77,8 @@ FROM base-bwrap AS base-superagent
 FROM base-superagent AS superagent-build
 ARG SUPERAGENT_REVISION
 ARG SUPERAGENT_SHA256
+ARG SUPERAGENT_PLUGIN_DIR
+ARG SUPERAGENT_DEFAULTS_DIR
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV BASH_ENV=
@@ -89,13 +98,13 @@ RUN set -eux; \
     tar -xzf /tmp/superagent.tar.gz --strip-components=1 -C /build; \
     rm /tmp/superagent.tar.gz; \
     test "$(node -p "require('./package.json').name")" = dsh-superagent; \
-    node -p "require('./package.json').packageManager" | grep -Eq '^pnpm@[0-9]+\.[0-9]+\.[0-9]+(\+sha(256|512)\.[0-9a-f]+)?$' \
-      || { echo "SUPERAGENT GUARD: the fork's packageManager is not an exact pnpm version" >&2; exit 1; }; \
+    node -p "require('./package.json').packageManager" | grep -Eq '^pnpm@[0-9]+\.[0-9]+\.[0-9]+\+sha(256|512)\.[0-9a-f]+$' \
+      || { echo "SUPERAGENT GUARD: the fork's packageManager must be an exact pnpm version with its +sha512 hash, so corepack verifies the download (run corepack use pnpm@<version> in the fork)" >&2; exit 1; }; \
     corepack pnpm install --frozen-lockfile --ignore-scripts; \
     corepack pnpm exec tsc --noEmit; \
     corepack pnpm exec vitest run --maxWorkers=2; \
     corepack pnpm run build; \
-    pkg=/out/opt/dsh-superagent; meta=/out/opt/deepseek-harness-augmented/superagent; \
+    pkg="/out${SUPERAGENT_PLUGIN_DIR}"; meta="/out${SUPERAGENT_DEFAULTS_DIR}"; \
     mkdir -p "${pkg}" "${meta}"; \
     npm pack --silent --pack-destination /tmp >/dev/null; \
     tar -xzf /tmp/dsh-superagent-*.tgz --strip-components=1 -C "${pkg}"; \
@@ -138,6 +147,8 @@ ARG VARIANT
 ARG BASE_DEFAULT
 ARG BASE_BWRAP
 ARG BASE_UNGOOGLED
+ARG SUPERAGENT_PLUGIN_DIR
+ARG SUPERAGENT_DEFAULTS_DIR
 ARG TARGETARCH
 ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai
 
@@ -276,7 +287,7 @@ COPY --from=superagent --chown=root:root /out/ /
 # hadolint ignore=DL3008
 RUN set -eux; \
     if [ "${VARIANT}" != superagent ]; then \
-      if [ -e /opt/dsh-superagent ] || [ -e /opt/deepseek-harness-augmented/superagent ]; then \
+      if [ -e "${SUPERAGENT_PLUGIN_DIR}" ] || [ -e "${SUPERAGENT_DEFAULTS_DIR}" ]; then \
         echo "SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain the superagent plugin" >&2; exit 1; \
       fi; \
       exit 0; \
@@ -285,11 +296,11 @@ RUN set -eux; \
     apt-get install --yes --no-install-recommends git-lfs; \
     rm -rf /var/lib/apt/lists/*; \
     git lfs version; \
-    test -f /opt/dsh-superagent/lib/index.js; \
-    test -s /opt/deepseek-harness-augmented/superagent/orchestrator.sqlite; \
-    chmod -R go-w /opt/dsh-superagent /opt/deepseek-harness-augmented/superagent; \
-    chmod 0644 /opt/deepseek-harness-augmented/superagent/orchestrator.sqlite; \
-    node --input-type=module -e "await import('/opt/dsh-superagent/lib/index.js')"
+    test -f "${SUPERAGENT_PLUGIN_DIR}/lib/index.js"; \
+    test -s "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
+    chmod -R go-w "${SUPERAGENT_PLUGIN_DIR}" "${SUPERAGENT_DEFAULTS_DIR}"; \
+    chmod 0644 "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
+    node --input-type=module -e "await import('${SUPERAGENT_PLUGIN_DIR}/lib/index.js')"
 
 # ---------- Release binaries (checksum-pinned, both architectures) ---------
 # gh and glab are not here: upstream ships both (since 0.2.3-alpha.3-r3,
@@ -391,13 +402,9 @@ RUN install -d -o node -g node "${SEED_DIR}"
 USER node
 RUN set -eux; \
     test -z "$(ls -A "${DSH_HOME}")"; \
-    if [ "${VARIANT}" = superagent ]; then \
-      node /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs \
-        /opt/deepseek-harness-augmented/dsh-plugins.json --superagent /opt/dsh-superagent; \
-    else \
-      node /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs \
-        /opt/deepseek-harness-augmented/dsh-plugins.json; \
-    fi; \
+    set --; [ "${VARIANT}" != superagent ] || set -- --superagent "${SUPERAGENT_PLUGIN_DIR}"; \
+    node /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs \
+      /opt/deepseek-harness-augmented/dsh-plugins.json "$@"; \
     mv "${DSH_HOME}/profiles" "${DSH_HOME}/pnpm-store" "${SEED_DIR}/"; \
     rm -rf "${DSH_HOME}/npm-cache" "${DSH_HOME}/logs"; \
     test -z "$(ls -A "${DSH_HOME}")" \
@@ -445,9 +452,8 @@ RUN set -eux; \
     sh -n /usr/local/bin/augmented-entrypoint; \
     chmod 0644 "${BASH_ENV}"; \
     bash -n "${BASH_ENV}"; \
-    case "${VARIANT}" in \
-      default) base="${BASE_DEFAULT}" ;; bwrap|superagent) base="${BASE_BWRAP}" ;; ungoogled) base="${BASE_UNGOOGLED}" ;; \
-    esac; \
+    base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap; \
+    base_arg="BASE_${base_variant^^}"; base="${!base_arg}"; \
     BASE_IMAGE="${base}" VARIANT="${VARIANT}" SEED_DIR="${SEED_DIR}" \
       /usr/local/lib/deepseek-harness-augmented/write-manifest.sh > /opt/devtools/MANIFEST.txt; \
     test -s /opt/devtools/MANIFEST.txt

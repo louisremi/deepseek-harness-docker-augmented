@@ -283,7 +283,8 @@ commits rather than a patch file, plus ours:
 | A race-free Feishu consumer test | The fork's tests run in the image build |
 
 The build downloads the pinned commit (`ARG SUPERAGENT_REVISION`), checks its
-sha256, installs the fork's own lockfile, and runs its type-check, its tests
+sha256, installs the fork's own lockfile with the pnpm its `packageManager`
+names (pinned by hash, which corepack verifies), and runs its type-check, its tests
 and its build before packing it into `/opt/dsh-superagent` (read-only). Its
 production dependencies come from that same frozen lockfile, and the build
 fails unless what it installed matches the lockfile exactly: dependency
@@ -302,7 +303,11 @@ Nothing is processed and no repository is touched until you set it up in the
 **Superagent** sidebar entry (the prototype's
 [deployment guide](https://github.com/louisremi/dsh-superagent-prototype/blob/augmented/docs/006-deployment.md)
 covers accounts and settings). An existing profile or state is never
-modified; the logs print how to add the plugin to an existing profile.
+modified; the logs print how to add the plugin to an existing profile. If
+the defaults cannot be written (a read-only or foreign-owned volume), the
+container **stops** rather than start the Superagent with its own defaults,
+which process as soon as setup succeeds; fix the volume, or set
+`DSH_AUGMENTED_SEED=0` to start without seeding anything.
 
 ```bash
 DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_WORKSPACE=/abs/path/to/project \
@@ -353,7 +358,7 @@ Upstream's `bwrap` image ships the same mechanism since
 [runzhliu/deepseek-harness-docker#49](https://github.com/runzhliu/deepseek-harness-docker/pull/49)
 (`BASH_ENV=/opt/deepseek-harness/bwrap-bash-env`, ported from this script).
 Ours still replaces it, in every variant, for two reasons. Upstream's only
-exists in the `bwrap` image, while ours gives all three variants the same rule.
+exists in the `bwrap` image, while ours gives all four variants the same rule.
 And upstream also uses `$HOME/.tmp`, for sessions rooted at `/workspace`
 itself, while ours never creates `/workspace/.tmp`, where scratch files from
 every project would pile up. Apart from that rule the two scripts are the same

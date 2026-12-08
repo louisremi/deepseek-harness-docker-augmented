@@ -83,7 +83,7 @@ short; do not put repository instructions there.
 | `scripts/smoke-oidc.mjs` | Run by `smoke.sh` inside the container: a mock OpenID Provider on the container's loopback and a real OIDC sign-in through dsh-oidc-login (allowed and refused e-mails, Host fence); superagent variant: the OIDC session is an owner for the panel API on a `DSH_SUPERAGENT_TRUSTED_HOSTS` name. Pocket ID's passkey step is not automated. |
 | `scripts/write-manifest.sh` | Produces `/opt/devtools/MANIFEST.txt`, the inventory used to skip no-op weekly publishes. |
 | `scripts/base-pin.sh` | Sourced by `static-check.sh` and `smoke.sh`: reads a base image pin out of the Dockerfile and the dsh version it names (`base_pin`, `base_tag_of`, `base_dsh_version_of`). |
-| `scripts/tag-scheme.sh` | Image name, tag suffix, variants and moving tags, defined once (sourced by `next-tag.sh`, `release-plan.sh` and `ci.yml`). |
+| `scripts/tag-scheme.sh` | Image name, tag suffix, variants, moving tags, each variant's upstream base (`VARIANT_BASE`) and tag infix (`VARIANT_INFIX`), defined once (sourced by `next-tag.sh`, `release-plan.sh`, `smoke.sh` and `ci.yml`). The Dockerfile restates the superagent → bwrap base in one line that `static-check.sh` compares. |
 | `scripts/next-tag.sh` | Computes the next release tag `<X-rN>-augmented.<N>`. |
 | `scripts/release-plan.sh` | Publish decision, release-tag validation and per-variant tags, used by `ci.yml` (offline-tested by `static-check.sh`). |
 | `compose.yaml`, `compose.bwrap.yaml`, `compose.superagent.yaml` | Example deployment (mirrors upstream's hardening), the overlay for the bwrap variant, and the one for the superagent variant (on top of both: its tag, `DSH_SUPERAGENT_PUBLIC_PORT`, `DSH_SUPERAGENT_TRUSTED_HOSTS`). |

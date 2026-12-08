@@ -12,10 +12,12 @@ set -Eeuo pipefail
 
 image="${1:?usage: smoke.sh <image> [default|bwrap|ungoogled|superagent]}"
 variant="${2:-default}"
-case "${variant}" in default|bwrap|ungoogled|superagent) ;; *) echo "unknown variant ${variant}" >&2; exit 2 ;; esac
-# The upstream base this variant is built FROM.
-base_variant="${variant}"; [[ "${variant}" != superagent ]] || base_variant=bwrap
 root="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/tag-scheme.sh
+. "${root}/scripts/tag-scheme.sh"
+[[ -n "${VARIANT_BASE[${variant}]:-}" ]] || { echo "unknown variant ${variant} (${VARIANTS[*]})" >&2; exit 2; }
+# The upstream base this variant is built FROM.
+base_variant="${VARIANT_BASE[${variant}]}"
 # shellcheck source=scripts/base-pin.sh
 . "${root}/scripts/base-pin.sh"
 suffix="${RANDOM}-$$"
@@ -387,20 +389,21 @@ while read -r name; do
 done < <(plugin_names)
 [[ "$(jq '.dependencies["@louisremi/dsh-always-on"] // empty' <<<"${seed_manifest}")" == "" ]] \
   || fail "seed profile has its own @louisremi/dsh-always-on (the image must run upstream's bundled copy only)"
+superagent_dir="$(arg SUPERAGENT_PLUGIN_DIR)"; superagent_defaults_dir="$(arg SUPERAGENT_DEFAULTS_DIR)"
 superagent_selected="$(jq '.dsh.profile.bundles | index("dsh-superagent") != null' <<<"${seed_manifest}")"
 if [[ "${variant}" == superagent ]]; then
-  [[ "$(jq -r '.dependencies["dsh-superagent"] // empty' <<<"${seed_manifest}")" == link:/opt/dsh-superagent && "${superagent_selected}" == true ]] \
-    || fail "superagent seed profile does not enable dsh-superagent linked from /opt/dsh-superagent"
+  [[ "$(jq -r '.dependencies["dsh-superagent"] // empty' <<<"${seed_manifest}")" == "link:${superagent_dir}" && "${superagent_selected}" == true ]] \
+    || fail "superagent seed profile does not enable dsh-superagent linked from ${superagent_dir}"
   superagent_rev="$(arg SUPERAGENT_REVISION)"
-  run "grep -qx 'revision=${superagent_rev}' /opt/deepseek-harness-augmented/superagent/source.txt" \
+  run "grep -qx 'revision=${superagent_rev}' '${superagent_defaults_dir}/source.txt'" \
     || fail "the image's dsh-superagent is not the pinned fork commit ${superagent_rev}"
   run 'git lfs version' >/dev/null || fail "git-lfs missing (the plugin's worker git configuration requires its filters)"
-  run '! test -w /opt/dsh-superagent/package.json && ! test -w /opt/deepseek-harness-augmented/superagent/orchestrator.sqlite' \
+  run "! test -w '${superagent_dir}/package.json' && ! test -w '${superagent_defaults_dir}/orchestrator.sqlite'" \
     || fail "the superagent plugin or its defaults are writable by the runtime user"
   pass "dsh-superagent (fork ${superagent_rev:0:7}) enabled in the seed profile, git-lfs present, read-only in /opt"
 else
   [[ "${superagent_selected}" == false ]] || fail "the ${variant} seed profile enables dsh-superagent"
-  run '! test -e /opt/dsh-superagent && ! test -e /opt/deepseek-harness-augmented/superagent' \
+  run "! test -e '${superagent_dir}' && ! test -e '${superagent_defaults_dir}'" \
     || fail "the ${variant} variant contains dsh-superagent"
   pass "no dsh-superagent in the ${variant} variant"
 fi
@@ -491,22 +494,23 @@ logged "${main}" -q 'augmented: seeded' || fail "entrypoint did not seed the fre
 # every Source and evaluation off. Restarting keeps what was saved.
 if [[ "${variant}" == superagent ]]; then
   logged "${main}" -q "augmented: seeded /home/node/.dsh/state/superagent" || fail "superagent defaults were not seeded"
-  sa() {  # sa <path> [curl args...]; prints the status code
+  panel_status() {  # panel_status <path> [curl args...]; prints the HTTP status of a Superagent panel API call
     local path="$1"; shift
     curl --silent --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}/orchestrator/api/${path}"
   }
-  sa_json() { curl --silent --fail --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' "$@"; }
-  sa_up() {  # the plugin registers /orchestrator only once it activated: 404 means it did not
+  panel_json() {  # panel_json [curl args...] <url>: a signed-in panel API call, its JSON body
+    curl --silent --fail --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' "$@"; }
+  panel_activated() {  # fail if dsh logged that an entry (the plugin) did not activate
     if logged "${main}" -q 'did not activate'; then docker logs "${main}" >&2; fail "superagent: an entry did not activate"; fi
   }
-  sa_up
-  code="$(sa state --header 'x-orchestrator-request: 1')"
+  panel_activated
+  code="$(panel_status state --header 'x-orchestrator-request: 1')"
   [[ "${code}" == 401 ]] || fail "superagent: unauthenticated GET state returned ${code}, expected 401"
-  code="$(sa executor/pause --request POST --header 'x-orchestrator-request: 1' --header 'content-type: application/json' --data '{"paused":false}')"
+  code="$(panel_status executor/pause --request POST --header 'x-orchestrator-request: 1' --header 'content-type: application/json' --data '{"paused":false}')"
   [[ "${code}" == 401 ]] || fail "superagent: unauthenticated POST executor/pause returned ${code}, expected 401"
   # The published port (here a random one) is not the server's own 3080, and
   # DSH_SUPERAGENT_PUBLIC_PORT is not set: the panel's same-origin check refuses.
-  code="$(sa state --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1')"
+  code="$(panel_status state --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state on an undeclared published port returned ${code}, expected 403"
   pass "superagent API: 401 without sign-in, 403 on a published port that DSH_SUPERAGENT_PUBLIC_PORT does not declare"
   # Stop gracefully: the plugin holds a lock on its state directory, which a
@@ -515,37 +519,48 @@ if [[ "${variant}" == superagent ]]; then
   docker stop --time 60 "${main}" >/dev/null
   docker rm "${main}" >/dev/null
   # Again with the published port declared, as compose.superagent.yaml does.
-  sa_host_port="$(( 20000 + RANDOM % 20000 ))"
+  panel_host_port="$(( 20000 + RANDOM % 20000 ))"
   containers+=("${main}")
-  docker run --detach --name "${main}" --publish "127.0.0.1:${sa_host_port}:3080" "${hardening[@]}" --shm-size 1g \
-    --volume "${volume}:/home/node/.dsh" --env DSH_SUPERAGENT_PUBLIC_PORT="${sa_host_port}" "${image}" >/dev/null
-  port="${sa_host_port}"
+  docker run --detach --name "${main}" --publish "127.0.0.1:${panel_host_port}:3080" "${hardening[@]}" --shm-size 1g \
+    --volume "${volume}:/home/node/.dsh" --env DSH_SUPERAGENT_PUBLIC_PORT="${panel_host_port}" "${image}" >/dev/null
+  port="${panel_host_port}"
   wait_ready "${main}" "${port}"
   curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
   ! logged "${main}" -q "augmented: seeded /home/node/.dsh/state/superagent" || fail "superagent defaults were seeded over existing state"
-  sa_up
+  panel_activated
   api_base="http://127.0.0.1:${port}/orchestrator/api"
-  code="$(sa state --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' --header 'Origin: http://evil.example')"
+  code="$(panel_status state --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' --header 'Origin: http://evil.example')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state with a foreign Origin returned ${code}, expected 403"
-  code="$(sa state --cookie "${cookie_jar}")"
+  code="$(panel_status state --cookie "${cookie_jar}")"
   [[ "${code}" == 403 ]] || fail "superagent: GET state without x-orchestrator-request returned ${code}, expected 403"
-  state="$(sa_json --header "Origin: http://127.0.0.1:${port}" "${api_base}/state")" || fail "superagent: signed-in GET state failed"
+  state="$(panel_json --header "Origin: http://127.0.0.1:${port}" "${api_base}/state")" || fail "superagent: signed-in GET state failed"
   [[ "$(jq -r '.paused' <<<"${state}")" == true ]] || fail "superagent: a fresh volume is not paused"
   [[ "$(jq -r '.setup.machine.stateDir' <<<"${state}")" == /home/node/.dsh/state/superagent ]] || fail "superagent: stateDir is not in the Harness home"
-  settings="$(sa_json "${api_base}/settings")" || fail "superagent: signed-in GET settings failed"
+  settings="$(panel_json "${api_base}/settings")" || fail "superagent: signed-in GET settings failed"
   jq -e '.blocks.eval.value.mode == "off" and ([.sources[] | .value.enabled] | any | not)' <<<"${settings}" >/dev/null \
     || fail "superagent: a fresh volume has evaluation or a Source on"
   rev="$(jq '.blocks.eval.revision' <<<"${settings}")"
-  sa_json --request PUT --header 'content-type: application/json' --data "{\"value\":{\"mode\":\"observe\",\"timeoutSeconds\":120,\"model\":null},\"revision\":${rev}}" \
+  panel_json --request PUT --header 'content-type: application/json' --data "{\"value\":{\"mode\":\"observe\",\"timeoutSeconds\":120,\"model\":null},\"revision\":${rev}}" \
     "${api_base}/settings/eval" >/dev/null || fail "superagent: saving the eval block failed"
   pass "superagent API: owner-only, same-origin on the declared published port; fresh volume paused, Sources and evaluation off"
   docker restart --time 60 "${main}" >/dev/null
   wait_ready "${main}" "${port}"
   curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
-  settings="$(sa_json "${api_base}/settings")" || fail "superagent: GET settings after restart failed"
+  settings="$(panel_json "${api_base}/settings")" || fail "superagent: GET settings after restart failed"
   [[ "$(jq -r '.blocks.eval.value.mode' <<<"${settings}")" == observe ]] || fail "superagent: saved settings were reset by a restart"
-  [[ "$(sa_json "${api_base}/state" | jq -r '.paused')" == true ]] || fail "superagent: no longer paused after a restart"
+  [[ "$(panel_json "${api_base}/state" | jq -r '.paused')" == true ]] || fail "superagent: no longer paused after a restart"
   pass "superagent: saved settings survive a restart"
+
+  # Fail closed: a home where the defaults cannot be written (here state/ is
+  # read-only) must stop the container, not start the plugin unpaused.
+  readonly_state="dsh-augmented-smoke-sa-readonly-${suffix}"; containers+=("${readonly_state}")
+  docker run --name "${readonly_state}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --entrypoint sh "${image}" \
+    -c 'mkdir -m 0555 "$DSH_HOME/state" && exec /usr/local/bin/augmented-entrypoint true' >/dev/null 2>&1 \
+    && fail "superagent: the container started although its defaults could not be seeded"
+  logged "${readonly_state}" -q 'augmented: could not seed /home/node/.dsh/state/superagent' \
+    || { logs "${readonly_state}" >&2; fail "superagent: no 'could not seed' message when the defaults cannot be written"; }
+  pass "superagent: a home where the defaults cannot be written stops the container (fail closed)"
 fi
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with

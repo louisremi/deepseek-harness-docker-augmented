@@ -38,10 +38,10 @@ const semver = createRequire(join(dshModules, '..', '..', 'package.json'))('semv
 
 const [listPath, ...options] = process.argv.slice(2)
 if (!listPath) throw new Error('usage: install-dsh-plugins.mjs <plugins package.json> [--superagent <dir>]')
-let superagent
+let superagentDir
 if (options.length) {
   if (options[0] !== '--superagent' || !options[1] || options.length !== 2) throw new Error(`unknown options: ${options.join(' ')}`)
-  superagent = options[1]
+  superagentDir = options[1]
 }
 const list = JSON.parse(readFileSync(listPath, 'utf8'))
 const plugins = Object.entries(list.dependencies ?? {})
@@ -99,30 +99,30 @@ dsh('plugin', '--profile', 'web', 'add', ...plugins.map(([name, version]) => add
 // image. dsh's own check decides compatibility (engines.dsh, else DSH peers),
 // exactly as at load time; an enabled plugin gets no exemption.
 const SUPERAGENT = 'dsh-superagent'
-if (superagent) {
+if (superagentDir) {
   if (list.dependencies[SUPERAGENT]) fail(`${SUPERAGENT} must not be listed in ${listPath}: the superagent variant builds it`)
-  const manifest = JSON.parse(readFileSync(join(superagent, 'package.json'), 'utf8'))
-  if (manifest.name !== SUPERAGENT) fail(`${superagent} is ${manifest.name}, not ${SUPERAGENT}`)
+  const superagentManifest = JSON.parse(readFileSync(join(superagentDir, 'package.json'), 'utf8'))
+  if (superagentManifest.name !== SUPERAGENT) fail(`${superagentDir} is ${superagentManifest.name}, not ${SUPERAGENT}`)
   const { evaluatePluginCompatibility } = await import(join(dshModules, 'dsh-app-boot', 'lib', 'index.js'))
-  const issue = evaluatePluginCompatibility(manifest, {}, runtime)
-  if (issue) fail(`${SUPERAGENT}@${manifest.version} is enabled by default but incompatible with dsh ${runtime}: ${JSON.stringify(issue.requirements)} (widen engines.dsh in the fork)`)
-  dsh('plugin', '--profile', 'web', 'add', '--ignore-scripts', `link:${superagent}`)
+  const issue = evaluatePluginCompatibility(superagentManifest, {}, runtime)
+  if (issue) fail(`${SUPERAGENT}@${superagentManifest.version} is enabled by default but incompatible with dsh ${runtime}: ${JSON.stringify(issue.requirements)} (widen engines.dsh in the fork)`)
+  dsh('plugin', '--profile', 'web', 'add', '--ignore-scripts', `link:${superagentDir}`)
   // The seed is copied into whatever DSH_HOME the container uses (/home/node/.dsh,
   // /dsh, ...), but pnpm records a link relative to the profile: make it hold
   // at any depth. The symlink becomes absolute, and the lockfile's
   // `version: link:` climbs more levels than any path has (`..` stops at /),
   // so a later `dsh plugin add/install` relinks the same /opt directory.
-  if (!isAbsolute(superagent)) fail(`--superagent needs an absolute path, got ${superagent}`)
+  if (!isAbsolute(superagentDir)) fail(`--superagent needs an absolute path, got ${superagentDir}`)
   const link = join(profile, 'node_modules', SUPERAGENT)
-  if (resolve(join(profile, 'node_modules'), readlinkSync(link)) !== superagent) fail(`${link} does not point at ${superagent}`)
+  if (resolve(join(profile, 'node_modules'), readlinkSync(link)) !== superagentDir) fail(`${link} does not point at ${superagentDir}`)
   rmSync(link)
-  symlinkSync(superagent, link)
+  symlinkSync(superagentDir, link)
   const lockPath = join(profile, 'pnpm-lock.yaml')
   const lock = readFileSync(lockPath, 'utf8')
-  const anywhere = '../'.repeat(64) + relative('/', superagent)
+  const linkFromAnyDepth = '../'.repeat(64) + relative('/', superagentDir)
   const relinked = lock.replace(/^(\s+version: link:)\S+$/gm, (line, key) =>
-    resolve(profile, line.slice(key.length)) === superagent ? key + anywhere : line)
-  if (relinked === lock) fail(`${lockPath} has no link: entry for ${superagent}`)
+    resolve(profile, line.slice(key.length)) === superagentDir ? key + linkFromAnyDepth : line)
+  if (relinked === lock) fail(`${lockPath} has no link: entry for ${superagentDir}`)
   writeFileSync(lockPath, relinked)
 }
 
@@ -132,7 +132,7 @@ const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const bundles = manifest.dsh?.profile?.bundles
 if (!Array.isArray(bundles)) fail(`${manifestPath} has no dsh.profile.bundles`)
 manifest.dsh.profile.bundles = bundles.filter((name) => !list.dependencies[name] || enabled.has(name))
-if (superagent && !manifest.dsh.profile.bundles.includes(SUPERAGENT)) fail(`dsh plugin add did not select ${SUPERAGENT}`)
+if (superagentDir && !manifest.dsh.profile.bundles.includes(SUPERAGENT)) fail(`dsh plugin add did not select ${SUPERAGENT}`)
 writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
 
 // The container owns the dsh lifecycle (tini -> entrypoint -> dsh): the
@@ -143,7 +143,7 @@ writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
 const patchPath = join(profile, 'cordis.patch.yml')
 let patch = readFileSync(patchPath, 'utf8')
 const emptyTemplate = /^\[\]\s*$/m
-if ((list.dependencies.dshmarket || superagent) && !emptyTemplate.test(patch)) fail(`${patchPath} is not the empty template dsh writes`)
+if ((list.dependencies.dshmarket || superagentDir) && !emptyTemplate.test(patch)) fail(`${patchPath} is not the empty template dsh writes`)
 const patchEntries = []
 if (list.dependencies.dshmarket) {
   patchEntries.push(
@@ -155,7 +155,7 @@ if (list.dependencies.dshmarket) {
     '    allowRestart: false',
   )
 }
-if (superagent) {
+if (superagentDir) {
   // The plugin refuses to start without a stateDir; keep it in the Harness
   // home (the volume), evaluated at start so a relocated DSH_HOME follows.
   patchEntries.push(
@@ -186,8 +186,8 @@ for (const base of ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']) {
 if (!readFileSync(join(profile, 'node_modules', '.modules.yaml'), 'utf8').includes(`storeDir: ${store}`)) {
   fail(`profile node_modules is not linked to ${store}`)
 }
-if (superagent) {
-  if (after.dependencies?.[SUPERAGENT] !== `link:${superagent}`) fail(`${manifestPath} does not link ${SUPERAGENT} to ${superagent}`)
+if (superagentDir) {
+  if (after.dependencies?.[SUPERAGENT] !== `link:${superagentDir}`) fail(`${manifestPath} does not link ${SUPERAGENT} to ${superagentDir}`)
   if (!after.dsh.profile.bundles.includes(SUPERAGENT)) fail(`${SUPERAGENT} is not enabled`)
   if (!existsSync(join(profile, 'node_modules', SUPERAGENT, 'cordis.patch.yml'))) fail(`${SUPERAGENT} is not linked into ${profile}/node_modules`)
 }

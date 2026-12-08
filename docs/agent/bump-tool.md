@@ -80,6 +80,9 @@ build legs are affected. Failures:
   missing from it, or pnpm resolving differently). The lockfile is the source
   of truth: fix the lockfile or `package.json` in the fork. Do not add a
   dependency list here, and never relax the check.
+- `SUPERAGENT GUARD: the fork's packageManager must be an exact pnpm version
+  with its +sha512 hash`: in the fork, run `corepack use pnpm@<version>` and
+  commit the `packageManager` it writes. Never drop the hash requirement here.
 - `PLUGIN GUARD: dsh-superagent@… is enabled by default but incompatible`:
   widen `engines.dsh` in the fork, after checking the new dsh.
 - Smoke `superagent API` failures: the fork's owner, same-origin or

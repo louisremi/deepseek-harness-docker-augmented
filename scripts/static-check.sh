@@ -99,7 +99,10 @@ superagent_build() {
     && grep -qxF 'FROM base-bwrap AS base-superagent' Dockerfile \
     && grep -qxF 'FROM superagent-build AS superagent-for-superagent' Dockerfile \
     && grep -qF 'SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain the superagent plugin' Dockerfile \
-    && grep -qF '/opt/deepseek-harness-augmented/dsh-plugins.json --superagent /opt/dsh-superagent;' Dockerfile \
+    && grep -qF '[ "${VARIANT}" != superagent ] || set -- --superagent "${SUPERAGENT_PLUGIN_DIR}";' Dockerfile \
+    && grep -qxF 'ARG SUPERAGENT_PLUGIN_DIR=/opt/dsh-superagent' Dockerfile \
+    && grep -qxF 'ARG SUPERAGENT_DEFAULTS_DIR=/opt/deepseek-harness-augmented/superagent' Dockerfile \
+    && grep -qF '/opt/deepseek-harness-augmented/dsh-plugins.json "$@";' Dockerfile \
     && ! grep -q 'dsh-superagent' tools/dsh-plugins/package.json; }; then
     echo "  superagent build steps changed (checksummed source, frozen lockfile, tests, bwrap base, guard, seed profile)" >&2; return 1
   fi
@@ -122,6 +125,19 @@ superagent_build() {
     echo "${misplaced}" >&2; return 1
   fi
 }
+superagent_paths_agree() {
+  # The entrypoint and write-manifest.sh run in the image without the
+  # Dockerfile's ARGs: they name the same paths literally.
+  local plugin defaults
+  plugin="$(sed -n 's/^ARG SUPERAGENT_PLUGIN_DIR=//p' Dockerfile)"
+  defaults="$(sed -n 's/^ARG SUPERAGENT_DEFAULTS_DIR=//p' Dockerfile)"
+  if ! { grep -qxF "superagent_defaults=${defaults}/orchestrator.sqlite" scripts/augmented-entrypoint \
+    && grep -qF "link:${plugin}," scripts/augmented-entrypoint \
+    && grep -qF "[[ -f ${defaults}/source.txt ]]" scripts/write-manifest.sh; }; then
+    echo "  augmented-entrypoint or write-manifest.sh no longer name ${plugin} / ${defaults} (ARG SUPERAGENT_PLUGIN_DIR / SUPERAGENT_DEFAULTS_DIR)" >&2; return 1
+  fi
+}
+check "superagent paths: entrypoint and write-manifest.sh match the Dockerfile ARGs" superagent_paths_agree
 check "superagent variant: fork commit + tarball sha256 pinned, built with its lockfile and tests, only in that variant" superagent_build
 
 step "base image pins"
@@ -170,6 +186,10 @@ tag_scheme_consistent() {
     [[ " default bwrap ungoogled " == *" ${VARIANT_BASE[${v}]} "* ]] || { echo "  variant ${v} has unknown base ${VARIANT_BASE[${v}]}" >&2; rc=1; }
   done
   [[ "${VARIANT_BASE[superagent]:-}" == bwrap ]] || { echo "  the superagent variant is built FROM the bwrap base" >&2; rc=1; }
+  # The Dockerfile cannot source tag-scheme.sh: its contract and manifest steps
+  # derive the base with this one line, which must agree with VARIANT_BASE.
+  [[ "$(grep -cF 'base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap;' Dockerfile)" == 2 ]] \
+    || { echo "  the Dockerfile's contract and manifest steps must both derive base_variant with the shared line (superagent -> bwrap)" >&2; rc=1; }
   # The suffix and image name must only be spelled in tag-scheme.sh.
   if grep -nF -e "-${TAG_SUFFIX}." -e "${IMAGE_REPO}" scripts/next-tag.sh scripts/release-plan.sh >&2; then
     echo "  hardcoded image name or tag suffix above; use IMAGE_REPO / TAG_SUFFIX" >&2; rc=1

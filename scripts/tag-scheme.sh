@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # Single source of truth for the published image name, tag suffix and
-# variants, sourced by next-tag.sh and release-plan.sh.
+# variants, sourced by next-tag.sh, release-plan.sh and smoke.sh.
 #
 # Each publish pushes one immutable tag per variant, all sharing one counter N:
 #   default     <X-rN>-augmented.<N>                        (the release name)

@@ -68,7 +68,11 @@ fi
 
 # Superagent defaults: only where no state exists yet, and only when the
 # profile in use enables the plugin from this image (a seeded profile, or one
-# the user wired the same way).
+# the user wired the same way). Fail closed: without them the plugin would
+# start with its own defaults, which process as soon as setup succeeds, so a
+# failed seed stops the container instead (DSH_AUGMENTED_SEED=0 skips it).
+# mv -T fails rather than moving the seed *into* a state directory that
+# appeared meanwhile (another container on the same volume).
 superagent_state="${home}/state/superagent"
 if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ ! -e "${superagent_state}" ] \
     && grep -q '"dsh-superagent"' "${profile}/package.json" 2>/dev/null; then
@@ -76,11 +80,13 @@ if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ !
       && mkdir -m 0700 "${superagent_state}.augmented-seed.$$" \
       && cp "${superagent_defaults}" "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \
       && chmod 0600 "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \
-      && mv "${superagent_state}.augmented-seed.$$" "${superagent_state}"; then
+      && mv -T "${superagent_state}.augmented-seed.$$" "${superagent_state}"; then
     echo "augmented: seeded ${superagent_state} (Superagent paused, Sources and evaluation off; set it up in the Superagent panel)" >&2
+  elif rm -rf "${superagent_state}.augmented-seed.$$" && [ -e "${superagent_state}/orchestrator.sqlite" ]; then
+    echo "augmented: ${superagent_state} was created meanwhile; leaving it unchanged" >&2
   else
-    rm -rf "${superagent_state}.augmented-seed.$$"
-    echo "augmented: could not seed ${superagent_state}; dsh-superagent will start with its own defaults (not paused)" >&2
+    echo "augmented: could not seed ${superagent_state} (is ${home} writable by $(id -un)?); not starting, since dsh-superagent would run with its own defaults (not paused). Fix the volume, or set DSH_AUGMENTED_SEED=0 to start without the defaults." >&2
+    exit 1
   fi
 fi
 
