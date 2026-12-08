@@ -483,6 +483,7 @@ check "refresh-checksums.py compiles" python3 -m py_compile scripts/refresh-chec
 check "install-dsh-plugins.mjs parses" node --check scripts/install-dsh-plugins.mjs
 check "augmented-entrypoint parses (sh -n)" sh -n scripts/augmented-entrypoint
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
+check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
 check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs
 check "check-superagent-deps.mjs parses" node --check scripts/check-superagent-deps.mjs

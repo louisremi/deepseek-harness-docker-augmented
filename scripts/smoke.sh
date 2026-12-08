@@ -750,6 +750,27 @@ code="$(oidc_get "http://127.0.0.1:${port}/?token=${token}")"
 [[ "${code}" == 303 ]] || fail "dsh-oidc-login: token link gave '${code}', expected 303"
 pass "dsh-oidc-login configured: all entries active, / is dsh's sign-in (401), pairing 200, provider-down 503, forged callback 403, token link 303"
 
+# A real OIDC sign-in, end to end: scripts/smoke-oidc.mjs runs a mock OpenID
+# Provider on the container's loopback (dsh-oidc-login accepts an http: issuer
+# only there) and walks the browser flow against dsh under its public name.
+# Superagent variant: the OIDC session must also be an owner for the panel API
+# on a reverse-proxy name (DSH_SUPERAGENT_TRUSTED_HOSTS), with a bad Origin or
+# Host refused. Pocket ID itself is passkey-only (WebAuthn) and is not driven.
+oidc_live="dsh-augmented-smoke-oidc-live-${suffix}"
+oidc_provider_port=39999
+port="$(start "${oidc_live}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_OIDC_ISSUER="http://127.0.0.1:${oidc_provider_port}" --env DSH_OIDC_CLIENT_ID=dsh \
+  --env DSH_OIDC_CLIENT_SECRET=smoke-secret --env DSH_OIDC_PUBLIC_URL=http://dsh.smoke.test \
+  --env DSH_OIDC_ALLOWED_EMAILS=owner@example.com --env DSH_SUPERAGENT_TRUSTED_HOSTS=dsh.smoke.test \
+  -- --trusted-host dsh.smoke.test)"
+wait_ready "${oidc_live}" "${port}"
+docker exec -i --env OIDC_PROVIDER_PORT="${oidc_provider_port}" --env OIDC_PUBLIC_HOST=dsh.smoke.test \
+  --env OIDC_CLIENT_SECRET=smoke-secret --env OIDC_ALLOWED_EMAIL=owner@example.com \
+  --env SUPERAGENT="$([[ "${variant}" == superagent ]] && echo 1 || echo 0)" \
+  "${oidc_live}" node --input-type=module - <"${root}/scripts/smoke-oidc.mjs" \
+  || { logs "${oidc_live}" | grep -E 'oidc-login|superagent|orchestrator' | tail -n 20 >&2; fail "OIDC sign-in end to end failed (see the ok lines above)"; }
+pass "dsh-oidc-login: a real OIDC sign-in gives a dsh session under the public name$([[ "${variant}" != superagent ]] || echo ", an owner for the Superagent panel")"
+
 # --- 9. runtime: bind-mount-like empty home, and an existing profile --------
 empty="dsh-augmented-smoke-empty-${suffix}"
 port="$(start "${empty}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000)"

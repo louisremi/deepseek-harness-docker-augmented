@@ -80,6 +80,7 @@ short; do not put repository instructions there.
 | `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
+| `scripts/smoke-oidc.mjs` | Run by `smoke.sh` inside the container: a mock OpenID Provider on the container's loopback and a real OIDC sign-in through dsh-oidc-login (allowed and refused e-mails, Host fence); superagent variant: the OIDC session is an owner for the panel API on a `DSH_SUPERAGENT_TRUSTED_HOSTS` name. Pocket ID's passkey step is not automated. |
 | `scripts/write-manifest.sh` | Produces `/opt/devtools/MANIFEST.txt`, the inventory used to skip no-op weekly publishes. |
 | `scripts/base-pin.sh` | Sourced by `static-check.sh` and `smoke.sh`: reads a base image pin out of the Dockerfile and the dsh version it names (`base_pin`, `base_tag_of`, `base_dsh_version_of`). |
 | `scripts/tag-scheme.sh` | Image name, tag suffix, variants and moving tags, defined once (sourced by `next-tag.sh`, `release-plan.sh` and `ci.yml`). |
