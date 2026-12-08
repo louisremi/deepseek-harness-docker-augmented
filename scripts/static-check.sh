@@ -502,6 +502,14 @@ fi
 step "renovate config"
 if command -v npx >/dev/null 2>&1 && (( online )); then
   check "renovate.json5 valid" npx --yes --package renovate@44 -- renovate-config-validator --strict --no-global renovate.json5
+  renovate_versioning() {
+    # Run the upstream pins' versioning regexes through Renovate's own
+    # comparison: a wrong order fails silently (no PR is ever proposed).
+    # shellcheck disable=SC2016  # expanded by the inner sh, inside npx
+    npx --yes --package renovate@44 -- sh -c \
+      'node scripts/test-renovate-versioning.mjs "$(dirname "$(readlink -f "$(command -v renovate)")")"'
+  }
+  check "renovate orders upstream tags as upstream releases them" renovate_versioning
 else
   skip "renovate-config-validator (offline; pass --online)"
 fi
@@ -526,6 +534,7 @@ check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
 check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs
 check "check-superagent-deps.mjs parses" node --check scripts/check-superagent-deps.mjs
+check "test-renovate-versioning.mjs parses" node --check scripts/test-renovate-versioning.mjs
 superagent_deps_checked() {
   # The fork's lockfile is the only source of the plugin's production
   # dependencies: the build checks the installed tree against it.

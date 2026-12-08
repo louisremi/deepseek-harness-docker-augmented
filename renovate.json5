@@ -109,20 +109,27 @@
         'Upstream bump (default, -bwrap.N and -ungoogled.N bases). static-check.sh requires all three to name the same upstream release; if upstream has not published one of the variants yet, this PR stays red until it does. CI re-applies the SameSite=Lax patch, re-checks the base contract and the plugins against the new dsh, and smoke-tests every variant. See docs/maintenance/bump-upstream.md.',
       ],
     },
+    // Ordering of upstream tags. A pre-release tag is compared as a whole
+    // (`alpha.4-r1`, numerically), so a new alpha sorts above any revision
+    // of the previous one; only a final release (`0.2.3-r2`) uses `-r<N>` as
+    // a build number. With `-r<N>` always a build number, 0.2.3-alpha.4-r1
+    // sorted below 0.2.3-alpha.3-r3 and the alpha 4 bump was never proposed.
+    // scripts/test-renovate-versioning.mjs (static-check.sh --online) checks
+    // the order with Renovate's own code.
     {
       description: 'Upstream default variant: <X.Y.Z[-pre.N]>-r<N> only',
       matchDepNames: ['upstream-default'],
-      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<prerelease>(?:alpha|beta|rc)\\.\\d+))?-r(?<build>\\d+)$',
+      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<prerelease>(?:alpha|beta|rc)\\.\\d+-r\\d+)|-r(?<build>\\d+))$',
     },
     {
       description: 'Upstream bubblewrap variant: <...>-r<N>-bwrap.<M> only',
       matchDepNames: ['upstream-bwrap'],
-      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<prerelease>(?:alpha|beta|rc)\\.\\d+))?-r(?<build>\\d+)-bwrap\\.(?<revision>\\d+)$',
+      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<prerelease>(?:alpha|beta|rc)\\.\\d+-r\\d+-bwrap\\.\\d+)|-r(?<build>\\d+)-bwrap\\.(?<revision>\\d+))$',
     },
     {
       description: 'Upstream ungoogled-chromium variant: <...>-r<N>-ungoogled.<M> only',
       matchDepNames: ['upstream-ungoogled'],
-      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<prerelease>(?:alpha|beta|rc)\\.\\d+))?-r(?<build>\\d+)-ungoogled\\.(?<revision>\\d+)$',
+      versioning: 'regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)(?:-(?<prerelease>(?:alpha|beta|rc)\\.\\d+-r\\d+-ungoogled\\.\\d+)|-r(?<build>\\d+)-ungoogled\\.(?<revision>\\d+))$',
     },
     {
       description: 'GitHub/GitLab release tags are v-prefixed',

@@ -91,6 +91,7 @@ short; do not put repository instructions there.
 | `compose.tsdproxy.yaml`, `tsdproxy/tsdproxy.yaml`, `docs/tailnet-pocket-id-tsdproxy.md` | Optional tailnet-only deployment (not in the image), on top of the Pocket ID overlay: tsdproxy 2.x (pinned by tag and digest, Renovate keeps it below 3) serves dsh and Pocket ID on their own tailnet names, with no published web port (noVNC stays on loopback). `tsdproxy/authkey` is git-ignored. The guide is the step-by-step setup, security model and troubleshooting. |
 | `.github/release.yml` | Categories for generated release notes. |
 | `renovate.json5`, `.github/renovate-global.json5` | Update detection. |
+| `scripts/test-renovate-versioning.mjs` | Runs the upstream pins' versioning regexes of `renovate.json5` through Renovate's own comparison and fails unless upstream tags sort in release order (`alpha.4-r1` above `alpha.3-r3`, final above its pre-releases) and each pin accepts only its own variant. Run by `static-check.sh --online`. |
 | `SETUP.md` | One-time repository setup: secrets, Renovate GitHub App, required checks, the review ruleset. |
 | `.github/workflows/` | `ci.yml` (build matrix, `images` aggregate, publish, release), `renovate.yml`. |
 | `docs/maintenance/` | Procedures for recurring maintenance (listed at the end of this file). |
