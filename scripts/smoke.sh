@@ -727,11 +727,11 @@ remote() {  # remote <port> <method> <JSON args>; prints the Remote call's value
 open_in_app() {  # open_in_app <port> [cookie jar]; prints the status code of the open-in-app catalog
   curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${2:-${cookie_jar}}" "http://127.0.0.1:$1/open-in-app/apps"
 }
-got="$(remote "${port}" session/canOpenWorkspacePath '{}')" || got="(call failed)"
-[[ "${got}" == false ]] || fail "dsh-always-on: session/canOpenWorkspacePath returned ${got}, expected false (nativeOpen not off?)"
+got="$(remote "${port}" desktopFiles/canOpen '{}')" || got="(call failed)"
+[[ "${got}" == false ]] || fail "dsh-always-on: desktopFiles/canOpen returned ${got}, expected false (nativeOpen not off?)"
 got="$(open_in_app "${port}")"
 [[ "${got}" == 404 ]] || fail "dsh-always-on: GET /open-in-app/apps returned ${got}, expected 404 (open-in-app not disabled?)"
-pass "dsh-always-on turns desktop opening off (session/canOpenWorkspacePath false, /open-in-app/apps 404)"
+pass "dsh-always-on turns desktop opening off (desktopFiles/canOpen false, /open-in-app/apps 404)"
 stock="dsh-augmented-smoke-stock-${suffix}"
 stock_port="$(start "${stock}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_ALWAYS_ON=0)"
 wait_ready "${stock}" "${stock_port}"
