@@ -1,14 +1,21 @@
 # Overlay for the superagent variant: the bwrap variant plus our fork of the
-# DSH Super Agent prototype (README: "Superagent variant"). Run it as its own
-# project, with its own volumes, next to (not instead of) a personal Harness:
+# DSH Super Agent prototype (README: "Superagent variant"), on top of
+# compose.yaml and compose.bwrap.yaml:
 #
-#   DSH_PORT=3082 DSH_DESKTOP_PORT=6082 \
-#     docker compose -p dsh-superagent -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+#   DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+#     docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+#
+# It is its own project (`name:` below, so no -p is needed) with its own
+# volumes, next to, never instead of, a personal Harness: its Executors run
+# agents steered by other people's issues with danger-full-access inside the
+# container. Mount only the project they work on (DSH_SUPERAGENT_WORKSPACE,
+# never DSH_WORKSPACE, which belongs to your personal Harness), never a Docker
+# socket or your home. The image refuses to start on a Harness home whose
+# existing profile does not enable the plugin (someone else's Harness).
 #
 # A fresh Harness home starts with the plugin enabled but paused, every Source
-# and evaluation off; set it up in the Superagent panel. Executors work with
-# danger-full-access inside the container: mount only the project they work on,
-# never a Docker socket or your home.
+# and evaluation off; set it up in the Superagent panel.
+name: dsh-superagent
 services:
   deepseek-harness:
     image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-superagent}
@@ -19,3 +26,12 @@ services:
       # Comma-separated names a reverse proxy presents for the panel (e.g.
       # superagent.example.ts.net); also add them with --trusted-host.
       DSH_SUPERAGENT_TRUSTED_HOSTS: ${DSH_SUPERAGENT_TRUSTED_HOSTS:-}
+    volumes:
+      # Same container paths as compose.yaml, so these replace its mounts:
+      # neither the personal Harness home nor DSH_WORKSPACE is ever mounted.
+      - dsh-superagent-home:/home/node/.dsh
+      - ${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace
+
+volumes:
+  dsh-superagent-home:
+  dsh-superagent-workspace:

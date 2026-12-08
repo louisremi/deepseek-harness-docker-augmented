@@ -74,8 +74,16 @@ actual_dsh="$(docker run --rm "${image}" --version 2>/dev/null | tail -n1)"
 [[ "${actual_dsh}" == "${expected_dsh}" ]] || fail "dsh --version: expected ${expected_dsh}, got ${actual_dsh}"
 pass "dsh ${actual_dsh} (${variant} variant, base ${base_tag})"
 
-label="$(docker image inspect --format '{{ index .Config.Labels "io.github.louisremi.deepseek-harness-augmented.variant" }}' "${image}")"
+image_label() { docker image inspect --format "{{ index .Config.Labels \"io.github.louisremi.deepseek-harness-augmented.$1\" }}" "${image}"; }
+label="$(image_label variant)"
 [[ "${label}" == "${variant}" ]] || fail "image variant label is '${label}', expected ${variant}"
+[[ "$(image_label base)" == "${base_ref}" ]] || fail "image base label is '$(image_label base)', expected ${base_ref}"
+if [[ "${variant}" == superagent ]]; then
+  [[ "$(image_label superagent.revision)" == "$(arg SUPERAGENT_REVISION)" && "$(image_label superagent.sha256)" == "$(arg SUPERAGENT_SHA256)" ]] \
+    || fail "superagent labels name fork $(image_label superagent.revision), expected the pinned $(arg SUPERAGENT_REVISION)"
+else
+  [[ -z "$(image_label superagent.revision)" ]] || fail "the ${variant} variant carries superagent labels"
+fi
 docker pull --quiet "${base_ref}" >/dev/null
 want_cmd="$(docker image inspect --format '{{ json .Config.Cmd }}' "${base_ref}")"
 got_cmd="$(docker image inspect --format '{{ json .Config.Cmd }}' "${image}")"
@@ -801,17 +809,31 @@ docker run --rm --volume "${oldvol}:/home/node/.dsh" --entrypoint sh "${image}" 
     > /home/node/.dsh/profiles/web/package.json
   printf "[]\n" > /home/node/.dsh/profiles/web/cordis.patch.yml'
 old="dsh-augmented-smoke-oldprofile-${suffix}"
-port="$(start "${old}" --volume "${oldvol}:/home/node/.dsh")"
-wait_ready "${old}" "${port}"
-logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-oidc-login' || fail "no hint for an existing profile without the plugins"
 if [[ "${variant}" == superagent ]]; then
-  logged "${old}" -q 'augmented: this image bundles dsh-superagent' || fail "no hint for an existing profile without dsh-superagent"
-  in_container "${old}" '! test -e "$DSH_HOME/state/superagent"' || fail "superagent defaults were seeded next to a profile that does not enable the plugin"
+  # That profile does not enable dsh-superagent: another Harness's home. The
+  # superagent image refuses to start on it (even with seeding switched off)
+  # and leaves it untouched.
+  for seed_setting in 1 0; do
+    refused="${old}-seed${seed_setting}"; containers+=("${refused}")
+    docker run --name "${refused}" "${hardening[@]}" --shm-size 1g --volume "${oldvol}:/home/node/.dsh" \
+      --env DSH_AUGMENTED_SEED="${seed_setting}" "${image}" >/dev/null 2>&1 \
+      && fail "superagent: started on an existing profile that does not enable dsh-superagent (DSH_AUGMENTED_SEED=${seed_setting})"
+    logged "${refused}" -q 'augmented: refusing to start: this is the superagent image' \
+      || { logs "${refused}" >&2; fail "superagent: no refusal message for a profile that does not enable it (DSH_AUGMENTED_SEED=${seed_setting})"; }
+  done
+  docker run --rm --volume "${oldvol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
+    '! test -e "$DSH_HOME/state/superagent" && ! grep -q dsh-superagent "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' \
+    || fail "superagent: the refused home was modified"
+  pass "superagent: refuses to start on another Harness's home (a profile without the plugin), with or without seeding, and leaves it untouched"
+else
+  port="$(start "${old}" --volume "${oldvol}:/home/node/.dsh")"
+  wait_ready "${old}" "${port}"
+  logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-oidc-login' || fail "no hint for an existing profile without the plugins"
+  logged "${old}" -q 'augmented: this image runs the @louisremi/dsh-always-on bundled by upstream' \
+    || fail "no hint for an existing profile that still has its own dsh-always-on (seeded by an older image)"
+  ! logged "${old}" -q 'augmented: seeded' || fail "entrypoint overwrote an existing profile"
+  in_container "${old}" '! grep -q dsh-oidc-login "$DSH_HOME/profiles/web/package.json" && grep -q "\"@louisremi/dsh-always-on\":\"0.7.0\"" "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' || fail "existing profile was modified"
+  pass "existing profile left untouched, missing plugins and its stale dsh-always-on reported"
 fi
-logged "${old}" -q 'augmented: this image runs the @louisremi/dsh-always-on bundled by upstream' \
-  || fail "no hint for an existing profile that still has its own dsh-always-on (seeded by an older image)"
-! logged "${old}" -q 'augmented: seeded' || fail "entrypoint overwrote an existing profile"
-in_container "${old}" '! grep -q dsh-oidc-login "$DSH_HOME/profiles/web/package.json" && grep -q "\"@louisremi/dsh-always-on\":\"0.7.0\"" "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' || fail "existing profile was modified"
-pass "existing profile left untouched, missing plugins and its stale dsh-always-on reported"
 
 echo "smoke test passed for ${image} (${variant})"

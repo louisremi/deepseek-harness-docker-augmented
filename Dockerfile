@@ -56,9 +56,17 @@ ARG SUPERAGENT_SHA256=4f2729dc2ba403aa28eb7fdafe34d0949c063152c6306e361b35848333
 ARG SUPERAGENT_PLUGIN_DIR=/opt/dsh-superagent
 ARG SUPERAGENT_DEFAULTS_DIR=/opt/deepseek-harness-augmented/superagent
 
+# Each base stage labels the upstream image the variant is built FROM (the
+# final stage inherits exactly one; LABEL cannot branch on VARIANT).
 FROM ${BASE_DEFAULT} AS base-default
+ARG BASE_DEFAULT
+LABEL io.github.louisremi.deepseek-harness-augmented.base="${BASE_DEFAULT}"
 FROM ${BASE_BWRAP} AS base-bwrap
+ARG BASE_BWRAP
+LABEL io.github.louisremi.deepseek-harness-augmented.base="${BASE_BWRAP}"
 FROM ${BASE_UNGOOGLED} AS base-ungoogled
+ARG BASE_UNGOOGLED
+LABEL io.github.louisremi.deepseek-harness-augmented.base="${BASE_UNGOOGLED}"
 FROM base-bwrap AS base-superagent
 
 # ---------- Superagent build (VARIANT=superagent only) -----------------------
@@ -141,7 +149,7 @@ FROM superagent-for-${VARIANT} AS superagent
 
 # BuildKit only builds the stage VARIANT selects.
 # hadolint ignore=DL3006
-FROM base-${VARIANT}
+FROM base-${VARIANT} AS augmented
 
 ARG VARIANT
 ARG BASE_DEFAULT
@@ -468,7 +476,7 @@ CMD ["web", "--patch", "/opt/deepseek-harness/plugins/dsh-always-on/cordis.patch
 ARG IMAGE_VERSION=dev
 ARG IMAGE_REVISION=unknown
 LABEL org.opencontainers.image.title="DeepSeek Harness, augmented (${VARIANT})" \
-      org.opencontainers.image.description="runzhliu/deepseek-harness (${VARIANT} variant) with a SameSite=Lax session cookie, cross-site page loads admitted, developer tooling, pre-installed dsh plugins and a model-facing AGENTS.md" \
+      org.opencontainers.image.description="The ${VARIANT} variant of deepseek-harness-augmented: the upstream runzhliu/deepseek-harness image in the ...base label, with a SameSite=Lax session cookie, cross-site page loads admitted, developer tooling, pre-installed dsh plugins and a model-facing AGENTS.md; the superagent variant adds our dsh-superagent fork (...superagent.* labels)" \
       org.opencontainers.image.source="https://github.com/louisremi/deepseek-harness-docker-augmented" \
       org.opencontainers.image.url="https://github.com/louisremi/deepseek-harness-docker-augmented" \
       org.opencontainers.image.licenses="MIT" \
@@ -476,3 +484,19 @@ LABEL org.opencontainers.image.title="DeepSeek Harness, augmented (${VARIANT})" 
       org.opencontainers.image.revision="${IMAGE_REVISION}" \
       io.github.louisremi.deepseek-harness-augmented.variant="${VARIANT}" \
       io.github.louisremi.deepseek-harness-augmented.patches="samesite-lax,cross-site-page-loads"
+
+# The superagent variant also labels the fork commit it contains. A stage of
+# its own, after everything else, so a fork bump only changes this image
+# config: SUPERAGENT_* ARGs in the augmented stage would invalidate its every
+# step (static-check keeps them out).
+FROM augmented AS labels-default
+FROM augmented AS labels-bwrap
+FROM augmented AS labels-ungoogled
+FROM augmented AS labels-superagent
+ARG SUPERAGENT_REVISION
+ARG SUPERAGENT_SHA256
+LABEL io.github.louisremi.deepseek-harness-augmented.superagent.source="https://github.com/louisremi/dsh-superagent-prototype" \
+      io.github.louisremi.deepseek-harness-augmented.superagent.revision="${SUPERAGENT_REVISION}" \
+      io.github.louisremi.deepseek-harness-augmented.superagent.sha256="${SUPERAGENT_SHA256}"
+# hadolint ignore=DL3006
+FROM labels-${VARIANT}

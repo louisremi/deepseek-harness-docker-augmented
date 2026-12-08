@@ -10,8 +10,9 @@
 # Superagent variant: the seed profile also enables dsh-superagent, whose state
 # lives in ${DSH_HOME}/state/superagent. A home without that directory gets the
 # image's defaults database (processing paused, every Source and evaluation
-# off); an existing one is never touched. An existing profile without the
-# plugin gets the commands that add it.
+# off); an existing one is never touched. An existing profile that does not
+# enable the plugin is another Harness's home: the container refuses to start
+# (and still never edits it).
 set -eu
 
 seed=/opt/deepseek-harness-augmented/seed
@@ -19,6 +20,17 @@ plugins=/opt/deepseek-harness-augmented/dsh-plugins.json
 superagent_defaults=/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
 home="${DSH_HOME:-/home/node/.dsh}"
 profile="${home}/profiles/web"
+
+# Whether the web profile installs dsh-superagent and selects it as a bundle.
+superagent_enabled() {
+  node -e '
+    try {
+      const m = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
+      const bundles = (m.dsh && m.dsh.profile && m.dsh.profile.bundles) || []
+      process.exit(m.dependencies && m.dependencies["dsh-superagent"] && bundles.includes("dsh-superagent") ? 0 : 1)
+    } catch { process.exit(1) }
+  ' "${profile}/package.json"
+}
 
 if [ "${DSH_AUGMENTED_SEED:-1}" = 0 ]; then
   :
@@ -61,9 +73,16 @@ else
       console.error("augmented: this image bundles " + name + "@" + version + " (" + (enabled.has(name) ? "enabled" : "disabled") + " by default) but your existing web profile does not have it; to add it: dsh plugin --profile web add " + (version.startsWith("github:") ? version : name + "@" + version))
     }
   ' "${plugins}" "${profile}/package.json" || true
-  if [ -e "${superagent_defaults}" ] && ! grep -q '"dsh-superagent"' "${profile}/package.json" 2>/dev/null; then
-    echo "augmented: this image bundles dsh-superagent (enabled by default) but your existing web profile does not have it; to add it: dsh plugin --profile web add --ignore-scripts link:/opt/dsh-superagent, then give it a stateDir in ${profile}/cordis.patch.yml (README: Superagent variant)" >&2
-  fi
+fi
+
+# Superagent variant, whatever DSH_AUGMENTED_SEED says: a web profile that
+# does not enable the plugin belongs to another Harness (a personal home
+# mounted by mistake, e.g. the overlay run without its own volumes). The
+# superagent's Executors would run with danger-full-access next to that
+# home's credentials: refuse to start, and never edit the profile.
+if [ -e "${superagent_defaults}" ] && [ -e "${profile}/package.json" ] && ! superagent_enabled; then
+  echo "augmented: refusing to start: this is the superagent image, but the existing web profile in ${home} does not enable dsh-superagent, so this looks like another Harness's home. Give the superagent its own volume (compose.superagent.yaml does), or use another image variant for this home. To enable the plugin in this profile on purpose: dsh plugin --profile web add --ignore-scripts link:/opt/dsh-superagent, then give it a stateDir in ${profile}/cordis.patch.yml (README: Superagent variant)." >&2
+  exit 1
 fi
 
 # Superagent defaults: only where no state exists yet, and only when the
@@ -75,7 +94,7 @@ fi
 # appeared meanwhile (another container on the same volume).
 superagent_state="${home}/state/superagent"
 if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ ! -e "${superagent_state}" ] \
-    && grep -q '"dsh-superagent"' "${profile}/package.json" 2>/dev/null; then
+    && superagent_enabled; then
   if mkdir -p "${home}/state" \
       && mkdir -m 0700 "${superagent_state}.augmented-seed.$$" \
       && cp "${superagent_defaults}" "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \

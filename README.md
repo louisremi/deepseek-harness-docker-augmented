@@ -303,15 +303,19 @@ Nothing is processed and no repository is touched until you set it up in the
 **Superagent** sidebar entry (the prototype's
 [deployment guide](https://github.com/louisremi/dsh-superagent-prototype/blob/augmented/docs/006-deployment.md)
 covers accounts and settings). An existing profile or state is never
-modified; the logs print how to add the plugin to an existing profile. If
+modified. The superagent image **refuses to start** on a home whose existing
+`web` profile does not enable the plugin (even with `DSH_AUGMENTED_SEED=0`):
+that is another Harness's home, such as your personal one mounted by
+mistake, and the Superagent's Executors would run next to its credentials.
+The log says how to enable the plugin in that profile if you mean to. If
 the defaults cannot be written (a read-only or foreign-owned volume), the
 container **stops** rather than start the Superagent with its own defaults,
 which process as soon as setup succeeds; fix the volume, or set
 `DSH_AUGMENTED_SEED=0` to start without seeding anything.
 
 ```bash
-DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_WORKSPACE=/abs/path/to/project \
-  docker compose -p dsh-superagent -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+  docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
 docker compose -p dsh-superagent exec deepseek-harness gh auth login   # as the agent's GitHub account
 ```
 
@@ -319,10 +323,15 @@ docker compose -p dsh-superagent exec deepseek-harness gh auth login   # as the 
 tag and sets `DSH_SUPERAGENT_PUBLIC_PORT` to `DSH_PORT`; set
 `DSH_SUPERAGENT_TRUSTED_HOSTS` (and `--trusted-host`, see
 [Behind a reverse proxy](#behind-a-reverse-proxy-or-with-the-desktop-off)) for
-a proxy name. Run it as a **separate project with its own volumes**: its
-Executors work with `danger-full-access` inside the container, so mount only
-the project they work on, never a Docker socket or your home, and keep it
-apart from your personal Harness. One instance serves one repository.
+a proxy name. It is a **separate project with its own volumes**: the overlay
+names the project `dsh-superagent` and mounts `dsh-superagent-home` and
+`DSH_SUPERAGENT_WORKSPACE` (default: the `dsh-superagent-workspace` volume)
+in place of `compose.yaml`'s home and `DSH_WORKSPACE`, so it can neither
+replace your personal Harness nor see its home or workspace. Its Executors
+work with `danger-full-access` inside the container on requests from other
+people's issues: point `DSH_SUPERAGENT_WORKSPACE` at the one project they
+work on, never at a Docker socket or your home. One instance serves one
+repository.
 
 ## Scratch files and `/tmp`
 

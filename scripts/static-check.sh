@@ -112,15 +112,16 @@ superagent_build() {
   done
   # A stage that declares an ARG makes all its later RUN steps depend on it:
   # declared in the shared final stage, a fork bump would invalidate the
-  # apt/tools/seed cache of every variant. Only the builder stage may use them.
+  # apt/tools/seed cache of every variant. Only the builder stage and the
+  # label-only last stage of the superagent variant may use them.
   local misplaced
   misplaced="$(awk '
     toupper($1) == "FROM" { stage = (toupper($(NF-1)) == "AS") ? $NF : "(unnamed: " $2 ")"; next }
-    toupper($1) == "ARG" && $2 ~ /^SUPERAGENT_(REVISION|SHA256)(=|$)/ && stage != "" && stage != "superagent-build" {
+    toupper($1) == "ARG" && $2 ~ /^SUPERAGENT_(REVISION|SHA256)(=|$)/ && stage != "" && stage != "superagent-build" && stage != "labels-superagent" {
       print "    line " NR ": " $0 " (stage " stage ")"
     }' Dockerfile)"
   if [[ -n "${misplaced}" ]]; then
-    echo "  ARG SUPERAGENT_REVISION/SUPERAGENT_SHA256 may only be declared globally and in the superagent-build stage;" >&2
+    echo "  ARG SUPERAGENT_REVISION/SUPERAGENT_SHA256 may only be declared globally, in superagent-build and in labels-superagent;" >&2
     echo "  in any other stage a fork bump invalidates the build cache of every later step of every variant:" >&2
     echo "${misplaced}" >&2; return 1
   fi
@@ -425,6 +426,24 @@ for b in bad:
 sys.exit(1 if bad else 0)
 PY
 then ok "all requirements exactly pinned"; else bad "python requirements"; fi
+
+step "Superagent overlay (compose.superagent.yaml)"
+superagent_overlay() {
+  # Its own project and volumes, mounted at compose.yaml's paths so they
+  # replace the personal Harness home and DSH_WORKSPACE: its Executors run
+  # with danger-full-access on agents steered by other people's issues.
+  local o=compose.superagent.yaml
+  [[ "$(yq '.name' "${o}")" == dsh-superagent ]] \
+    && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' "${o}")" == 'dsh-superagent-home:/home/node/.dsh,${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
+    && [[ "$(yq '.volumes | keys | join(",")' "${o}")" == dsh-superagent-home,dsh-superagent-workspace ]] \
+    && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' compose.yaml)" == *':/home/node/.dsh,'*':/workspace' ]] \
+    && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}"
+}
+if command -v yq >/dev/null 2>&1; then
+  check "superagent overlay: own project (name), own volumes replacing compose.yaml's, no DSH_WORKSPACE or Docker socket" superagent_overlay
+else
+  skip "yq not installed (superagent overlay check)"
+fi
 
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
 pocket_id_pin() {
