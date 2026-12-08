@@ -573,26 +573,28 @@ if [[ "${variant}" == superagent ]]; then
     --env DSH_SUPERAGENT_TRUSTED_HOSTS=superagent.smoke.test \
     -- --trusted-host superagent.smoke.test --trusted-host other.smoke.test)"
   wait_ready "${proxied}" "${port}"
-  proxy_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-proxy.XXXXXX")"
-  proxied_status() {  # proxied_status <Host> [curl args...]: GET state through that Host with its session
+  # One session per name: dsh binds its cookie to the authority, and curl's
+  # jar keys cookies by the URL (127.0.0.1 here), not the Host header.
+  proxy_trusted="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-proxy.XXXXXX")"
+  proxy_other="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-proxy.XXXXXX")"
+  proxied_status() {  # proxied_status <Host> [curl args...]: GET state through that Host
     local host="$1"; shift
     curl --silent --output /dev/null --write-out '%{http_code}' --header "Host: ${host}" --header 'x-orchestrator-request: 1' \
       "$@" "http://127.0.0.1:${port}/orchestrator/api/state"
   }
-  for host in superagent.smoke.test other.smoke.test; do
-    curl --silent --output /dev/null --cookie-jar "${proxy_jar}" --header "Host: ${host}" "http://127.0.0.1:${port}/?token=${token}"
-  done
-  code="$(proxied_status superagent.smoke.test --cookie "${proxy_jar}" --header 'Origin: https://superagent.smoke.test')"
+  curl --silent --output /dev/null --cookie-jar "${proxy_trusted}" --header 'Host: superagent.smoke.test' "http://127.0.0.1:${port}/?token=${token}"
+  curl --silent --output /dev/null --cookie-jar "${proxy_other}" --header 'Host: other.smoke.test' "http://127.0.0.1:${port}/?token=${token}"
+  code="$(proxied_status superagent.smoke.test --cookie "${proxy_trusted}" --header 'Origin: https://superagent.smoke.test')"
   [[ "${code}" == 200 ]] || fail "superagent: signed-in GET state through a DSH_SUPERAGENT_TRUSTED_HOSTS name returned ${code}, expected 200"
   code="$(proxied_status superagent.smoke.test)"
   [[ "${code}" == 401 ]] || fail "superagent: GET state through a trusted name without a session returned ${code}, expected 401"
-  code="$(proxied_status superagent.smoke.test --cookie "${proxy_jar}" --header 'Origin: https://evil.example')"
+  code="$(proxied_status superagent.smoke.test --cookie "${proxy_trusted}" --header 'Origin: https://evil.example')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state through a trusted name with a foreign Origin returned ${code}, expected 403"
-  code="$(proxied_status other.smoke.test --cookie "${proxy_jar}" --header 'Origin: https://other.smoke.test')"
+  code="$(proxied_status other.smoke.test --cookie "${proxy_other}" --header 'Origin: https://other.smoke.test')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state through a name dsh admits but the panel does not trust returned ${code}, expected 403"
-  code="$(proxied_status evil.example --cookie "${proxy_jar}")"
+  code="$(proxied_status evil.example --cookie "${proxy_trusted}")"
   [[ "${code}" == 403 ]] || fail "superagent: GET state with an undeclared Host returned ${code}, expected 403"
-  rm -f "${proxy_jar}"
+  rm -f "${proxy_trusted}" "${proxy_other}"
   docker stop --time 60 "${proxied}" >/dev/null
   pass "superagent API behind a proxy: 200 on a DSH_SUPERAGENT_TRUSTED_HOSTS name, 401 without a session; 403 for a foreign Origin, an untrusted or an undeclared Host"
 
@@ -854,8 +856,9 @@ in_container "${relocated}" 'grep -qx "storeDir: /data/a/dsh/pnpm-store" "$DSH_H
 in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web install --offline --frozen-lockfile' >/dev/null 2>&1 \
   || fail "dsh plugin install --offline fails on a relocated DSH_HOME"
 # A later add (what the Plugins page does) of a package already in the seeded
-# store, offline: pnpm re-resolves the whole profile, links included.
-in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web add --offline --ignore-scripts @louisremi/dsh-oidc-login@'"$(plugin_version @louisremi/dsh-oidc-login)" >/dev/null 2>&1 \
+# store: pnpm re-resolves the whole profile, links included. Prefer-offline:
+# the image has the tarball in its store but no registry metadata cache.
+in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web add --prefer-offline --ignore-scripts @louisremi/dsh-oidc-login@'"$(plugin_version @louisremi/dsh-oidc-login)" >/dev/null 2>&1 \
   || fail "dsh plugin add fails on a relocated DSH_HOME"
 if [[ "${variant}" == superagent ]]; then
   in_container "${relocated}" "test \"\$(readlink -f \"\$DSH_HOME/profiles/web/node_modules/dsh-superagent\")\" = '${superagent_dir}'" \
