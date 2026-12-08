@@ -448,6 +448,21 @@ wait_ready() {  # wait_ready <name> <port>; sets token
   fail "dsh web ($1) did not become ready within 90s"
 }
 in_container() { docker exec "$1" sh -ec "$2"; }
+superagent_ready() {  # superagent_ready <name> <port>: dsh-superagent registered /orchestrator
+  # dsh answers an unregistered path 404 before authentication and a
+  # registered one 401, so a signed-out 404 means the plugin is not serving
+  # (yet: it registers after dsh web answers, hence up to 30 s).
+  local code i
+  if logged "$1" -q 'did not activate'; then docker logs "$1" >&2; fail "superagent ($1): an entry did not activate"; fi
+  for i in $(seq 1 30); do
+    code="$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'x-orchestrator-request: 1' "http://127.0.0.1:$2/orchestrator/api/state")"
+    [[ "${code}" == 404 ]] || break
+    sleep 1
+  done
+  [[ "${code}" != 404 ]] || { docker logs "$1" >&2; fail "superagent ($1): /orchestrator is not registered (404 after ${i} s): the plugin did not activate"; }
+  code="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$2/augmented-smoke-unregistered")"
+  [[ "${code}" == 404 ]] || fail "superagent ($1): an unregistered path answered ${code}, not 404; the activation check proves nothing"
+}
 # Read logs into a string first: `docker logs | grep -q` under pipefail fails
 # with SIGPIPE whenever grep matches before docker logs finishes writing.
 logs() { docker logs "$@" 2>&1 || true; }
@@ -508,16 +523,7 @@ if [[ "${variant}" == superagent ]]; then
   }
   panel_json() {  # panel_json [curl args...] <url>: a signed-in panel API call, its JSON body
     curl --silent --fail --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' "$@"; }
-  panel_activated() {  # the plugin activated: no entry failed, and it registered /orchestrator
-    if logged "${main}" -q 'did not activate'; then docker logs "${main}" >&2; fail "superagent: an entry did not activate"; fi
-    # dsh answers an unregistered path 404 before authentication, and a
-    # registered one 401: so a signed-out 404 means the plugin is not serving.
-    local code; code="$(panel_status state --header 'x-orchestrator-request: 1')"
-    [[ "${code}" != 404 ]] || { docker logs "${main}" >&2; fail "superagent: /orchestrator is not registered (404): the plugin did not activate"; }
-    code="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/augmented-smoke-unregistered")"
-    [[ "${code}" == 404 ]] || fail "superagent: an unregistered path answered ${code}, not 404; the activation check above proves nothing"
-  }
-  panel_activated
+  superagent_ready "${main}" "${port}"
   code="$(panel_status state --header 'x-orchestrator-request: 1')"
   [[ "${code}" == 401 ]] || fail "superagent: unauthenticated GET state returned ${code}, expected 401"
   code="$(panel_status executor/pause --request POST --header 'x-orchestrator-request: 1' --header 'content-type: application/json' --data '{"paused":false}')"
@@ -541,7 +547,7 @@ if [[ "${variant}" == superagent ]]; then
   wait_ready "${main}" "${port}"
   curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
   ! logged "${main}" -q "augmented: seeded /home/node/.dsh/state/superagent" || fail "superagent defaults were seeded over existing state"
-  panel_activated
+  superagent_ready "${main}" "${port}"
   api_base="http://127.0.0.1:${port}/orchestrator/api"
   code="$(panel_status state --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' --header 'Origin: http://evil.example')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state with a foreign Origin returned ${code}, expected 403"
@@ -560,6 +566,7 @@ if [[ "${variant}" == superagent ]]; then
   docker restart --time 60 "${main}" >/dev/null
   wait_ready "${main}" "${port}"
   curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
+  superagent_ready "${main}" "${port}"
   settings="$(panel_json "${api_base}/settings")" || fail "superagent: GET settings after restart failed"
   [[ "$(jq -r '.blocks.eval.value.mode' <<<"${settings}")" == observe ]] || fail "superagent: saved settings were reset by a restart"
   [[ "$(panel_json "${api_base}/state" | jq -r '.paused')" == true ]] || fail "superagent: no longer paused after a restart"
@@ -569,10 +576,11 @@ if [[ "${variant}" == superagent ]]; then
   # DSH_SUPERAGENT_TRUSTED_HOSTS (dsh's own --trusted-host admits both names
   # below; only one is trusted by the panel), never a bad Host or Origin.
   proxied="dsh-augmented-smoke-sa-proxy-${suffix}"
-  port="$(start "${proxied}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  proxy_port="$(start "${proxied}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
     --env DSH_SUPERAGENT_TRUSTED_HOSTS=superagent.smoke.test \
     -- --trusted-host superagent.smoke.test --trusted-host other.smoke.test)"
-  wait_ready "${proxied}" "${port}"
+  wait_ready "${proxied}" "${proxy_port}"
+  superagent_ready "${proxied}" "${proxy_port}"
   # One session per name: dsh binds its cookie to the authority, and curl's
   # jar keys cookies by the URL (127.0.0.1 here), not the Host header.
   proxy_trusted="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-proxy.XXXXXX")"
@@ -580,10 +588,10 @@ if [[ "${variant}" == superagent ]]; then
   proxied_status() {  # proxied_status <Host> [curl args...]: GET state through that Host
     local host="$1"; shift
     curl --silent --output /dev/null --write-out '%{http_code}' --header "Host: ${host}" --header 'x-orchestrator-request: 1' \
-      "$@" "http://127.0.0.1:${port}/orchestrator/api/state"
+      "$@" "http://127.0.0.1:${proxy_port}/orchestrator/api/state"
   }
-  curl --silent --output /dev/null --cookie-jar "${proxy_trusted}" --header 'Host: superagent.smoke.test' "http://127.0.0.1:${port}/?token=${token}"
-  curl --silent --output /dev/null --cookie-jar "${proxy_other}" --header 'Host: other.smoke.test' "http://127.0.0.1:${port}/?token=${token}"
+  curl --silent --output /dev/null --cookie-jar "${proxy_trusted}" --header 'Host: superagent.smoke.test' "http://127.0.0.1:${proxy_port}/?token=${token}"
+  curl --silent --output /dev/null --cookie-jar "${proxy_other}" --header 'Host: other.smoke.test' "http://127.0.0.1:${proxy_port}/?token=${token}"
   code="$(proxied_status superagent.smoke.test --cookie "${proxy_trusted}" --header 'Origin: https://superagent.smoke.test')"
   [[ "${code}" == 200 ]] || fail "superagent: signed-in GET state through a DSH_SUPERAGENT_TRUSTED_HOSTS name returned ${code}, expected 200"
   code="$(proxied_status superagent.smoke.test)"
@@ -826,6 +834,7 @@ port="$(start "${oidc_live}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,u
   --env DSH_OIDC_ALLOWED_EMAILS=owner@example.com --env DSH_SUPERAGENT_TRUSTED_HOSTS=dsh.smoke.test \
   -- --trusted-host dsh.smoke.test)"
 wait_ready "${oidc_live}" "${port}"
+[[ "${variant}" != superagent ]] || superagent_ready "${oidc_live}" "${port}"
 docker exec -i --env OIDC_PROVIDER_PORT="${oidc_provider_port}" --env OIDC_PUBLIC_HOST=dsh.smoke.test \
   --env OIDC_CLIENT_SECRET=smoke-secret --env OIDC_ALLOWED_EMAIL=owner@example.com \
   --env SUPERAGENT="$([[ "${variant}" == superagent ]] && echo 1 || echo 0)" \
@@ -863,8 +872,7 @@ in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile
 if [[ "${variant}" == superagent ]]; then
   in_container "${relocated}" "test \"\$(readlink -f \"\$DSH_HOME/profiles/web/node_modules/dsh-superagent\")\" = '${superagent_dir}'" \
     || fail "superagent: after dsh plugin install/add in a relocated DSH_HOME, dsh-superagent no longer links to ${superagent_dir}"
-  [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'x-orchestrator-request: 1' "http://127.0.0.1:${port}/orchestrator/api/state")" == 401 ]] \
-    || fail "superagent: the panel is not served from a relocated DSH_HOME"
+  superagent_ready "${relocated}" "${port}"
 fi
 docker stop --time 60 "${relocated}" >/dev/null
 pass "relocated DSH_HOME: seeded, plugins load, dsh plugin install and add work$([[ "${variant}" != superagent ]] || echo ", dsh-superagent stays linked and served")"
