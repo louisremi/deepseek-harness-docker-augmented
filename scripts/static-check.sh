@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Fast checks that need no Docker daemon. Run by CI (validate job) and by
-# maintainer-agent before every push. Missing optional linters are reported, not
+# Fast checks that need no Docker daemon. Run by CI (validate job); run it
+# yourself before every push. Missing optional linters are reported, not
 # fatal, so the script also works on a bare workstation.
 #
 #   scripts/static-check.sh [--online]

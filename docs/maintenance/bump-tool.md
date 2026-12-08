@@ -1,4 +1,8 @@
-# Playbook: tool / library bump failed
+# Tool, library or plugin bump failed
+
+A Renovate PR bumping something in `tools/`, a release binary or an Action
+went red, or a Debian package vanished. To add something new instead, see
+[add-to-image.md](add-to-image.md).
 
 ## Checksums (release binaries: yq, fzf, atuin, ocr)
 
@@ -10,7 +14,8 @@ python3 scripts/refresh-checksums.py --tool <depName>   # mikefarah/yq, junegunn
 ```
 
 - If it aborts with *downloaded != published*: **stop**. That is a potential
-  supply-chain problem, not something to paper over. Report it.
+  supply-chain problem, not something to paper over: leave the PR red and
+  open an issue.
 - If the asset URL 404s, upstream renamed its assets. Update the URL template
   in *both* `scripts/refresh-checksums.py` (the `TOOLS` table) and the
   Dockerfile `RUN` step, then rerun the refresh. Keep arm64 and amd64.

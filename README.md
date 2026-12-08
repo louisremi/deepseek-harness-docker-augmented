@@ -61,7 +61,7 @@ the build instead of shipping an unpatched image.
   (the software repository, `deepseek-ai/deepseek-harness`, has issues
   disabled). When a dsh release admits these page loads itself, the patch is
   removed: the build's test reports it, and
-  [docs/agent/bump-upstream.md](docs/agent/bump-upstream.md) lists everything
+  [docs/maintenance/bump-upstream.md](docs/maintenance/bump-upstream.md) lists everything
   to delete.
 
 **2. dsh plugins**: dsh-always-on switched on, the others pre-installed in the `web` profile:
@@ -637,8 +637,7 @@ Renovate (every 2h, self-hosted in Actions)
             ├─ green → GitHub auto-merge → main CI (build + smoke)
             │            └─ if the PR changed an upstream image pin → publish the 4 variant tags + moving tags
             │               and create the GitHub Release (generated notes)
-            └─ red   → issue [agent-fix] → maintainer-agent (self-hosted) pushes a fix
-                                                            → CI green → issue closed → maintainer reviews + merges
+            └─ red   → stays open until a maintainer pushes a fix to the PR (docs/maintenance/)
 Weekly rebuild (Mon 04:00 UTC) picks up Debian security updates and any tool/plugin bump merged meanwhile;
 it publishes (and creates a release) only if some variant's image inventory changed.
 Other merged bumps do not publish by themselves. To ship them sooner, cut a release by hand:
@@ -651,11 +650,7 @@ the next free `<X-rN>-augmented.<N>` and the commit must be on `main`; otherwise
 is published under its own tags but does not move the moving tags. Push, weekly and manual runs only ever publish the
 tip of `main`, so re-running an old run cannot republish old code.
 
-New issues ──► same agent, triage mode (sandboxed, offline, no token): investigates and posts one first answer
-               (maintainer issues automatically; others after a maintainer adds the `triage` label)
-               maintainer adds `agent-fix` ──► agent implements it on maintainer-agent/issue-<n> ──► draft PR for review
-
-Agent-written code never auto-merges: the required `review-gate` check waits for a maintainer.
+Every other PR needs an approving review (or a deliberate admin bypass) before it merges.
 ```
 
 Upstream sometimes publishes the variants of a release at different times. The

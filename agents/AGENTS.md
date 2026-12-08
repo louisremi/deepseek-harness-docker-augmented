@@ -1,9 +1,9 @@
-# Environment: DeepSeek Harness in a container (deepseek-harness-augmented)
+# Environment
 
-You run inside the `louisremi/deepseek-harness-augmented` Docker image: the
-community `runzhliu/deepseek-harness` image plus developer tooling. These
-instructions come from the image itself (`$DSH_AGENTS_HOME/AGENTS.md`) and
-describe what is installed. Project and personal instructions take precedence.
+You run inside a variant of DeepSeek Harness. This harness is hosted in a
+container and usually doesn't have access to the user's local computer and
+file system. This harness comes with a large number of tools for developers
+pre-installed.
 
 ## The machine
 
@@ -42,25 +42,21 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 | Python | `python`, `pip`, `pytest`, `flake8`, `bandit`, `desloppify` |
 <!-- /commands -->
 
-- `gh` is not logged in. Ask the user for a token (`GH_TOKEN`) or to run
-  `gh auth login`; never ask them to paste secrets into files you commit.
 - `ocr` runs in delegation mode: `ocr delegate preview --format json` selects
   the files to review and `ocr delegate rule --format json <path...>` gives
   their review rules; you review the diffs with your own model. It needs no
   key and makes no network calls. Native `ocr review` is not configured.
-- Use `tmux` for long-running servers you need to keep alive while you work.
-- `desloppify scan --path .` then `desloppify next` reviews code quality; it
-  writes `.desloppify/` in the project (add it to `.gitignore`).
+- Use `tmux` for long-running tasks you need to keep alive while you work.
 
 ## Python: `python` vs `python3`
 
-- `python` / `pip` are a virtualenv (`/opt/devtools/venv`) with requests,
-  httpx, beautifulsoup4, lxml, Pillow, pandas, numpy, openpyxl, python-docx,
-  jinja2, markdown, pyyaml, python-dotenv, rich, click, tqdm, aiohttp,
-  aiomqtt, apprise, tree-sitter (+ language pack), playwright, pytest,
-  pytest-asyncio, flake8 and bandit.
-- `python3` is the bare system interpreter **without** those libraries.
-  Run scripts that need them with `python`.
+- `python` / `pip` are a virtualenv (`/opt/devtools/venv`) with the following
+  tools: requests, httpx, beautifulsoup4, lxml, Pillow, pandas, numpy,
+  openpyxl, python-docx, jinja2, markdown, pyyaml, python-dotenv, rich, click,
+  tqdm, aiohttp, aiomqtt, apprise, tree-sitter (+ language pack), playwright,
+  pytest, pytest-asyncio, flake8 and bandit.
+- `python3` is the bare system interpreter, **with none** of those libraries.
+  Avoid using `python3` and prefer `python` when a library is needed.
 - The venv is read-only. For extra packages, create a project venv that
   still sees the bundled ones:
   `python -m venv --system-site-packages .venv && .venv/bin/pip install <pkg>`.
@@ -90,7 +86,7 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 
 ## Sharing files with the user
 
-The `@louisremi/dsh-always-on` plugin (on unless the container sets
+The `dsh-always-on` plugin (on unless the container sets
 `DSH_ALWAYS_ON=0`) adds **Download** buttons to file cards,
 a **Show files** button, an in-browser **Edit** button, **Upload files** in the
 Files tab, and Rename / Delete / Download as .zip in the Files tree's
@@ -104,7 +100,8 @@ download it. Do not tell them to "open" a path on their computer.
 `dshmarket` (community plugin market), `dsh-plugin-subscriptions` (use
 ChatGPT/Claude/Grok/Copilot subscriptions as model providers),
 `@xbzbing/dsh-git-panel` (Git panel), `dsh-plugin-chrome-controller`
-(`dsh_browser_*` tools for the user's own Chrome, needs its Chrome extension)
+(control the user's chromium-based browser using `dsh_browser_*` tools, needs
+its companion Chrome extension installed first)
 and `@momojie-s/dsh-workspace-mcp` (loads MCP servers per project from
 `.dsh/mcp.servers.yml`) are installed
 but switched off. The user can enable them on the **Plugins** page. Mention

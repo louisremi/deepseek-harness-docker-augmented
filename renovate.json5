@@ -12,8 +12,6 @@
 
   dependencyDashboard: {
     title: 'Dependency Dashboard (Renovate)',
-    // Keep the issue agent away from the dashboard.
-    labels: ['no-triage'],
   },
   labels: ['renovate'],
   timezone: 'Europe/Paris',
@@ -21,7 +19,8 @@
   prConcurrentLimit: 10,
   rebaseWhen: 'behind-base-branch',
 
-  // Green CI + branch protection is the gate; GitHub merges natively.
+  // Green CI is the gate: the Renovate app bypasses the required review
+  // (SETUP.md), and GitHub merges natively.
   automerge: true,
   automergeType: 'pr',
   platformAutomerge: true,
@@ -107,7 +106,7 @@
       commitMessageTopic: 'upstream DSH images',
       // Also catches upstream re-pushing the same tag (digest-only PR).
       prBodyNotes: [
-        'Upstream bump (default, -bwrap.N and -ungoogled.N bases). static-check.sh requires all three to name the same upstream release; if upstream has not published one of the variants yet, this PR stays red until it does. CI re-applies the SameSite=Lax patch, re-checks the base contract and the plugins against the new dsh, and smoke-tests every variant. See docs/agent/bump-upstream.md.',
+        'Upstream bump (default, -bwrap.N and -ungoogled.N bases). static-check.sh requires all three to name the same upstream release; if upstream has not published one of the variants yet, this PR stays red until it does. CI re-applies the SameSite=Lax patch, re-checks the base contract and the plugins against the new dsh, and smoke-tests every variant. See docs/maintenance/bump-upstream.md.',
       ],
     },
     {
@@ -198,7 +197,7 @@
       labels: ['renovate', 'dsh-plugin'],
       commitMessageTopic: 'dsh plugin {{depName}}',
       prBodyNotes: [
-        'A plugin enabled by default must stay compatible with the base dsh (the build fails otherwise); a disabled one gets an exact-version exemption. See docs/agent/bump-tool.md.',
+        'A plugin enabled by default must stay compatible with the base dsh (the build fails otherwise); a disabled one gets an exact-version exemption. See docs/maintenance/bump-tool.md.',
       ],
     },
     {

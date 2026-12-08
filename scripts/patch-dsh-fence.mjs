@@ -27,7 +27,7 @@
 // Reported upstream in runzhliu/deepseek-harness-docker#52 (the software
 // repo, deepseek-ai/deepseek-harness, has issues disabled). A dsh release
 // that admits top-level page loads itself makes this patch removable;
-// test-dsh-fence.mjs reports that case, and docs/agent/bump-upstream.md has
+// test-dsh-fence.mjs reports that case, and docs/maintenance/bump-upstream.md has
 // the steps.
 
 import { readFileSync, writeFileSync } from 'node:fs';
