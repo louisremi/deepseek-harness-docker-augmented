@@ -34,8 +34,8 @@ jobs:
       - uses: actions/checkout@v7
 
       # Renovate runs as a dedicated, private GitHub App installed on this
-      # repository only, so its PRs are opened by "<app-slug>[bot]" (which the
-      # review gate checks via vars.RENOVATE_PR_AUTHOR) and there is no
+      # repository only, so its PRs are opened by "<app-slug>[bot]" (the
+      # actor the main ruleset lets skip the required review) and there is no
       # long-lived PAT. The token lives one hour. Unlike GITHUB_TOKEN, an app
       # token's pushes trigger CI, and it may bump actions (workflows: write).
       - name: Mint Renovate app token

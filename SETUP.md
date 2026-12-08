@@ -20,24 +20,28 @@ Day-to-day use is in [README.md](README.md); development is in
      repository only. Without the installation, the workflow fails with
      `Not Found … get-a-repository-installation-for-the-authenticated-app`.
 
-   Then set the variable `RENOVATE_APP_CLIENT_ID` (the app's Client ID), the
-   secret `RENOVATE_APP_PRIVATE_KEY` (the `.pem` content), and the variable
-   `RENOVATE_PR_AUTHOR` = `<app-slug>[bot]` so `review-gate` also checks who
-   opened a PR. [renovate.yml](.github/workflows/renovate.yml) mints a
-   one-hour token from them on each run.
+   Then set the variable `RENOVATE_APP_CLIENT_ID` (the app's Client ID) and
+   the secret `RENOVATE_APP_PRIVATE_KEY` (the `.pem` content).
+   [renovate.yml](.github/workflows/renovate.yml) mints a one-hour token from
+   them on each run.
 3. **Settings:** enable *Allow auto-merge*. Add branch protection on `main`
-   requiring the status checks `review-gate / gate`, `validate` and `images`
-   (the aggregate of the six variant × arch builds), **including for administrators** (the
-   agent's token is yours; without this it could push to `main` or merge past
-   the checks).
-4. **Environments** (Settings → Environments): create **`agent-review`** with
-   *Required reviewers* = you, and leave *Prevent self-review* **off** (the
-   agent's pushes are made with your PAT, so they count as yours). Create
-   `no-review` with no rules (otherwise it is created on first use).
-5. **Issue agent** (repair + triage):
-   [maintainer-agent](https://github.com/louisremi/maintainer-agent). Add this
-   repository to its host config; its behaviour here is set in
-   [.github/maintainer-agent.yml](.github/maintainer-agent.yml).
+   requiring the status checks `validate` and `images` (the aggregate of the
+   six variant × arch builds), **including for administrators**, so nobody
+   pushes to `main` or merges past a red build.
+4. **Required review** (Settings → Rules → Rulesets → New branch ruleset):
+   target the default branch, rule *Require a pull request before merging*
+   with 1 required approval and *Dismiss stale approvals* on. In the bypass
+   list add, both **For pull requests only**:
+   - the Renovate app, so its green PRs auto-merge without a review (Renovate
+     cannot approve its own PRs);
+   - *Repository admin*: GitHub does not let you approve your own PR, so on a
+     repository with a single maintainer the admin merges their own PRs with
+     *Merge without waiting for requirements to be met (bypass rules)*. This is
+     a deliberate click on each PR, never a direct push (the status checks
+     above still apply).
+
+   A ruleset, not the classic protection's review setting, because only
+   rulesets can exempt an app on a personal repository.
 
 ## The same settings via `gh`
 
@@ -46,17 +50,25 @@ R=louisremi/deepseek-harness-docker-augmented
 gh repo edit $R --enable-auto-merge --delete-branch-on-merge
 gh secret set DOCKERHUB_USERNAME -R $R; gh secret set DOCKERHUB_TOKEN -R $R
 gh variable set RENOVATE_APP_CLIENT_ID -R $R
-gh variable set RENOVATE_PR_AUTHOR -R $R            # <app-slug>[bot]
 gh secret set RENOVATE_APP_PRIVATE_KEY -R $R < ~/Downloads/<app-slug>.*.private-key.pem
 gh api -X PUT repos/$R/branches/main/protection --input - <<'EOF'
-{"required_status_checks":{"strict":false,"contexts":["review-gate / gate","validate","images"]},
+{"required_status_checks":{"strict":false,"contexts":["validate","images"]},
  "enforce_admins":true,"required_pull_request_reviews":null,"restrictions":null}
 EOF
-me="$(gh api user --jq .id)"
-gh api -X PUT repos/$R/environments/agent-review --input - <<EOF
-{"reviewers":[{"type":"User","id":${me}}],"prevent_self_review":false}
+# The app's numeric ID is not exposed by the API for a private app: read it
+# from the "Add bypass" suggestions of a new ruleset (Integration, actorId).
+APP_ID=<renovate-app-id>
+gh api -X POST repos/$R/rulesets --input - <<EOF
+{"name":"main: require a pull request review","target":"branch","enforcement":"active",
+ "conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},
+ "bypass_actors":[
+   {"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"pull_request"},
+   {"actor_id":${APP_ID},"actor_type":"Integration","bypass_mode":"pull_request"}],
+ "rules":[{"type":"pull_request","parameters":{
+   "required_approving_review_count":1,"dismiss_stale_reviews_on_push":true,
+   "require_code_owner_review":false,"require_last_push_approval":false,
+   "required_review_thread_resolution":false}}]}
 EOF
-gh api -X PUT repos/$R/environments/no-review
 ```
 
 ## Releases
@@ -80,9 +92,9 @@ scheme is ever renamed.
 ## Afterwards
 
 With `enforce_admins` on, your own direct pushes to `main` are refused too.
-Work through PRs. Only pure Renovate PRs pass `review-gate` on their own, so
-approve your own PRs with one click on *Review deployments*.
+Work through PRs: another collaborator approves them, or, as the only
+maintainer, merge your own with the bypass option once CI is green.
 
 To check the setup, run the Renovate workflow once by hand (Actions → Renovate
 → Run workflow, optionally with *Dry run*). PRs should appear as opened by
-`<app-slug>[bot]`, pass `review-gate / gate` without approval, and auto-merge.
+`<app-slug>[bot]` and auto-merge once `validate` and `images` are green.
