@@ -16,7 +16,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 repo="${1:-${IMAGE_REPO}}"
 
 release="$("${root}/scripts/release-plan.sh" upstream-tag)"
-re="^${release//./\\.}(-(bwrap|ungoogled)\\.[0-9]+)?-${TAG_SUFFIX}\\.([1-9][0-9]*)$"
+re="^${release//./\\.}(-(bwrap|ungoogled)\\.[0-9]+)?(-superagent)?-${TAG_SUFFIX}\\.([1-9][0-9]*)$"
 
 url="https://hub.docker.com/v2/repositories/${repo}/tags?page_size=100&name=${release}-"
 max=0
@@ -32,7 +32,7 @@ while [[ -n "${url}" && "${url}" != null ]]; do
     exit 1
   fi
   while read -r name; do
-    if [[ "${name}" =~ ${re} ]] && (( BASH_REMATCH[3] > max )); then max="${BASH_REMATCH[3]}"; fi
+    if [[ "${name}" =~ ${re} ]] && (( BASH_REMATCH[4] > max )); then max="${BASH_REMATCH[4]}"; fi
   done < <(jq -r '.results[].name' <<<"${body}")
   url="$(jq -r '.next // empty' <<<"${body}")"
 done

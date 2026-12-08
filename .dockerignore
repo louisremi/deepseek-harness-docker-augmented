@@ -10,3 +10,4 @@
 !scripts/augmented-bash-env
 !scripts/patch-dsh-fence.mjs
 !scripts/test-dsh-fence.mjs
+!scripts/check-superagent-deps.mjs

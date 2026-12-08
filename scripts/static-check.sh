@@ -33,7 +33,8 @@ bwrap_contract() {
   local joined
   joined="$(awk '{ sub(/#.*/, "") } /\\$/ { printf "%s ", substr($0, 1, length($0)-1); next } { print }' Dockerfile)"
   grep -qF "grep -Eq 'linux: \\[\"bwrap\"'" Dockerfile \
-    && grep -qF 'if [ "${VARIANT}" = bwrap ]; then' Dockerfile \
+    && grep -qF 'if [ "${base_variant}" = bwrap ]; then' Dockerfile \
+    && grep -qF 'base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap' Dockerfile \
     && grep -qF 'command -v bwrap' Dockerfile \
     && grep -qF 'test ! -u "${bwrap}"' Dockerfile \
     && grep -qF 'PATCH GUARD: base image bwrap is setuid' Dockerfile \
@@ -70,7 +71,7 @@ copy_sources_in_context() {
   local src rc=0
   while read -r src; do
     grep -qxF "!${src}" .dockerignore || { echo "  COPY source ${src} is not allowed in .dockerignore" >&2; rc=1; }
-  done < <(awk '/^COPY / { for (i = 2; i < NF; i++) if ($i !~ /^--/) print $i }' Dockerfile)
+  done < <(awk '/^COPY / && !/ --from=/ { for (i = 2; i < NF; i++) if ($i !~ /^--/) print $i }' Dockerfile)
   return "${rc}"
 }
 check "bubblewrap contract assertion (bwrap variant) + sandbox-chain guard present, no local install, no setuid" bwrap_contract
@@ -79,6 +80,66 @@ check "cross-site page-load patch: test, then guarded patch, of dsh-client-conne
 check "model-facing AGENTS.md wired through DSH_AGENTS_HOME (with guard)" agents_home
 check "BASH_ENV script baked, wired and syntax-checked in the build; compose sets no TMPDIR" bash_env
 check "every COPY source is allowed by the .dockerignore allow-list" copy_sources_in_context
+superagent_build() {
+  # The superagent variant builds our fork from a checksummed commit with its
+  # own lockfile and tests, ships it enabled through the seed profile, and
+  # every other variant asserts it does not contain it.
+  local rev sha
+  rev="$(sed -n 's/^ARG SUPERAGENT_REVISION=//p' Dockerfile)"
+  sha="$(sed -n 's/^ARG SUPERAGENT_SHA256=//p' Dockerfile)"
+  [[ "${rev}" =~ ^[0-9a-f]{40}$ ]] || { echo "  SUPERAGENT_REVISION must be a 40-hex commit, got '${rev}'" >&2; return 1; }
+  [[ "${sha}" =~ ^[0-9a-f]{64}$ ]] || { echo "  SUPERAGENT_SHA256 must be a sha256, got '${sha}'" >&2; return 1; }
+  grep -B1 -E '^ARG SUPERAGENT_REVISION=' Dockerfile \
+    | grep -qxF '# renovate-git-refs: depName=dsh-superagent packageName=https://github.com/louisremi/dsh-superagent-prototype branch=augmented' \
+    || { echo "  SUPERAGENT_REVISION lacks its renovate annotation (git-refs, branch augmented)" >&2; return 1; }
+  if ! { grep -qF 'https://codeload.github.com/louisremi/dsh-superagent-prototype/tar.gz/${SUPERAGENT_REVISION}' Dockerfile \
+    && grep -qF 'echo "${SUPERAGENT_SHA256}  /tmp/superagent.tar.gz" | sha256sum --check --strict -' Dockerfile \
+    && grep -qF 'corepack pnpm install --frozen-lockfile --ignore-scripts;' Dockerfile \
+    && grep -qF 'corepack pnpm exec vitest run' Dockerfile \
+    && grep -qxF 'FROM base-bwrap AS base-superagent' Dockerfile \
+    && grep -qxF 'FROM superagent-build AS superagent-for-superagent' Dockerfile \
+    && grep -qF 'SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain the superagent plugin' Dockerfile \
+    && grep -qF '[ "${VARIANT}" != superagent ] || set -- --superagent "${SUPERAGENT_PLUGIN_DIR}";' Dockerfile \
+    && grep -qxF 'ARG SUPERAGENT_PLUGIN_DIR=/opt/dsh-superagent' Dockerfile \
+    && grep -qxF 'ARG SUPERAGENT_DEFAULTS_DIR=/opt/deepseek-harness-augmented/superagent' Dockerfile \
+    && grep -qF '/opt/deepseek-harness-augmented/dsh-plugins.json "$@";' Dockerfile \
+    && ! grep -q 'dsh-superagent' tools/dsh-plugins/package.json; }; then
+    echo "  superagent build steps changed (checksummed source, frozen lockfile, tests, bwrap base, guard, seed profile)" >&2; return 1
+  fi
+  local v
+  for v in default bwrap ungoogled; do
+    grep -qxF "FROM superagent-none AS superagent-for-${v}" Dockerfile || { echo "  ${v} must take the empty superagent stage" >&2; return 1; }
+  done
+  # A stage that declares an ARG makes all its later RUN steps depend on it:
+  # declared in the shared final stage, a fork bump would invalidate the
+  # apt/tools/seed cache of every variant. Only the builder stage and the
+  # label-only last stage of the superagent variant may use them.
+  local misplaced
+  misplaced="$(awk '
+    toupper($1) == "FROM" { stage = (toupper($(NF-1)) == "AS") ? $NF : "(unnamed: " $2 ")"; next }
+    toupper($1) == "ARG" && $2 ~ /^SUPERAGENT_(REVISION|SHA256)(=|$)/ && stage != "" && stage != "superagent-build" && stage != "labels-superagent" {
+      print "    line " NR ": " $0 " (stage " stage ")"
+    }' Dockerfile)"
+  if [[ -n "${misplaced}" ]]; then
+    echo "  ARG SUPERAGENT_REVISION/SUPERAGENT_SHA256 may only be declared globally, in superagent-build and in labels-superagent;" >&2
+    echo "  in any other stage a fork bump invalidates the build cache of every later step of every variant:" >&2
+    echo "${misplaced}" >&2; return 1
+  fi
+}
+superagent_paths_agree() {
+  # The entrypoint and write-manifest.sh run in the image without the
+  # Dockerfile's ARGs: they name the same paths literally.
+  local plugin defaults
+  plugin="$(sed -n 's/^ARG SUPERAGENT_PLUGIN_DIR=//p' Dockerfile)"
+  defaults="$(sed -n 's/^ARG SUPERAGENT_DEFAULTS_DIR=//p' Dockerfile)"
+  if ! { grep -qxF "superagent_defaults=${defaults}/orchestrator.sqlite" scripts/augmented-entrypoint \
+    && grep -qF "link:${plugin}," scripts/augmented-entrypoint \
+    && grep -qF "[[ -f ${defaults}/source.txt ]]" scripts/write-manifest.sh; }; then
+    echo "  augmented-entrypoint or write-manifest.sh no longer name ${plugin} / ${defaults} (ARG SUPERAGENT_PLUGIN_DIR / SUPERAGENT_DEFAULTS_DIR)" >&2; return 1
+  fi
+}
+check "superagent paths: entrypoint and write-manifest.sh match the Dockerfile ARGs" superagent_paths_agree
+check "superagent variant: fork commit + tarball sha256 pinned, built with its lockfile and tests, only in that variant" superagent_build
 
 step "base image pins"
 base_pins() {
@@ -105,7 +166,7 @@ check "three upstream bases (default, -bwrap.N, -ungoogled.N) pinned by tag+dige
 step "tag scheme (scripts/tag-scheme.sh)"
 tag_scheme_consistent() {
   local IMAGE_REPO TAG_SUFFIX VARIANTS rc=0 v
-  declare -A MOVING_TAGS
+  declare -A MOVING_TAGS VARIANT_BASE VARIANT_INFIX
   # shellcheck source=scripts/tag-scheme.sh
   . scripts/tag-scheme.sh
   grep -qxF "  IMAGE: docker.io/${IMAGE_REPO}" .github/workflows/ci.yml \
@@ -115,9 +176,21 @@ tag_scheme_consistent() {
     || { echo "  ci.yml build matrix variants differ from VARIANTS" >&2; rc=1; }
   for v in "${VARIANTS[@]}"; do
     [[ -n "${MOVING_TAGS[${v}]:-}" ]] || { echo "  no moving tag for variant ${v}" >&2; rc=1; }
-    grep -qE "^ARG BASE_${v^^}=" Dockerfile || { echo "  no ARG BASE_${v^^} for variant ${v}" >&2; rc=1; }
+    grep -qE "^ARG BASE_${VARIANT_BASE[${v}]^^}=" Dockerfile || { echo "  no ARG BASE_${VARIANT_BASE[${v}]^^} for variant ${v}" >&2; rc=1; }
+    grep -qxF "FROM superagent-$([[ "${v}" == superagent ]] && echo build || echo none) AS superagent-for-${v}" Dockerfile \
+      || { echo "  no superagent-for-${v} stage in the Dockerfile" >&2; rc=1; }
   done
   [[ "${MOVING_TAGS[default]:-}" == latest ]] || { echo "  latest must point at the default variant" >&2; rc=1; }
+  for v in "${VARIANTS[@]}"; do
+    [[ -n "${VARIANT_BASE[${v}]:-}" ]] || { echo "  no VARIANT_BASE for variant ${v}" >&2; rc=1; continue; }
+    [[ -v "VARIANT_INFIX[${v}]" ]] || { echo "  no VARIANT_INFIX for variant ${v}" >&2; rc=1; }
+    [[ " default bwrap ungoogled " == *" ${VARIANT_BASE[${v}]} "* ]] || { echo "  variant ${v} has unknown base ${VARIANT_BASE[${v}]}" >&2; rc=1; }
+  done
+  [[ "${VARIANT_BASE[superagent]:-}" == bwrap ]] || { echo "  the superagent variant is built FROM the bwrap base" >&2; rc=1; }
+  # The Dockerfile cannot source tag-scheme.sh: its contract and manifest steps
+  # derive the base with this one line, which must agree with VARIANT_BASE.
+  [[ "$(grep -cF 'base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap;' Dockerfile)" == 2 ]] \
+    || { echo "  the Dockerfile's contract and manifest steps must both derive base_variant with the shared line (superagent -> bwrap)" >&2; rc=1; }
   # The suffix and image name must only be spelled in tag-scheme.sh.
   if grep -nF -e "-${TAG_SUFFIX}." -e "${IMAGE_REPO}" scripts/next-tag.sh scripts/release-plan.sh >&2; then
     echo "  hardcoded image name or tag suffix above; use IMAGE_REPO / TAG_SUFFIX" >&2; rc=1
@@ -166,6 +239,7 @@ release_plan_tests() {
   rp_is "${up}" upstream-tag
   rp_is "${up}-bwrap.2" upstream-tag "" bwrap
   rp_is "${up}-ungoogled.3" upstream-tag "" ungoogled
+  rp_is "${up}-bwrap.2" upstream-tag "" superagent                           # built FROM the bwrap base
   rp_fails upstream-tag "" market
   rp_ok validate-tag "${up}-augmented.1"
   rp_ok validate-tag "${up}-augmented.12"
@@ -175,12 +249,13 @@ release_plan_tests() {
   rp_fails validate-tag "${up}-augmented."
   rp_fails validate-tag "${up}"
   rp_fails validate-tag "${up}-bwrap.2-augmented.1"                         # releases are named after the default variant
+  rp_fails validate-tag "${up}-bwrap.2-superagent-augmented.1"
   rp_fails validate-tag "${up}-devkit.1"                                     # retired schemes are not publishable
   rp_fails validate-tag "${up}-dev.1"
   rp_fails validate-tag 9.9.9-r1-augmented.1
   rp_fails validate-tag bogus
   rp_fails validate-tag v1.0.0
-  rp_is "$(printf 'default %s-augmented.7 latest\nbwrap %s-bwrap.2-augmented.7 bwrap\nungoogled %s-ungoogled.3-augmented.7 ungoogled' "${up}" "${up}" "${up}")" \
+  rp_is "$(printf 'default %s-augmented.7 latest\nbwrap %s-bwrap.2-augmented.7 bwrap\nungoogled %s-ungoogled.3-augmented.7 ungoogled\nsuperagent %s-bwrap.2-superagent-augmented.7 superagent' "${up}" "${up}" "${up}" "${up}")" \
     variant-tags "${up}-augmented.7"
   rp_fails variant-tags "${up}-bwrap.2-augmented.7"
 
@@ -236,6 +311,10 @@ release_plan_tests() {
     echo "  tag-free must fail when any variant tag exists" >&2; rc=1
   fi
   PATH="${fb}:${PATH}" rp_env "${rp}" tag-free "${up}-augmented.6" >/dev/null 2>&1 || { echo "  tag-free should pass when no variant tag exists" >&2; rc=1; }
+  printf '#!/bin/sh\nfor a; do case "$a" in *-bwrap.2-superagent-augmented.6) echo 200; exit 0;; esac; done\necho 404\n' > "${fb}/curl"
+  if PATH="${fb}:${PATH}" rp_env "${rp}" tag-free "${up}-augmented.6" >/dev/null 2>&1; then
+    echo "  tag-free must fail when the superagent tag exists" >&2; rc=1
+  fi
   printf '#!/bin/sh\necho 503\n' > "${fb}/curl"
   if PATH="${fb}:${PATH}" rp_env "${rp}" tag-free "${up}-augmented.6" >/dev/null 2>&1; then
     echo "  tag-free must fail when Docker Hub fails" >&2; rc=1
@@ -348,6 +427,24 @@ sys.exit(1 if bad else 0)
 PY
 then ok "all requirements exactly pinned"; else bad "python requirements"; fi
 
+step "Superagent overlay (compose.superagent.yaml)"
+superagent_overlay() {
+  # Its own project and volumes, mounted at compose.yaml's paths so they
+  # replace the personal Harness home and DSH_WORKSPACE: its Executors run
+  # with danger-full-access on agents steered by other people's issues.
+  local o=compose.superagent.yaml
+  [[ "$(yq '.name' "${o}")" == dsh-superagent ]] \
+    && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' "${o}")" == 'dsh-superagent-home:/home/node/.dsh,${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
+    && [[ "$(yq '.volumes | keys | join(",")' "${o}")" == dsh-superagent-home,dsh-superagent-workspace ]] \
+    && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' compose.yaml)" == *':/home/node/.dsh,'*':/workspace' ]] \
+    && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}"
+}
+if command -v yq >/dev/null 2>&1; then
+  check "superagent overlay: own project (name), own volumes replacing compose.yaml's, no DSH_WORKSPACE or Docker socket" superagent_overlay
+else
+  skip "yq not installed (superagent overlay check)"
+fi
+
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
 pocket_id_pin() {
   local line
@@ -423,9 +520,21 @@ fi
 check "augmented-bash-env parses (bash -n)" bash -n scripts/augmented-bash-env
 check "refresh-checksums.py compiles" python3 -m py_compile scripts/refresh-checksums.py
 check "install-dsh-plugins.mjs parses" node --check scripts/install-dsh-plugins.mjs
+check "augmented-entrypoint parses (sh -n)" sh -n scripts/augmented-entrypoint
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
+check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
 check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs
+check "check-superagent-deps.mjs parses" node --check scripts/check-superagent-deps.mjs
+superagent_deps_checked() {
+  # The fork's lockfile is the only source of the plugin's production
+  # dependencies: the build checks the installed tree against it.
+  grep -qF 'corepack pnpm --dir "${pkg}" list --prod --json --depth Infinity --lockfile-only > /tmp/superagent-locked.json;' Dockerfile \
+    && grep -qF 'node /tmp/superagent-build-home/check-superagent-deps.mjs "${pkg}" /tmp/superagent-locked.json;' Dockerfile \
+    && grep -qF 'SUPERAGENT GUARD:' scripts/check-superagent-deps.mjs \
+    && [[ ! -e tools/superagent ]]
+}
+check "superagent production deps: checked against the fork's lockfile, no tools/superagent" superagent_deps_checked
 
 if (( online )); then
   step "npm registry resolution"

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Build the image's seed `web` profile (run by the Dockerfile as `node`).
 //
-//   node install-dsh-plugins.mjs <tools/dsh-plugins/package.json>
+//   node install-dsh-plugins.mjs <tools/dsh-plugins/package.json> [--superagent <dir>]
 //
 // 1. Pin the pnpm store inside the Harness home (storeDir in the profile's
 //    pnpm-workspace.yaml), so later `dsh plugin add` runs, and the Plugins
@@ -15,12 +15,17 @@
 // 4. Deselect the plugins that start disabled (they stay installed).
 // 5. Assert the result.
 //
+// --superagent <dir> (superagent variant): also link the built dsh-superagent
+// package at <dir> into the profile, enabled, and give its `dsh-superagent`
+// entry a stateDir under the Harness home. It must pass dsh's own
+// compatibility check (no exemption: it ships enabled).
+//
 // A plugin is pinned by an exact version, or, when it is not published to npm,
 // by `github:<owner>/<repo>#<40-hex commit>` (pnpm builds it on install via its
 // `prepare` script). The package name is the dependency key either way.
 import { execFileSync } from 'node:child_process'
-import { readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { readFileSync, writeFileSync, existsSync, appendFileSync, readlinkSync, rmSync, symlinkSync } from 'node:fs'
+import { join, isAbsolute, relative, resolve } from 'node:path'
 import { createRequire } from 'node:module'
 
 // `semver` comes from dsh's own tree (dsh-app-boot declares it), not from the
@@ -31,8 +36,13 @@ const dshModules = process.env.DSH_MODULES
   ?? '/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai'
 const semver = createRequire(join(dshModules, '..', '..', 'package.json'))('semver')
 
-const listPath = process.argv[2]
-if (!listPath) throw new Error('usage: install-dsh-plugins.mjs <plugins package.json>')
+const [listPath, ...options] = process.argv.slice(2)
+if (!listPath) throw new Error('usage: install-dsh-plugins.mjs <plugins package.json> [--superagent <dir>]')
+let superagentDir
+if (options.length) {
+  if (options[0] !== '--superagent' || !options[1] || options.length !== 2) throw new Error(`unknown options: ${options.join(' ')}`)
+  superagentDir = options[1]
+}
 const list = JSON.parse(readFileSync(listPath, 'utf8'))
 const plugins = Object.entries(list.dependencies ?? {})
 const enabled = new Set(list.dshPlugins?.enabled ?? [])
@@ -85,12 +95,44 @@ for (const [name, version] of plugins) {
 // 3. Install.
 dsh('plugin', '--profile', 'web', 'add', ...plugins.map(([name, version]) => addSpec(name, version)))
 
+// 3b. The superagent variant's plugin: a link to the package built in the
+// image. dsh's own check decides compatibility (engines.dsh, else DSH peers),
+// exactly as at load time; an enabled plugin gets no exemption.
+const SUPERAGENT = 'dsh-superagent'
+if (superagentDir) {
+  if (list.dependencies[SUPERAGENT]) fail(`${SUPERAGENT} must not be listed in ${listPath}: the superagent variant builds it`)
+  const superagentManifest = JSON.parse(readFileSync(join(superagentDir, 'package.json'), 'utf8'))
+  if (superagentManifest.name !== SUPERAGENT) fail(`${superagentDir} is ${superagentManifest.name}, not ${SUPERAGENT}`)
+  const { evaluatePluginCompatibility } = await import(join(dshModules, 'dsh-app-boot', 'lib', 'index.js'))
+  const issue = evaluatePluginCompatibility(superagentManifest, {}, runtime)
+  if (issue) fail(`${SUPERAGENT}@${superagentManifest.version} is enabled by default but incompatible with dsh ${runtime}: ${JSON.stringify(issue.requirements)} (widen engines.dsh in the fork)`)
+  dsh('plugin', '--profile', 'web', 'add', '--ignore-scripts', `link:${superagentDir}`)
+  // The seed is copied into whatever DSH_HOME the container uses (/home/node/.dsh,
+  // /dsh, ...), but pnpm records a link relative to the profile: make it hold
+  // at any depth. The symlink becomes absolute, and the lockfile's
+  // `version: link:` climbs more levels than any path has (`..` stops at /),
+  // so a later `dsh plugin add/install` relinks the same /opt directory.
+  if (!isAbsolute(superagentDir)) fail(`--superagent needs an absolute path, got ${superagentDir}`)
+  const link = join(profile, 'node_modules', SUPERAGENT)
+  if (resolve(join(profile, 'node_modules'), readlinkSync(link)) !== superagentDir) fail(`${link} does not point at ${superagentDir}`)
+  rmSync(link)
+  symlinkSync(superagentDir, link)
+  const lockPath = join(profile, 'pnpm-lock.yaml')
+  const lock = readFileSync(lockPath, 'utf8')
+  const linkFromAnyDepth = '../'.repeat(64) + relative('/', superagentDir)
+  const relinked = lock.replace(/^(\s+version: link:)\S+$/gm, (line, key) =>
+    resolve(profile, line.slice(key.length)) === superagentDir ? key + linkFromAnyDepth : line)
+  if (relinked === lock) fail(`${lockPath} has no link: entry for ${superagentDir}`)
+  writeFileSync(lockPath, relinked)
+}
+
 // 4. Deselect the disabled ones; keep every other bundle in its order.
 const manifestPath = join(profile, 'package.json')
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
 const bundles = manifest.dsh?.profile?.bundles
 if (!Array.isArray(bundles)) fail(`${manifestPath} has no dsh.profile.bundles`)
 manifest.dsh.profile.bundles = bundles.filter((name) => !list.dependencies[name] || enabled.has(name))
+if (superagentDir && !manifest.dsh.profile.bundles.includes(SUPERAGENT)) fail(`dsh plugin add did not select ${SUPERAGENT}`)
 writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
 
 // The container owns the dsh lifecycle (tini -> entrypoint -> dsh): the
@@ -99,18 +141,34 @@ writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n')
 // can drop this. While the market is deselected dsh logs one harmless
 // `patch: entry "dsh-market" not found` line per boot.
 const patchPath = join(profile, 'cordis.patch.yml')
-const patch = readFileSync(patchPath, 'utf8')
+let patch = readFileSync(patchPath, 'utf8')
+const emptyTemplate = /^\[\]\s*$/m
+if ((list.dependencies.dshmarket || superagentDir) && !emptyTemplate.test(patch)) fail(`${patchPath} is not the empty template dsh writes`)
+const patchEntries = []
 if (list.dependencies.dshmarket) {
-  if (!/^\[\]\s*$/m.test(patch)) fail(`${patchPath} is not the empty template dsh writes`)
-  writeFileSync(patchPath, patch.replace(/^\[\]\s*$/m, [
+  patchEntries.push(
     '# Seeded by deepseek-harness-augmented. The container owns the Harness',
     '# lifecycle, so the market\'s one-click restart is off (restart the container',
     '# instead). Harmless "entry not found" warning while dshmarket is switched off.',
     '- id: dsh-market',
     '  config:',
     '    allowRestart: false',
-    '',
-  ].join('\n')))
+  )
+}
+if (superagentDir) {
+  // The plugin refuses to start without a stateDir; keep it in the Harness
+  // home (the volume), evaluated at start so a relocated DSH_HOME follows.
+  patchEntries.push(
+    '# Seeded by deepseek-harness-augmented (superagent variant): the Superagent',
+    '# database, locks and Ticket directories live in the Harness home.',
+    '- id: dsh-superagent',
+    '  config:',
+    '    stateDir: !!js process.env.DSH_HOME + "/state/superagent"',
+  )
+}
+if (patchEntries.length) {
+  patch = patch.replace(emptyTemplate, [...patchEntries, ''].join('\n'))
+  writeFileSync(patchPath, patch)
 }
 
 // 5. Assert.
@@ -127,5 +185,10 @@ for (const base of ['@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app']) {
 }
 if (!readFileSync(join(profile, 'node_modules', '.modules.yaml'), 'utf8').includes(`storeDir: ${store}`)) {
   fail(`profile node_modules is not linked to ${store}`)
+}
+if (superagentDir) {
+  if (after.dependencies?.[SUPERAGENT] !== `link:${superagentDir}`) fail(`${manifestPath} does not link ${SUPERAGENT} to ${superagentDir}`)
+  if (!after.dsh.profile.bundles.includes(SUPERAGENT)) fail(`${SUPERAGENT} is not enabled`)
+  if (!existsSync(join(profile, 'node_modules', SUPERAGENT, 'cordis.patch.yml'))) fail(`${SUPERAGENT} is not linked into ${profile}/node_modules`)
 }
 console.log(`seed web profile ready (dsh ${runtime}): bundles=${JSON.stringify(after.dsh.profile.bundles)} exemptions=${JSON.stringify(exemptions)}`)

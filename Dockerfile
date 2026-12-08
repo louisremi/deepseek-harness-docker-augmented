@@ -2,12 +2,18 @@
 #
 # louisremi/deepseek-harness-augmented
 #
-# One Dockerfile, three variants, each built FROM the matching upstream
+# One Dockerfile, four variants, each built FROM the matching upstream
 # runzhliu/deepseek-harness image (https://github.com/runzhliu/deepseek-harness-docker):
 #
 #   VARIANT=default    <X-rN>                -> <X-rN>-augmented.<N>               (:latest)
 #   VARIANT=bwrap      <X-rN>-bwrap.<B>      -> <X-rN>-bwrap.<B>-augmented.<N>     (:bwrap)
 #   VARIANT=ungoogled  <X-rN>-ungoogled.<U>  -> <X-rN>-ungoogled.<U>-augmented.<N> (:ungoogled)
+#   VARIANT=superagent <X-rN>-bwrap.<B>      -> <X-rN>-bwrap.<B>-superagent-augmented.<N> (:superagent)
+#
+# superagent is the bwrap variant plus our fork of the DSH Super Agent
+# prototype (louisremi/dsh-superagent-prototype, branch `augmented`), built
+# from a pinned, checksummed commit and seeded enabled in the `web` profile
+# with processing paused and every Source off (README "Superagent variant").
 #
 # Upstream's -market variant is deliberately not derived: dshmarket ships here
 # as a (disabled) profile plugin instead. On top of each base we add only:
@@ -21,12 +27,15 @@
 #      (DSH_ALWAYS_ON=1; upstream ships it off);
 #   4. a model-facing AGENTS.md describing all of the above (agents/AGENTS.md);
 #   5. BASH_ENV, giving the agent's shell a persistent per-project TMPDIR
-#      (scripts/augmented-bash-env).
+#      (scripts/augmented-bash-env);
+#   6. VARIANT=superagent only: our dsh-superagent fork, built in the
+#      superagent-build stage below and seeded enabled and paused, plus git-lfs.
 # Everything is pinned and kept current by Renovate (renovate.json5). Read the
 # repository's AGENTS.md before editing this file.
 
 # The three bases always come from the same upstream release (<X-rN>);
 # scripts/static-check.sh enforces it and Renovate bumps them as one group.
+# The superagent variant is built FROM BASE_BWRAP.
 # renovate: datasource=docker depName=upstream-default packageName=runzhliu/deepseek-harness
 ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r3@sha256:f127256df11d9e919272fb5431b8cdcd40786845371c8dc4611cc737264f250a
 # renovate: datasource=docker depName=upstream-bwrap packageName=runzhliu/deepseek-harness
@@ -34,19 +43,120 @@ ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r3-bwrap.1@sha2
 # renovate: datasource=docker depName=upstream-ungoogled packageName=runzhliu/deepseek-harness
 ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.3-r3-ungoogled.1@sha256:acb10a50cb9c5a28326ca03e17b2d6722e4ff1f791d81e6a4f49a8823009841e
 ARG VARIANT=default
+# The superagent variant's plugin: our fork of the DSH Super Agent prototype at
+# a commit of its `augmented` branch. SUPERAGENT_SHA256 is the sha256 of the
+# codeload tarball of that commit: `python3 scripts/refresh-checksums.py
+# --tool dsh-superagent` recomputes it (Renovate runs it on every bump).
+# renovate-git-refs: depName=dsh-superagent packageName=https://github.com/louisremi/dsh-superagent-prototype branch=augmented
+ARG SUPERAGENT_REVISION=c4bad787e0b91984ecf06b578ec73263f4399e25
+ARG SUPERAGENT_SHA256=4f2729dc2ba403aa28eb7fdafe34d0949c063152c6306e361b35848333ba6af7
+# Where the superagent variant puts the plugin and its defaults (database,
+# source.txt); scripts/augmented-entrypoint, smoke.sh and write-manifest.sh
+# name the same paths.
+ARG SUPERAGENT_PLUGIN_DIR=/opt/dsh-superagent
+ARG SUPERAGENT_DEFAULTS_DIR=/opt/deepseek-harness-augmented/superagent
 
+# Each base stage labels the upstream image the variant is built FROM (the
+# final stage inherits exactly one; LABEL cannot branch on VARIANT).
 FROM ${BASE_DEFAULT} AS base-default
+ARG BASE_DEFAULT
+LABEL io.github.louisremi.deepseek-harness-augmented.base="${BASE_DEFAULT}"
 FROM ${BASE_BWRAP} AS base-bwrap
+ARG BASE_BWRAP
+LABEL io.github.louisremi.deepseek-harness-augmented.base="${BASE_BWRAP}"
 FROM ${BASE_UNGOOGLED} AS base-ungoogled
+ARG BASE_UNGOOGLED
+LABEL io.github.louisremi.deepseek-harness-augmented.base="${BASE_UNGOOGLED}"
+FROM base-bwrap AS base-superagent
+
+# ---------- Superagent build (VARIANT=superagent only) -----------------------
+# The checksum-verified source tarball, then the fork's own lockfile,
+# type-check, tests and build, on the runtime's node. pnpm (the fork's
+# packageManager, through corepack) only exists in this stage: the image never
+# bundles pnpm. Production dependencies come from the same frozen lockfile,
+# laid out flat, and must match it exactly (check-superagent-deps.mjs): the
+# fork's lockfile is their only source, bumps are reviewed in the fork. The
+# @deepseek-ai/* peers resolve to the dsh runtime through a symlink, like any
+# profile plugin's. The defaults DB starts paused, with every Source
+# and evaluation off (the plugin's own defaults would start processing as soon
+# as setup succeeds). /out mirrors the final paths:
+#   /opt/dsh-superagent                          the packed plugin + production deps
+#   /opt/deepseek-harness-augmented/superagent/  orchestrator.sqlite (defaults), source.txt
+FROM base-superagent AS superagent-build
+ARG SUPERAGENT_REVISION
+ARG SUPERAGENT_SHA256
+ARG SUPERAGENT_PLUGIN_DIR
+ARG SUPERAGENT_DEFAULTS_DIR
+USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN install -d -o node -g node /build /out /tmp/superagent-build-home
+USER node
+WORKDIR /build
+COPY scripts/check-superagent-deps.mjs /tmp/superagent-build-home/
+ENV HOME=/tmp/superagent-build-home \
+    COREPACK_HOME=/tmp/superagent-build-home/corepack \
+    COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
+    npm_config_cache=/tmp/superagent-build-home/npm-cache
+RUN set -eux; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output /tmp/superagent.tar.gz \
+      "https://codeload.github.com/louisremi/dsh-superagent-prototype/tar.gz/${SUPERAGENT_REVISION}"; \
+    echo "${SUPERAGENT_SHA256}  /tmp/superagent.tar.gz" | sha256sum --check --strict -; \
+    tar -xzf /tmp/superagent.tar.gz --strip-components=1 -C /build; \
+    rm /tmp/superagent.tar.gz; \
+    test "$(node -p "require('./package.json').name")" = dsh-superagent; \
+    node -p "require('./package.json').packageManager" | grep -Eq '^pnpm@[0-9]+\.[0-9]+\.[0-9]+\+sha(256|512)\.[0-9a-f]+$' \
+      || { echo "SUPERAGENT GUARD: the fork's packageManager must be an exact pnpm version with its +sha512 hash, so corepack verifies the download (run corepack use pnpm@<version> in the fork)" >&2; exit 1; }; \
+    corepack pnpm install --frozen-lockfile --ignore-scripts; \
+    corepack pnpm exec tsc --noEmit; \
+    corepack pnpm exec vitest run --maxWorkers=2; \
+    corepack pnpm run build; \
+    pkg="/out${SUPERAGENT_PLUGIN_DIR}"; meta="/out${SUPERAGENT_DEFAULTS_DIR}"; \
+    mkdir -p "${pkg}" "${meta}"; \
+    npm pack --silent --pack-destination /tmp >/dev/null; \
+    tar -xzf /tmp/dsh-superagent-*.tgz --strip-components=1 -C "${pkg}"; \
+    rm /tmp/dsh-superagent-*.tgz; \
+    cp pnpm-lock.yaml "${pkg}/"; \
+    corepack pnpm --dir "${pkg}" install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted; \
+    corepack pnpm --dir "${pkg}" list --prod --json --depth Infinity --lockfile-only > /tmp/superagent-locked.json; \
+    rm -rf "${pkg}/pnpm-lock.yaml" "${pkg}/node_modules/.modules.yaml" "${pkg}/node_modules/.pnpm" "${pkg}"/node_modules/.pnpm-workspace-state*; \
+    node /tmp/superagent-build-home/check-superagent-deps.mjs "${pkg}" /tmp/superagent-locked.json; \
+    rm /tmp/superagent-locked.json; \
+    ln -s /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai "${pkg}/node_modules/@deepseek-ai"; \
+    node --experimental-transform-types --no-warnings --input-type=module -e " \
+      import { Store } from './src/app/store.ts'; \
+      const s = new Store(process.argv[1]); \
+      s.saveSettings({ paused: true, eval: { mode: 'off' }, sources: { github: { enabled: false, config: {} }, feishu: { enabled: false, config: {} } } }); \
+      const v = s.settings(); s.close(); \
+      if (!v.paused || v.eval.mode !== 'off' || Object.values(v.sources).some(x => x.enabled)) throw new Error('defaults not saved'); \
+    " "${meta}/orchestrator.sqlite"; \
+    test ! -e "${meta}/orchestrator.sqlite-wal" || { echo "SUPERAGENT GUARD: the defaults DB left a WAL file" >&2; exit 1; }; \
+    printf 'revision=%s\nsource-sha256=%s\nversion=%s\n' "${SUPERAGENT_REVISION}" "${SUPERAGENT_SHA256}" \
+      "$(node -p "require('${pkg}/package.json').version")" > "${meta}/source.txt"
+# Root-owned in the final image (COPY --chown below): read-only for the runtime user.
+
+# The other variants copy an empty /out. BuildKit only builds superagent-build
+# when VARIANT=superagent selects it.
+FROM scratch AS superagent-none
+WORKDIR /out
+FROM superagent-none AS superagent-for-default
+FROM superagent-none AS superagent-for-bwrap
+FROM superagent-none AS superagent-for-ungoogled
+FROM superagent-build AS superagent-for-superagent
+# hadolint ignore=DL3006
+FROM superagent-for-${VARIANT} AS superagent
 
 # BuildKit only builds the stage VARIANT selects.
 # hadolint ignore=DL3006
-FROM base-${VARIANT}
+FROM base-${VARIANT} AS augmented
 
 ARG VARIANT
 ARG BASE_DEFAULT
 ARG BASE_BWRAP
 ARG BASE_UNGOOGLED
+ARG SUPERAGENT_PLUGIN_DIR
+ARG SUPERAGENT_DEFAULTS_DIR
 ARG TARGETARCH
 ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai
 
@@ -61,8 +171,9 @@ ENV BASH_ENV=
 # ---------- Contract: what we rely on from the base -------------------------
 # Every variant: dsh's sandbox still prefers bwrap on Linux, and dsh still
 # reads a shared user-global AGENTS.md from $DSH_AGENTS_HOME (used below).
-# bwrap variant: a non-setuid bwrap the runtime user can execute (the runtime
-# keeps no-new-privileges; compose.bwrap.yaml has the security_opt values).
+# bwrap and superagent variants (both FROM the -bwrap.N base): a non-setuid
+# bwrap the runtime user can execute (the runtime keeps no-new-privileges;
+# compose.bwrap.yaml has the security_opt values).
 # Every variant: CHROMIUM_FLAVOR matches (catches a swapped base pin).
 # Every variant: upstream ships gh and glab in /usr/local/bin (we no longer
 # install them; README "Developer tools" lists them with a *).
@@ -71,12 +182,14 @@ ENV BASH_ENV=
 # to 1 at the end; the plugin is no longer in our seed profile.
 RUN set -eux; \
     case "${VARIANT}" in default|bwrap|ungoogled) ;; \
-      *) echo "unsupported VARIANT=${VARIANT} (default|bwrap|ungoogled)" >&2; exit 1 ;; esac; \
+      superagent) ;; \
+      *) echo "unsupported VARIANT=${VARIANT} (default|bwrap|ungoogled|superagent)" >&2; exit 1 ;; esac; \
+    base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap; \
     grep -Eq 'linux: \["bwrap"' "${DSH_MODULES}/dsh-sandbox-local/lib/index.js" \
       || { echo "PATCH GUARD: dsh-sandbox-local no longer prefers bwrap on linux; re-read the sandbox plugin before shipping" >&2; exit 1; }; \
     grep -q '"DSH_AGENTS_HOME"' "${DSH_MODULES}/dsh-home-paths/lib/index.js" \
       || { echo "PATCH GUARD: dsh no longer reads DSH_AGENTS_HOME; agents/AGENTS.md would not reach the model" >&2; exit 1; }; \
-    if [ "${VARIANT}" = bwrap ]; then \
+    if [ "${base_variant}" = bwrap ]; then \
       bwrap="$(command -v bwrap)" \
         || { echo "PATCH GUARD: base image has no bwrap on PATH; BASE_BWRAP must be the upstream -bwrap.N variant" >&2; exit 1; }; \
       test ! -u "${bwrap}" \
@@ -171,6 +284,32 @@ RUN set -eux; \
     ln -sf /usr/bin/fdfind /usr/local/bin/fd; \
     ln -sf /usr/bin/batcat /usr/local/bin/bat
 
+# ---------- Superagent: the plugin and what its Executors need ----------------
+# VARIANT=superagent only (the other variants copy nothing and assert so).
+# git-lfs: the worker git configuration the plugin writes declares the LFS
+# filters (required), so a repository using LFS needs the binary.
+COPY --from=superagent --chown=root:root /out/ /
+# The import proves the packed plugin loads on this dsh with its production
+# dependencies and the runtime's SDK peers (an error would otherwise only show
+# at start).
+# hadolint ignore=DL3008
+RUN set -eux; \
+    if [ "${VARIANT}" != superagent ]; then \
+      if [ -e "${SUPERAGENT_PLUGIN_DIR}" ] || [ -e "${SUPERAGENT_DEFAULTS_DIR}" ]; then \
+        echo "SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain the superagent plugin" >&2; exit 1; \
+      fi; \
+      exit 0; \
+    fi; \
+    apt-get update; \
+    apt-get install --yes --no-install-recommends git-lfs; \
+    rm -rf /var/lib/apt/lists/*; \
+    git lfs version; \
+    test -f "${SUPERAGENT_PLUGIN_DIR}/lib/index.js"; \
+    test -s "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
+    chmod -R go-w "${SUPERAGENT_PLUGIN_DIR}" "${SUPERAGENT_DEFAULTS_DIR}"; \
+    chmod 0644 "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
+    node --input-type=module -e "await import('${SUPERAGENT_PLUGIN_DIR}/lib/index.js')"
+
 # ---------- Release binaries (checksum-pinned, both architectures) ---------
 # gh and glab are not here: upstream ships both (since 0.2.3-alpha.3-r3,
 # checksum-pinned, with GH_CONFIG_DIR / GLAB_CONFIG_DIR under the Harness
@@ -261,6 +400,9 @@ RUN set -eux; \
 # a seed, so the image's $DSH_HOME stays empty like upstream's, and
 # augmented-entrypoint copies it into any Harness home without a `web` profile
 # (fresh named volume *or* bind mount). Existing profiles are never modified.
+# VARIANT=superagent also links /opt/dsh-superagent into the profile, enabled,
+# with its stateDir under the Harness home (--superagent; the build fails if
+# dsh would refuse the plugin as incompatible).
 ARG SEED_DIR=/opt/deepseek-harness-augmented/seed
 COPY tools/dsh-plugins/package.json /opt/deepseek-harness-augmented/dsh-plugins.json
 COPY scripts/install-dsh-plugins.mjs /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs
@@ -268,8 +410,12 @@ RUN install -d -o node -g node "${SEED_DIR}"
 USER node
 RUN set -eux; \
     test -z "$(ls -A "${DSH_HOME}")"; \
+    set --; [ "${VARIANT}" != superagent ] || set -- --superagent "${SUPERAGENT_PLUGIN_DIR}"; \
     node /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs \
-      /opt/deepseek-harness-augmented/dsh-plugins.json; \
+      /opt/deepseek-harness-augmented/dsh-plugins.json "$@"; \
+    # augmented-entrypoint moves this pin when it seeds another DSH_HOME.
+    grep -qx "storeDir: /home/node/.dsh/pnpm-store" "${DSH_HOME}/profiles/web/pnpm-workspace.yaml" \
+      || { echo "PLUGIN GUARD: the seed's pnpm store pin is not /home/node/.dsh/pnpm-store (DSH_HOME=${DSH_HOME}); update seed_home in augmented-entrypoint" >&2; exit 1; }; \
     mv "${DSH_HOME}/profiles" "${DSH_HOME}/pnpm-store" "${SEED_DIR}/"; \
     rm -rf "${DSH_HOME}/npm-cache" "${DSH_HOME}/logs"; \
     test -z "$(ls -A "${DSH_HOME}")" \
@@ -317,9 +463,8 @@ RUN set -eux; \
     sh -n /usr/local/bin/augmented-entrypoint; \
     chmod 0644 "${BASH_ENV}"; \
     bash -n "${BASH_ENV}"; \
-    case "${VARIANT}" in \
-      default) base="${BASE_DEFAULT}" ;; bwrap) base="${BASE_BWRAP}" ;; ungoogled) base="${BASE_UNGOOGLED}" ;; \
-    esac; \
+    base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap; \
+    case "${base_variant}" in default) base="${BASE_DEFAULT}" ;; bwrap) base="${BASE_BWRAP}" ;; ungoogled) base="${BASE_UNGOOGLED}" ;; esac; \
     BASE_IMAGE="${base}" VARIANT="${VARIANT}" SEED_DIR="${SEED_DIR}" \
       /usr/local/lib/deepseek-harness-augmented/write-manifest.sh > /opt/devtools/MANIFEST.txt; \
     test -s /opt/devtools/MANIFEST.txt
@@ -334,7 +479,7 @@ CMD ["web", "--patch", "/opt/deepseek-harness/plugins/dsh-always-on/cordis.patch
 ARG IMAGE_VERSION=dev
 ARG IMAGE_REVISION=unknown
 LABEL org.opencontainers.image.title="DeepSeek Harness, augmented (${VARIANT})" \
-      org.opencontainers.image.description="runzhliu/deepseek-harness (${VARIANT} variant) with a SameSite=Lax session cookie, cross-site page loads admitted, developer tooling, pre-installed dsh plugins and a model-facing AGENTS.md" \
+      org.opencontainers.image.description="The ${VARIANT} variant of deepseek-harness-augmented: the upstream runzhliu/deepseek-harness image in the ...base label, with a SameSite=Lax session cookie, cross-site page loads admitted, developer tooling, pre-installed dsh plugins and a model-facing AGENTS.md; the superagent variant adds our dsh-superagent fork (...superagent.* labels)" \
       org.opencontainers.image.source="https://github.com/louisremi/deepseek-harness-docker-augmented" \
       org.opencontainers.image.url="https://github.com/louisremi/deepseek-harness-docker-augmented" \
       org.opencontainers.image.licenses="MIT" \
@@ -342,3 +487,19 @@ LABEL org.opencontainers.image.title="DeepSeek Harness, augmented (${VARIANT})" 
       org.opencontainers.image.revision="${IMAGE_REVISION}" \
       io.github.louisremi.deepseek-harness-augmented.variant="${VARIANT}" \
       io.github.louisremi.deepseek-harness-augmented.patches="samesite-lax,cross-site-page-loads"
+
+# The superagent variant also labels the fork commit it contains. A stage of
+# its own, after everything else, so a fork bump only changes this image
+# config: SUPERAGENT_* ARGs in the augmented stage would invalidate its every
+# step (static-check keeps them out).
+FROM augmented AS labels-default
+FROM augmented AS labels-bwrap
+FROM augmented AS labels-ungoogled
+FROM augmented AS labels-superagent
+ARG SUPERAGENT_REVISION
+ARG SUPERAGENT_SHA256
+LABEL io.github.louisremi.deepseek-harness-augmented.superagent.source="https://github.com/louisremi/dsh-superagent-prototype" \
+      io.github.louisremi.deepseek-harness-augmented.superagent.revision="${SUPERAGENT_REVISION}" \
+      io.github.louisremi.deepseek-harness-augmented.superagent.sha256="${SUPERAGENT_SHA256}"
+# hadolint ignore=DL3006
+FROM labels-${VARIANT}

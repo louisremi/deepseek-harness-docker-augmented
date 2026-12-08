@@ -6,12 +6,42 @@
 # SEED_DIR. A Harness home without a `web` profile (fresh named volume, empty
 # bind mount, tmpfs) gets a copy. A profile that already exists is never
 # modified: for each baked plugin it lacks, print the command that adds it.
+#
+# Superagent variant: the seed profile also enables dsh-superagent, whose state
+# lives in ${DSH_HOME}/state/superagent. A home without that directory gets the
+# image's defaults database (processing paused, every Source and evaluation
+# off); an existing one is never touched. An existing profile that does not
+# enable the plugin is another Harness's home: the container refuses to start
+# (and still never edits it).
 set -eu
 
 seed=/opt/deepseek-harness-augmented/seed
 plugins=/opt/deepseek-harness-augmented/dsh-plugins.json
+superagent_defaults=/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
 home="${DSH_HOME:-/home/node/.dsh}"
 profile="${home}/profiles/web"
+
+# The seed pins pnpm's store at the build's Harness home (/home/node/.dsh).
+# Seeded into another DSH_HOME, point the profile at the store copied next to
+# it; otherwise a later `dsh plugin add` fails (unexpected store location).
+seed_home=/home/node/.dsh
+relocate_store() {  # relocate_store <profile dir>
+  [ "${home}" != "${seed_home}" ] || return 0
+  sed -i "s#^\(storeDir: \)${seed_home}/pnpm-store\(/\|\$\)#\1${home}/pnpm-store\2#" \
+    "$1/pnpm-workspace.yaml" "$1/node_modules/.modules.yaml" \
+    && grep -qx "storeDir: ${home}/pnpm-store" "$1/pnpm-workspace.yaml"
+}
+
+# Whether the web profile installs dsh-superagent and selects it as a bundle.
+superagent_enabled() {
+  node -e '
+    try {
+      const m = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8"))
+      const bundles = (m.dsh && m.dsh.profile && m.dsh.profile.bundles) || []
+      process.exit(m.dependencies && m.dependencies["dsh-superagent"] && bundles.includes("dsh-superagent") ? 0 : 1)
+    } catch { process.exit(1) }
+  ' "${profile}/package.json"
+}
 
 if [ "${DSH_AUGMENTED_SEED:-1}" = 0 ]; then
   :
@@ -25,11 +55,13 @@ elif [ ! -e "${profile}/package.json" ]; then
   elif mkdir -p "${home}/profiles" \
       && cp -a "${seed}/profiles/web" "${profile}.augmented-seed.$$" \
       && cp -a "${seed}/pnpm-store" "${home}/pnpm-store" \
+      && relocate_store "${profile}.augmented-seed.$$" \
       && mv "${profile}.augmented-seed.$$" "${profile}"; then
     echo "augmented: seeded ${profile} with the image's dsh plugins" >&2
   else
-    rm -rf "${profile}.augmented-seed.$$"
-    echo "augmented: could not seed ${profile} (is ${home} writable by $(id -un)?); continuing without the bundled plugins" >&2
+    # Leave no half-seeded store behind: it would block the next attempt.
+    rm -rf "${profile}.augmented-seed.$$" "${home}/pnpm-store"
+    echo "augmented: could not seed ${profile} (is ${home} writable by $(id -un)? see the error above); continuing without the bundled plugins" >&2
   fi
 else
   # Existing profile: report, never edit.
@@ -54,6 +86,40 @@ else
       console.error("augmented: this image bundles " + name + "@" + version + " (" + (enabled.has(name) ? "enabled" : "disabled") + " by default) but your existing web profile does not have it; to add it: dsh plugin --profile web add " + (version.startsWith("github:") ? version : name + "@" + version))
     }
   ' "${plugins}" "${profile}/package.json" || true
+fi
+
+# Superagent variant, whatever DSH_AUGMENTED_SEED says: a web profile that
+# does not enable the plugin belongs to another Harness (a personal home
+# mounted by mistake, e.g. the overlay run without its own volumes). The
+# superagent's Executors would run with danger-full-access next to that
+# home's credentials: refuse to start, and never edit the profile.
+if [ -e "${superagent_defaults}" ] && [ -e "${profile}/package.json" ] && ! superagent_enabled; then
+  echo "augmented: refusing to start: this is the superagent image, but the existing web profile in ${home} does not enable dsh-superagent, so this looks like another Harness's home. Give the superagent its own volume (compose.superagent.yaml does), or use another image variant for this home. To enable the plugin in this profile on purpose: dsh plugin --profile web add --ignore-scripts link:/opt/dsh-superagent, then give it a stateDir in ${profile}/cordis.patch.yml (README: Superagent variant)." >&2
+  exit 1
+fi
+
+# Superagent defaults: only where no state exists yet, and only when the
+# profile in use enables the plugin from this image (a seeded profile, or one
+# the user wired the same way). Fail closed: without them the plugin would
+# start with its own defaults, which process as soon as setup succeeds, so a
+# failed seed stops the container instead (DSH_AUGMENTED_SEED=0 skips it).
+# mv -T fails rather than moving the seed *into* a state directory that
+# appeared meanwhile (another container on the same volume).
+superagent_state="${home}/state/superagent"
+if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ ! -e "${superagent_state}" ] \
+    && superagent_enabled; then
+  if mkdir -p "${home}/state" \
+      && mkdir -m 0700 "${superagent_state}.augmented-seed.$$" \
+      && cp "${superagent_defaults}" "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \
+      && chmod 0600 "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \
+      && mv -T "${superagent_state}.augmented-seed.$$" "${superagent_state}"; then
+    echo "augmented: seeded ${superagent_state} (Superagent paused, Sources and evaluation off; set it up in the Superagent panel)" >&2
+  elif rm -rf "${superagent_state}.augmented-seed.$$" && [ -e "${superagent_state}/orchestrator.sqlite" ]; then
+    echo "augmented: ${superagent_state} was created meanwhile; leaving it unchanged" >&2
+  else
+    echo "augmented: could not seed ${superagent_state} (is ${home} writable by $(id -un)?); not starting, since dsh-superagent would run with its own defaults (not paused). Fix the volume, or set DSH_AUGMENTED_SEED=0 to start without the defaults." >&2
+    exit 1
+  fi
 fi
 
 exec /usr/local/bin/deepseek-harness-entrypoint "$@"

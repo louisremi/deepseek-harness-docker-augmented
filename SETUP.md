@@ -26,7 +26,7 @@ Day-to-day use is in [README.md](README.md); development is in
    them on each run.
 3. **Settings:** enable *Allow auto-merge*. Add branch protection on `main`
    requiring the status checks `validate` and `images` (the aggregate of the
-   six variant × arch builds), **including for administrators**, so nobody
+   eight variant × arch builds), **including for administrators**, so nobody
    pushes to `main` or merges past a red build.
 4. **Required review** (Settings → Rules → Rulesets → New branch ruleset):
    target the default branch, rule *Require a pull request before merging*
@@ -78,7 +78,7 @@ above and creates releases with the workflow's own `GITHUB_TOKEN`
 (`contents: write` on the `publish` job only). A release created by hand
 (`gh release create "$(scripts/next-tag.sh)" --generate-notes`) is built from
 its commit, which must be on `main`, and must be tagged `<X-rN>-augmented.<N>`
-(the default variant's tag; CI publishes the three variant tags for that N).
+(the default variant's tag; CI publishes the four variant tags for that N).
 If a guard rejects it, the release stays on GitHub with no image: delete it
 (`gh release delete <tag> --cleanup-tag`) and create it again. Releases whose
 name is not `<X-rN>[-bwrap.<B>]-augmented.<N>` (the bwrap form names releases

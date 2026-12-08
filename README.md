@@ -13,12 +13,14 @@ whenever upstream, a bundled tool or a bundled plugin releases.
 | **default** | `<X-rN>` | `<X-rN>-augmented.<N>` | `latest` |
 | **bwrap** (bubblewrap sandbox, for kernels without Landlock) | `<X-rN>-bwrap.<B>` | `<X-rN>-bwrap.<B>-augmented.<N>` | `bwrap` |
 | **ungoogled** (ungoogled-chromium) | `<X-rN>-ungoogled.<U>` | `<X-rN>-ungoogled.<U>-augmented.<N>` | `ungoogled` |
+| **superagent** (bwrap + our [dsh-superagent fork](#superagent-variant)) | `<X-rN>-bwrap.<B>` | `<X-rN>-bwrap.<B>-superagent-augmented.<N>` | `superagent` |
 
-For example, `0.2.1-alpha.2-r1-augmented.2`, `0.2.1-alpha.2-r1-bwrap.1-augmented.2`
-and `0.2.1-alpha.2-r1-ungoogled.1-augmented.2` are one publish. N counts
-publishes per upstream release and is shared by the three variants. Each
+For example, `0.2.1-alpha.2-r1-augmented.2`, `0.2.1-alpha.2-r1-bwrap.1-augmented.2`,
+`0.2.1-alpha.2-r1-ungoogled.1-augmented.2` and
+`0.2.1-alpha.2-r1-bwrap.1-superagent-augmented.2` are one publish. N counts
+publishes per upstream release and is shared by the four variants. Each
 publish has one [GitHub Release](https://github.com/louisremi/deepseek-harness-docker-augmented/releases),
-named after the default tag, listing all three images. Images are linux/amd64
+named after the default tag, listing all four images. Images are linux/amd64
 and linux/arm64. Upstream's `-market` image is not derived: its plugin market
 ships here as a plugin you can switch on (below).
 
@@ -255,6 +257,82 @@ matches the image). Your own `~/.dsh/AGENTS.md` still loads first, and project
 override `DSH_AGENTS_HOME`, e.g. `/workspace/.agents`. CI checks that every
 command the file lists exists in the image.
 
+## Superagent variant
+
+`superagent` is the **bwrap** variant (all of the above, plus everything that
+variant needs: see [Run](#run)) with the
+[DSH Super Agent prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)
+pre-installed and enabled. That is a research prototype, not an official
+DeepSeek product: an orchestrator that watches a GitHub repository (or Feishu
+chats), decides which requests become work under a Policy you write, and runs
+an Executor Session per Ticket. It is built from **our fork**,
+[louisremi/dsh-superagent-prototype](https://github.com/louisremi/dsh-superagent-prototype)
+(branch `augmented`), not the stock prototype. The fork carries the
+container-compatibility changes of upstream's own `-superagent.1` image
+(runzhliu/deepseek-harness-docker's `superagent/container-compat.patch`), as
+commits rather than a patch file, plus ours:
+
+| Change | Why |
+| --- | --- |
+| `engines.dsh` covers dsh 0.2.2 and 0.2.3 | Without it dsh refuses to load the plugin on the bundled dsh |
+| Panel API only for the **signed-in owner** | Stock checks Host, Origin and a header, which any client reaching the port can forge |
+| `DSH_SUPERAGENT_PUBLIC_PORT` | Docker publishes the Web server on another host port; the panel API refused every call |
+| `DSH_SUPERAGENT_TRUSTED_HOSTS` | The panel API behind a reverse proxy name (e.g. tsdproxy) |
+| `Closes #<issue>` on the agent's PRs | A PR made for an Issue closes it on merge |
+| A seeded `pr-review` Policy rule | Reviews new PRs with `ocr` in delegation mode (in this image) |
+| A race-free Feishu consumer test | The fork's tests run in the image build |
+
+The build downloads the pinned commit (`ARG SUPERAGENT_REVISION`), checks its
+sha256, installs the fork's own lockfile with the pnpm its `packageManager`
+names (pinned by hash, which corepack verifies), and runs its type-check, its tests
+and its build before packing it into `/opt/dsh-superagent` (read-only). Its
+production dependencies come from that same frozen lockfile, and the build
+fails unless what it installed matches the lockfile exactly: dependency
+updates are reviewed in the fork, not in this repository. The
+build fails if dsh's own compatibility check would refuse the plugin. Renovate
+follows the fork's `augmented` branch and refreshes the checksum
+(`python3 scripts/refresh-checksums.py --tool dsh-superagent`). The image
+also adds `git-lfs`: the worker git configuration the plugin writes declares
+the LFS filters.
+
+**First start.** Seeding works as for the other plugins (above): a Harness
+home without a `web` profile gets one with dsh-superagent enabled and its
+`stateDir` at `$DSH_HOME/state/superagent`, and a home without that directory
+gets a database that is **paused, with every Source and evaluation off**.
+Nothing is processed and no repository is touched until you set it up in the
+**Superagent** sidebar entry (the prototype's
+[deployment guide](https://github.com/louisremi/dsh-superagent-prototype/blob/augmented/docs/006-deployment.md)
+covers accounts and settings). An existing profile or state is never
+modified. The superagent image **refuses to start** on a home whose existing
+`web` profile does not enable the plugin (even with `DSH_AUGMENTED_SEED=0`):
+that is another Harness's home, such as your personal one mounted by
+mistake, and the Superagent's Executors would run next to its credentials.
+The log says how to enable the plugin in that profile if you mean to. If
+the defaults cannot be written (a read-only or foreign-owned volume), the
+container **stops** rather than start the Superagent with its own defaults,
+which process as soon as setup succeeds; fix the volume, or set
+`DSH_AUGMENTED_SEED=0` to start without seeding anything.
+
+```bash
+DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+  docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+docker compose -p dsh-superagent exec deepseek-harness gh auth login   # as the agent's GitHub account
+```
+
+[compose.superagent.yaml](compose.superagent.yaml) selects the `superagent`
+tag and sets `DSH_SUPERAGENT_PUBLIC_PORT` to `DSH_PORT`; set
+`DSH_SUPERAGENT_TRUSTED_HOSTS` (and `--trusted-host`, see
+[Behind a reverse proxy](#behind-a-reverse-proxy-or-with-the-desktop-off)) for
+a proxy name. It is a **separate project with its own volumes**: the overlay
+names the project `dsh-superagent` and mounts `dsh-superagent-home` and
+`DSH_SUPERAGENT_WORKSPACE` (default: the `dsh-superagent-workspace` volume)
+in place of `compose.yaml`'s home and `DSH_WORKSPACE`, so it can neither
+replace your personal Harness nor see its home or workspace. Its Executors
+work with `danger-full-access` inside the container on requests from other
+people's issues: point `DSH_SUPERAGENT_WORKSPACE` at the one project they
+work on, never at a Docker socket or your home. One instance serves one
+repository.
+
 ## Scratch files and `/tmp`
 
 Under the bwrap sandbox (the `bwrap` variant, or any host where dsh falls back
@@ -289,7 +367,7 @@ Upstream's `bwrap` image ships the same mechanism since
 [runzhliu/deepseek-harness-docker#49](https://github.com/runzhliu/deepseek-harness-docker/pull/49)
 (`BASH_ENV=/opt/deepseek-harness/bwrap-bash-env`, ported from this script).
 Ours still replaces it, in every variant, for two reasons. Upstream's only
-exists in the `bwrap` image, while ours gives all three variants the same rule.
+exists in the `bwrap` image, while ours gives all four variants the same rule.
 And upstream also uses `$HOME/.tmp`, for sessions rooted at `/workspace`
 itself, while ours never creates `/workspace/.tmp`, where scratch files from
 every project would pile up. Apart from that rule the two scripts are the same
@@ -328,7 +406,8 @@ docker compose logs deepseek-harness | grep 'dsh web:'
 
 [compose.yaml](compose.yaml) mirrors upstream's hardened service: loopback-only
 ports, read-only rootfs, `cap_drop: ALL`, `no-new-privileges`. Pick a variant
-with `DSH_AUGMENTED_TAG` (`latest`, `ungoogled`, or an immutable tag).
+with `DSH_AUGMENTED_TAG` (`latest`, `ungoogled`, or an immutable tag); the
+superagent variant has [its own overlay](#superagent-variant).
 
 **Hosts without Landlock** (dsh's sandbox otherwise fails closed and every shell
 call needs approval): use the bwrap variant and its overlay:
@@ -552,10 +631,11 @@ Notes from a real deployment (each of these cost us a debugging session):
 ```
 Renovate (every 2h, self-hosted in Actions)
   └─ PR per update: upstream images (3 pins, one PR) · yq/fzf/atuin/ocr (+ sha256 refresh)
-                    · ocr (weekly, + sha256 refresh) · dsh plugins · npm CLIs · Python libs · Actions      + "Dependency Dashboard" issue
-       └─ CI: static checks → build 3 variants × amd64+arm64 → smoke test each → `images`
+                    · ocr (weekly, + sha256 refresh) · dsh plugins · dsh-superagent fork commit (+ sha256 refresh)
+                    · npm CLIs · Python libs · Actions                                                       + "Dependency Dashboard" issue
+       └─ CI: static checks → build 4 variants × amd64+arm64 → smoke test each → `images`
             ├─ green → GitHub auto-merge → main CI (build + smoke)
-            │            └─ if the PR changed an upstream image pin → publish the 3 variant tags + moving tags
+            │            └─ if the PR changed an upstream image pin → publish the 4 variant tags + moving tags
             │               and create the GitHub Release (generated notes)
             └─ red   → stays open until a maintainer pushes a fix to the PR (docs/maintenance/)
 Weekly rebuild (Mon 04:00 UTC) picks up Debian security updates and any tool/plugin bump merged meanwhile;
@@ -564,7 +644,7 @@ Other merged bumps do not publish by themselves. To ship them sooner, cut a rele
 
     gh release create "$(scripts/next-tag.sh)" --generate-notes
 
-CI then builds that commit and publishes the three variant tags for that N (plus the moving tags). The tag must be
+CI then builds that commit and publishes the four variant tags for that N (plus the moving tags). The tag must be
 the next free `<X-rN>-augmented.<N>` and the commit must be on `main`; otherwise the run fails before pushing anything
 (and the release you created stays, without images: delete it and retry). A release on an older commit of `main`
 is published under its own tags but does not move the moving tags. Push, weekly and manual runs only ever publish the

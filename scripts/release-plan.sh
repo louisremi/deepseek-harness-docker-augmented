@@ -4,7 +4,7 @@
 #
 #   release-plan.sh base-lines [REV]            the `ARG BASE_<VARIANT>=` lines at REV (default: working tree)
 #   release-plan.sh upstream-tag [REV] [VARIANT] the upstream image tag of VARIANT's base (default: default,
-#                                               i.e. the upstream release <X-rN>)
+#                                               i.e. the upstream release <X-rN>; superagent: the bwrap base)
 #   release-plan.sh last-release                newest non-draft release named <...>-<suffix>.<N> whose
 #                                               commit is on main (empty if none). Anything else (a stray
 #                                               or failed hand-made release) is ignored. Fails if the
@@ -45,9 +45,10 @@ dockerfile_at() {
 base_lines() { dockerfile_at "${1:-}" | grep -E '^ARG BASE_(DEFAULT|BWRAP|UNGOOGLED)=' | LC_ALL=C sort || true; }
 
 upstream_tag() {
-  local rev="${1:-}" variant="${2:-default}" line tag
+  local rev="${1:-}" variant="${2:-default}" line tag base
   [[ " ${VARIANTS[*]} " == *" ${variant} "* ]] || die "unknown variant '${variant}'"
-  line="$(dockerfile_at "${rev}" | grep -m1 "^ARG BASE_${variant^^}=" || true)"
+  base="${VARIANT_BASE[${variant}]}"
+  line="$(dockerfile_at "${rev}" | grep -m1 "^ARG BASE_${base^^}=" || true)"
   tag="$(sed -n 's/^ARG BASE_[A-Z]*=.*:\([^:@]*\)@sha256:.*/\1/p' <<<"${line}")"
   [[ -n "${tag}" ]] || die "cannot parse the ${variant} upstream tag from the Dockerfile${rev:+ at ${rev}}"
   printf '%s\n' "${tag}"
@@ -125,7 +126,7 @@ variant_tags() {
   validate_tag "${tag}" "${rev}"
   n="${tag##*.}"
   for v in "${VARIANTS[@]}"; do
-    printf '%s %s-%s.%s %s\n' "${v}" "$(upstream_tag "${rev}" "${v}")" "${TAG_SUFFIX}" "${n}" "${MOVING_TAGS[${v}]}"
+    printf '%s %s%s-%s.%s %s\n' "${v}" "$(upstream_tag "${rev}" "${v}")" "${VARIANT_INFIX[${v}]}" "${TAG_SUFFIX}" "${n}" "${MOVING_TAGS[${v}]}"
   done
 }
 

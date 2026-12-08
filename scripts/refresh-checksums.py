@@ -8,7 +8,8 @@ Usage:
                                   postUpgradeTasks needs); falls back to all
                                   tools when git is unavailable
   refresh-checksums.py --tool N   recompute one tool; N is the Renovate depName
-                                  (mikefarah/yq, ...) or ARG prefix (YQ)
+                                  (mikefarah/yq, ..., dsh-superagent) or ARG
+                                  prefix (YQ)
   refresh-checksums.py --all      recompute every tool
   refresh-checksums.py --check    offline structural check: every tool has a
                                   version and two well-formed sha256 ARGs
@@ -18,15 +19,23 @@ Usage:
 Where upstream publishes checksums, the downloaded asset is cross-checked
 against them and any mismatch aborts (every current tool publishes them); the
 Docker build re-verifies every hash either way.
+
+dsh-superagent (the superagent variant's source) is one architecture-neutral
+tarball: ARG SUPERAGENT_SHA256 is the sha256 of GitHub's codeload tarball of
+the commit in ARG SUPERAGENT_REVISION. GitHub publishes no checksum for it, so
+the tarball is downloaded twice and its embedded commit id (the gzip'd tar's
+pax comment) must equal the pinned revision.
 """
 
 from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import re
 import subprocess
 import sys
+import tarfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,6 +110,34 @@ def _ocr_published(v: str, arch: str, url: str) -> str | None:
 
 ATUIN_TARGET = {"amd64": "x86_64-unknown-linux-musl", "arm64": "aarch64-unknown-linux-musl"}
 
+SUPERAGENT_DEP = "dsh-superagent"
+SUPERAGENT_REPO = "louisremi/dsh-superagent-prototype"
+
+
+def superagent_sha(revision: str) -> str:
+    url = f"https://codeload.github.com/{SUPERAGENT_REPO}/tar.gz/{revision}"
+    print(f"  SUPERAGENT {revision}: {url}", file=sys.stderr)
+    first = fetch(url)
+    with tarfile.open(fileobj=io.BytesIO(first), mode="r:gz") as tar:
+        if tar.pax_headers.get("comment") != revision:
+            sys.exit(f"error: {url} is commit {tar.pax_headers.get('comment')!r}, expected {revision}")
+    digest = sha256(first)
+    if sha256(fetch(url)) != digest:
+        sys.exit(f"error: {url} is not reproducible (two downloads differ); refusing to pin it")
+    print("    ok, embedded commit matches and a second download is identical", file=sys.stderr)
+    return digest
+
+
+def superagent_problems(text: str) -> list[str]:
+    problems = []
+    rev = read_arg(text, "SUPERAGENT_REVISION")
+    if rev is None or not re.fullmatch(r"[0-9a-f]{40}", rev):
+        problems.append(f"missing/malformed ARG SUPERAGENT_REVISION={rev}")
+    val = read_arg(text, "SUPERAGENT_SHA256")
+    if val is None or not re.fullmatch(r"[0-9a-f]{64}", val):
+        problems.append(f"missing/malformed ARG SUPERAGENT_SHA256={val}")
+    return problems
+
 TOOLS = [
     Tool(
         "YQ",
@@ -154,6 +191,8 @@ def changed_keys() -> set[str] | None:
         m = re.match(r"^\+ARG ([A-Z0-9]+)_VERSION=", line)
         if m:
             keys.add(m.group(1))
+        if re.match(r"^\+ARG SUPERAGENT_REVISION=", line):
+            keys.add("SUPERAGENT")
     return keys
 
 
@@ -194,25 +233,28 @@ def main() -> int:
             val = read_arg(text, f"{tool.key}_SHA256_{arch.upper()}")
             if val is None or not re.fullmatch(r"[0-9a-f]{64}", val):
                 problems.append(f"missing/malformed ARG {tool.key}_SHA256_{arch.upper()}={val}")
+    problems += superagent_problems(text)
     if args.check:
         for p in problems:
             print(f"error: {p}", file=sys.stderr)
         if not problems:
-            print(f"ok: {len(TOOLS)} tools x {len(ARCHES)} arches have well-formed checksums")
+            print(f"ok: {len(TOOLS)} tools x {len(ARCHES)} arches and the superagent source have well-formed checksums")
         return 1 if problems else 0
 
     if args.tool:
         match = [t.key for t in TOOLS if args.tool in (t.key, t.dep)]
+        if args.tool in ("SUPERAGENT", SUPERAGENT_DEP):
+            match = ["SUPERAGENT"]
         if not match:
-            sys.exit(f"error: unknown tool {args.tool!r}; known: {', '.join(t.dep for t in TOOLS)}")
+            sys.exit(f"error: unknown tool {args.tool!r}; known: {', '.join([t.dep for t in TOOLS] + [SUPERAGENT_DEP])}")
         selected = set(match)
     elif args.all or args.verify:
-        selected = {t.key for t in TOOLS}
+        selected = {t.key for t in TOOLS} | {"SUPERAGENT"}
     else:
         selected = changed_keys()
         if selected is None:
             print("git diff unavailable; refreshing all tools", file=sys.stderr)
-            selected = {t.key for t in TOOLS}
+            selected = {t.key for t in TOOLS} | {"SUPERAGENT"}
 
     drift = []
     for tool in TOOLS:
@@ -227,6 +269,15 @@ def main() -> int:
                 drift.append(f"{name}: {read_arg(text, name)} -> {digest}")
                 if not args.verify:
                     text = write_arg(text, name, digest)
+    if "SUPERAGENT" in selected:
+        rev = read_arg(text, "SUPERAGENT_REVISION")
+        if rev is None:
+            sys.exit("error: missing ARG SUPERAGENT_REVISION")
+        digest = superagent_sha(rev)
+        if read_arg(text, "SUPERAGENT_SHA256") != digest:
+            drift.append(f"SUPERAGENT_SHA256: {read_arg(text, 'SUPERAGENT_SHA256')} -> {digest}")
+            if not args.verify:
+                text = write_arg(text, "SUPERAGENT_SHA256", digest)
 
     if args.verify:
         for d in drift:

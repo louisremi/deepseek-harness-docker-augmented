@@ -57,6 +57,18 @@
       ],
       versioningTemplate: 'semver-coerced',
     },
+    {
+      // The superagent variant's source: the commit at the tip of a branch of
+      // our fork. `# renovate-git-refs: depName=<name> packageName=<git URL>
+      // branch=<branch>` on the line above `ARG <NAME>_REVISION=<40-hex sha>`.
+      customType: 'regex',
+      description: 'Dockerfile commit pins that follow a git branch (git-refs digest updates)',
+      managerFilePatterns: ['/(^|/)Dockerfile$/'],
+      matchStrings: [
+        '# renovate-git-refs: depName=(?<depName>\\S+) packageName=(?<packageName>\\S+) branch=(?<currentValue>\\S+)\\s+ARG [A-Z0-9_]+_REVISION=(?<currentDigest>[0-9a-f]{40})\\s',
+      ],
+      datasourceTemplate: 'git-refs',
+    },
   ],
 
   packageRules: [
@@ -134,6 +146,25 @@
         executionMode: 'update',
         installTools: {python: {}},
       },
+    },
+    {
+      description: 'dsh-superagent (our fork, branch augmented): refresh the source tarball sha256 in the same commit',
+      matchManagers: ['custom.regex'],
+      matchDatasources: ['git-refs'],
+      matchDepNames: ['dsh-superagent'],
+      // Our own fork: no supply-chain delay.
+      minimumReleaseAge: null,
+      commitMessageTopic: 'dsh-superagent (fork)',
+      labels: ['renovate', 'dsh-plugin'],
+      postUpgradeTasks: {
+        commands: ['python3 scripts/refresh-checksums.py --tool dsh-superagent'],
+        fileFilters: ['Dockerfile'],
+        executionMode: 'update',
+        installTools: {python: {}},
+      },
+      prBodyNotes: [
+        'New commit on louisremi/dsh-superagent-prototype `augmented`. CI rebuilds the superagent variant: the fork\'s type-check, tests and build run in the image build, and dsh\'s own compatibility check must accept it (it ships enabled).',
+      ],
     },
     {
       description: 'OpenCodeReview releases every few days: one PR a week bounds CI churn',
