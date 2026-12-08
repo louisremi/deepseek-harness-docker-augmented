@@ -413,6 +413,9 @@ RUN set -eux; \
     set --; [ "${VARIANT}" != superagent ] || set -- --superagent "${SUPERAGENT_PLUGIN_DIR}"; \
     node /usr/local/lib/deepseek-harness-augmented/install-dsh-plugins.mjs \
       /opt/deepseek-harness-augmented/dsh-plugins.json "$@"; \
+    # augmented-entrypoint moves this pin when it seeds another DSH_HOME.
+    grep -qx "storeDir: /home/node/.dsh/pnpm-store" "${DSH_HOME}/profiles/web/pnpm-workspace.yaml" \
+      || { echo "PLUGIN GUARD: the seed's pnpm store pin is not /home/node/.dsh/pnpm-store (DSH_HOME=${DSH_HOME}); update seed_home in augmented-entrypoint" >&2; exit 1; }; \
     mv "${DSH_HOME}/profiles" "${DSH_HOME}/pnpm-store" "${SEED_DIR}/"; \
     rm -rf "${DSH_HOME}/npm-cache" "${DSH_HOME}/logs"; \
     test -z "$(ls -A "${DSH_HOME}")" \
@@ -461,7 +464,7 @@ RUN set -eux; \
     chmod 0644 "${BASH_ENV}"; \
     bash -n "${BASH_ENV}"; \
     base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap; \
-    base_arg="BASE_${base_variant^^}"; base="${!base_arg}"; \
+    case "${base_variant}" in default) base="${BASE_DEFAULT}" ;; bwrap) base="${BASE_BWRAP}" ;; ungoogled) base="${BASE_UNGOOGLED}" ;; esac; \
     BASE_IMAGE="${base}" VARIANT="${VARIANT}" SEED_DIR="${SEED_DIR}" \
       /usr/local/lib/deepseek-harness-augmented/write-manifest.sh > /opt/devtools/MANIFEST.txt; \
     test -s /opt/devtools/MANIFEST.txt

@@ -508,8 +508,14 @@ if [[ "${variant}" == superagent ]]; then
   }
   panel_json() {  # panel_json [curl args...] <url>: a signed-in panel API call, its JSON body
     curl --silent --fail --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' "$@"; }
-  panel_activated() {  # fail if dsh logged that an entry (the plugin) did not activate
+  panel_activated() {  # the plugin activated: no entry failed, and it registered /orchestrator
     if logged "${main}" -q 'did not activate'; then docker logs "${main}" >&2; fail "superagent: an entry did not activate"; fi
+    # dsh answers an unregistered path 404 before authentication, and a
+    # registered one 401: so a signed-out 404 means the plugin is not serving.
+    local code; code="$(panel_status state --header 'x-orchestrator-request: 1')"
+    [[ "${code}" != 404 ]] || { docker logs "${main}" >&2; fail "superagent: /orchestrator is not registered (404): the plugin did not activate"; }
+    code="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/augmented-smoke-unregistered")"
+    [[ "${code}" == 404 ]] || fail "superagent: an unregistered path answered ${code}, not 404; the activation check above proves nothing"
   }
   panel_activated
   code="$(panel_status state --header 'x-orchestrator-request: 1')"
@@ -558,6 +564,37 @@ if [[ "${variant}" == superagent ]]; then
   [[ "$(jq -r '.blocks.eval.value.mode' <<<"${settings}")" == observe ]] || fail "superagent: saved settings were reset by a restart"
   [[ "$(panel_json "${api_base}/state" | jq -r '.paused')" == true ]] || fail "superagent: no longer paused after a restart"
   pass "superagent: saved settings survive a restart"
+
+  # Behind a reverse proxy: the panel answers a name listed in
+  # DSH_SUPERAGENT_TRUSTED_HOSTS (dsh's own --trusted-host admits both names
+  # below; only one is trusted by the panel), never a bad Host or Origin.
+  proxied="dsh-augmented-smoke-sa-proxy-${suffix}"
+  port="$(start "${proxied}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_SUPERAGENT_TRUSTED_HOSTS=superagent.smoke.test \
+    -- --trusted-host superagent.smoke.test --trusted-host other.smoke.test)"
+  wait_ready "${proxied}" "${port}"
+  proxy_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-proxy.XXXXXX")"
+  proxied_status() {  # proxied_status <Host> [curl args...]: GET state through that Host with its session
+    local host="$1"; shift
+    curl --silent --output /dev/null --write-out '%{http_code}' --header "Host: ${host}" --header 'x-orchestrator-request: 1' \
+      "$@" "http://127.0.0.1:${port}/orchestrator/api/state"
+  }
+  for host in superagent.smoke.test other.smoke.test; do
+    curl --silent --output /dev/null --cookie-jar "${proxy_jar}" --header "Host: ${host}" "http://127.0.0.1:${port}/?token=${token}"
+  done
+  code="$(proxied_status superagent.smoke.test --cookie "${proxy_jar}" --header 'Origin: https://superagent.smoke.test')"
+  [[ "${code}" == 200 ]] || fail "superagent: signed-in GET state through a DSH_SUPERAGENT_TRUSTED_HOSTS name returned ${code}, expected 200"
+  code="$(proxied_status superagent.smoke.test)"
+  [[ "${code}" == 401 ]] || fail "superagent: GET state through a trusted name without a session returned ${code}, expected 401"
+  code="$(proxied_status superagent.smoke.test --cookie "${proxy_jar}" --header 'Origin: https://evil.example')"
+  [[ "${code}" == 403 ]] || fail "superagent: GET state through a trusted name with a foreign Origin returned ${code}, expected 403"
+  code="$(proxied_status other.smoke.test --cookie "${proxy_jar}" --header 'Origin: https://other.smoke.test')"
+  [[ "${code}" == 403 ]] || fail "superagent: GET state through a name dsh admits but the panel does not trust returned ${code}, expected 403"
+  code="$(proxied_status evil.example --cookie "${proxy_jar}")"
+  [[ "${code}" == 403 ]] || fail "superagent: GET state with an undeclared Host returned ${code}, expected 403"
+  rm -f "${proxy_jar}"
+  docker stop --time 60 "${proxied}" >/dev/null
+  pass "superagent API behind a proxy: 200 on a DSH_SUPERAGENT_TRUSTED_HOSTS name, 401 without a session; 403 for a foreign Origin, an untrusted or an undeclared Host"
 
   # Fail closed: a home where the defaults cannot be written (here state/ is
   # read-only) must stop the container, not start the plugin unpaused.
@@ -800,6 +837,34 @@ port="$(start "${empty}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1
 wait_ready "${empty}" "${port}"
 logged "${empty}" -q 'augmented: seeded' || fail "entrypoint did not seed an empty (non-volume) Harness home"
 pass "empty bind-mount-like Harness home gets seeded"
+
+# A relocated Harness home (README: DSH_HOME on a volume of your own, e.g.
+# for another uid): the seed still boots there, and later `dsh plugin`
+# operations work. That needs the seeded store pin moved to the new home,
+# and, superagent variant, the dsh-superagent link that holds at any depth.
+relocated="dsh-augmented-smoke-relocated-${suffix}"
+port="$(start "${relocated}" --tmpfs /data/a/dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_HOME=/data/a/dsh)"
+wait_ready "${relocated}" "${port}"
+logged "${relocated}" -q 'augmented: seeded /data/a/dsh/profiles/web' || fail "a relocated DSH_HOME was not seeded"
+if logged "${relocated}" -Eq 'did not activate|cannot resolve profile bundle'; then
+  logs "${relocated}" | grep -E 'did not activate|cannot resolve profile bundle' >&2; fail "a relocated DSH_HOME does not load the seeded plugins"
+fi
+in_container "${relocated}" 'grep -qx "storeDir: /data/a/dsh/pnpm-store" "$DSH_HOME/profiles/web/pnpm-workspace.yaml"' \
+  || fail "the relocated seed still pins the pnpm store of /home/node/.dsh"
+in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web install --offline --frozen-lockfile' >/dev/null 2>&1 \
+  || fail "dsh plugin install --offline fails on a relocated DSH_HOME"
+# A later add (what the Plugins page does) of a package already in the seeded
+# store, offline: pnpm re-resolves the whole profile, links included.
+in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web add --offline --ignore-scripts @louisremi/dsh-oidc-login@'"$(plugin_version @louisremi/dsh-oidc-login)" >/dev/null 2>&1 \
+  || fail "dsh plugin add fails on a relocated DSH_HOME"
+if [[ "${variant}" == superagent ]]; then
+  in_container "${relocated}" "test \"\$(readlink -f \"\$DSH_HOME/profiles/web/node_modules/dsh-superagent\")\" = '${superagent_dir}'" \
+    || fail "superagent: after dsh plugin install/add in a relocated DSH_HOME, dsh-superagent no longer links to ${superagent_dir}"
+  [[ "$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'x-orchestrator-request: 1' "http://127.0.0.1:${port}/orchestrator/api/state")" == 401 ]] \
+    || fail "superagent: the panel is not served from a relocated DSH_HOME"
+fi
+docker stop --time 60 "${relocated}" >/dev/null
+pass "relocated DSH_HOME: seeded, plugins load, dsh plugin install and add work$([[ "${variant}" != superagent ]] || echo ", dsh-superagent stays linked and served")"
 
 oldvol="dsh-augmented-smoke-old-${suffix}"; volumes+=("${oldvol}")
 docker volume create "${oldvol}" >/dev/null
