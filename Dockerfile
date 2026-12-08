@@ -58,9 +58,11 @@ FROM base-bwrap AS base-superagent
 # The checksum-verified source tarball, then the fork's own lockfile,
 # type-check, tests and build, on the runtime's node. pnpm (the fork's
 # packageManager, through corepack) only exists in this stage: the image never
-# bundles pnpm. Production dependencies come from the same lockfile, laid out
-# flat; the @deepseek-ai/* peers resolve to the dsh runtime through a symlink,
-# like any profile plugin's. The defaults DB starts paused, with every Source
+# bundles pnpm. Production dependencies come from the same frozen lockfile,
+# laid out flat, and must match it exactly (check-superagent-deps.mjs): the
+# fork's lockfile is their only source, bumps are reviewed in the fork. The
+# @deepseek-ai/* peers resolve to the dsh runtime through a symlink, like any
+# profile plugin's. The defaults DB starts paused, with every Source
 # and evaluation off (the plugin's own defaults would start processing as soon
 # as setup succeeds). /out mirrors the final paths:
 #   /opt/dsh-superagent                          the packed plugin + production deps
@@ -74,6 +76,7 @@ ENV BASH_ENV=
 RUN install -d -o node -g node /build /out /tmp/superagent-build-home
 USER node
 WORKDIR /build
+COPY scripts/check-superagent-deps.mjs /tmp/superagent-build-home/
 ENV HOME=/tmp/superagent-build-home \
     COREPACK_HOME=/tmp/superagent-build-home/corepack \
     COREPACK_ENABLE_DOWNLOAD_PROMPT=0 \
@@ -99,10 +102,10 @@ RUN set -eux; \
     rm /tmp/dsh-superagent-*.tgz; \
     cp pnpm-lock.yaml "${pkg}/"; \
     corepack pnpm --dir "${pkg}" install --prod --frozen-lockfile --ignore-scripts --config.node-linker=hoisted; \
+    corepack pnpm --dir "${pkg}" list --prod --json --depth Infinity --lockfile-only > /tmp/superagent-locked.json; \
     rm -rf "${pkg}/pnpm-lock.yaml" "${pkg}/node_modules/.modules.yaml" "${pkg}/node_modules/.pnpm" "${pkg}"/node_modules/.pnpm-workspace-state*; \
-    for dep in $(node -p "Object.keys(require('./package.json').dependencies ?? {}).join(' ')"); do \
-      test -f "${pkg}/node_modules/${dep}/package.json" || { echo "SUPERAGENT GUARD: production dependency ${dep} missing" >&2; exit 1; }; \
-    done; \
+    node /tmp/superagent-build-home/check-superagent-deps.mjs "${pkg}" /tmp/superagent-locked.json; \
+    rm /tmp/superagent-locked.json; \
     ln -s /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai "${pkg}/node_modules/@deepseek-ai"; \
     node --experimental-transform-types --no-warnings --input-type=module -e " \
       import { Store } from './src/app/store.ts'; \

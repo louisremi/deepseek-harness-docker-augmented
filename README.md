@@ -284,7 +284,10 @@ commits rather than a patch file, plus ours:
 
 The build downloads the pinned commit (`ARG SUPERAGENT_REVISION`), checks its
 sha256, installs the fork's own lockfile, and runs its type-check, its tests
-and its build before packing it into `/opt/dsh-superagent` (read-only). The
+and its build before packing it into `/opt/dsh-superagent` (read-only). Its
+production dependencies come from that same frozen lockfile, and the build
+fails unless what it installed matches the lockfile exactly: dependency
+updates are reviewed in the fork, not in this repository. The
 build fails if dsh's own compatibility check would refuse the plugin. Renovate
 follows the fork's `augmented` branch and refreshes the checksum
 (`python3 scripts/refresh-checksums.py --tool dsh-superagent`). The image

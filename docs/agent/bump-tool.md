@@ -75,6 +75,11 @@ build legs are affected. Failures:
   fails inside `superagent-build`: the bug is in the fork. Fix it there
   (a new commit on `augmented`; Renovate picks it up), or hold the pin back.
   Never patch the fork from this repository.
+- `SUPERAGENT GUARD: …` from `check-superagent-deps.mjs`: the installed
+  production dependencies differ from the fork's lockfile (a dependency
+  missing from it, or pnpm resolving differently). The lockfile is the source
+  of truth: fix the lockfile or `package.json` in the fork. Do not add a
+  dependency list here, and never relax the check.
 - `PLUGIN GUARD: dsh-superagent@… is enabled by default but incompatible`:
   widen `engines.dsh` in the fork, after checking the new dsh.
 - Smoke `superagent API` failures: the fork's owner, same-origin or

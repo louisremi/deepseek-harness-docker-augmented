@@ -73,6 +73,7 @@ short; do not put repository instructions there.
 | `tools/python/requirements.txt` | Python libraries (exact `==` pins, wheels only). |
 | `scripts/patch-dsh-fence.mjs` | Build-time: the cross-site page-load patch of `dsh-client-connection` (two guarded text replacements; `PATCH GUARD:` on any upstream change). |
 | `scripts/test-dsh-fence.mjs` | Its test: runs dsh's own fence unpatched and patched over ~3.4M requests and fails if any decision other than a cross-site top-level page load outside `/api` and `/connect` changes. Run by the build (on the base's file) and by `static-check.sh --online` (on npm). |
+| `scripts/check-superagent-deps.mjs` | Build-time (superagent builder stage): fails with `SUPERAGENT GUARD:` unless the plugin's installed production dependencies are exactly the fork's locked ones (names, versions, nothing extra). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules, README the why. |
 | `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, then execs upstream's entrypoint. Superagent variant: also seeds the defaults database where `state/superagent` does not exist yet. |
@@ -114,6 +115,10 @@ short; do not put repository instructions there.
   with the tarball's sha256 (refresh it with
   `python3 scripts/refresh-checksums.py --tool dsh-superagent`, never by
   hand), and the build runs the fork's frozen lockfile, type-check and tests.
+  The fork's lockfile is the only source of the plugin's production
+  dependencies: the build installs them from it and fails unless the result
+  matches it exactly (`scripts/check-superagent-deps.mjs`). Dependency bumps
+  are reviewed in the fork, not here: no `tools/superagent`.
   Fix a failure in the fork, not with a patch file here. The plugin ships
   enabled, so dsh's compatibility check must pass without an exemption (widen
   `engines.dsh` in the fork). A fresh deployment stays paused with every

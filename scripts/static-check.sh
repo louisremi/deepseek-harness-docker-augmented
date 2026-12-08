@@ -485,6 +485,16 @@ check "augmented-entrypoint parses (sh -n)" sh -n scripts/augmented-entrypoint
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
 check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs
+check "check-superagent-deps.mjs parses" node --check scripts/check-superagent-deps.mjs
+superagent_deps_checked() {
+  # The fork's lockfile is the only source of the plugin's production
+  # dependencies: the build checks the installed tree against it.
+  grep -qF 'corepack pnpm --dir "${pkg}" list --prod --json --depth Infinity --lockfile-only > /tmp/superagent-locked.json;' Dockerfile \
+    && grep -qF 'node /tmp/superagent-build-home/check-superagent-deps.mjs "${pkg}" /tmp/superagent-locked.json;' Dockerfile \
+    && grep -qF 'SUPERAGENT GUARD:' scripts/check-superagent-deps.mjs \
+    && [[ ! -e tools/superagent ]]
+}
+check "superagent production deps: checked against the fork's lockfile, no tools/superagent" superagent_deps_checked
 
 if (( online )); then
   step "npm registry resolution"
