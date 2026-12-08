@@ -107,6 +107,20 @@ superagent_build() {
   for v in default bwrap ungoogled; do
     grep -qxF "FROM superagent-none AS superagent-for-${v}" Dockerfile || { echo "  ${v} must take the empty superagent stage" >&2; return 1; }
   done
+  # A stage that declares an ARG makes all its later RUN steps depend on it:
+  # declared in the shared final stage, a fork bump would invalidate the
+  # apt/tools/seed cache of every variant. Only the builder stage may use them.
+  local misplaced
+  misplaced="$(awk '
+    toupper($1) == "FROM" { stage = (toupper($(NF-1)) == "AS") ? $NF : "(unnamed: " $2 ")"; next }
+    toupper($1) == "ARG" && $2 ~ /^SUPERAGENT_(REVISION|SHA256)(=|$)/ && stage != "" && stage != "superagent-build" {
+      print "    line " NR ": " $0 " (stage " stage ")"
+    }' Dockerfile)"
+  if [[ -n "${misplaced}" ]]; then
+    echo "  ARG SUPERAGENT_REVISION/SUPERAGENT_SHA256 may only be declared globally and in the superagent-build stage;" >&2
+    echo "  in any other stage a fork bump invalidates the build cache of every later step of every variant:" >&2
+    echo "${misplaced}" >&2; return 1
+  fi
 }
 check "superagent variant: fork commit + tarball sha256 pinned, built with its lockfile and tests, only in that variant" superagent_build
 

@@ -135,7 +135,6 @@ ARG VARIANT
 ARG BASE_DEFAULT
 ARG BASE_BWRAP
 ARG BASE_UNGOOGLED
-ARG SUPERAGENT_REVISION
 ARG TARGETARCH
 ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai
 
@@ -283,7 +282,6 @@ RUN set -eux; \
     apt-get install --yes --no-install-recommends git-lfs; \
     rm -rf /var/lib/apt/lists/*; \
     git lfs version; \
-    grep -qx "revision=${SUPERAGENT_REVISION}" /opt/deepseek-harness-augmented/superagent/source.txt; \
     test -f /opt/dsh-superagent/lib/index.js; \
     test -s /opt/deepseek-harness-augmented/superagent/orchestrator.sqlite; \
     chmod -R go-w /opt/dsh-superagent /opt/deepseek-harness-augmented/superagent; \
