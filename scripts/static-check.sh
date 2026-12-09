@@ -133,9 +133,11 @@ superagent_paths_agree() {
   plugin="$(sed -n 's/^ARG SUPERAGENT_PLUGIN_DIR=//p' Dockerfile)"
   defaults="$(sed -n 's/^ARG SUPERAGENT_DEFAULTS_DIR=//p' Dockerfile)"
   if ! { grep -qxF "superagent_defaults=${defaults}/orchestrator.sqlite" scripts/augmented-entrypoint \
+    && grep -qxF "superagent_seed_cli=${plugin}/lib/seed.js" scripts/augmented-entrypoint \
     && grep -qF "link:${plugin}," scripts/augmented-entrypoint \
+    && grep -qF 'test -f "${SUPERAGENT_PLUGIN_DIR}/lib/seed.js";' Dockerfile \
     && grep -qF "[[ -f ${defaults}/source.txt ]]" scripts/write-manifest.sh; }; then
-    echo "  augmented-entrypoint or write-manifest.sh no longer name ${plugin} / ${defaults} (ARG SUPERAGENT_PLUGIN_DIR / SUPERAGENT_DEFAULTS_DIR)" >&2; return 1
+    echo "  augmented-entrypoint, Dockerfile or write-manifest.sh no longer name ${plugin} / ${defaults} (ARG SUPERAGENT_PLUGIN_DIR / SUPERAGENT_DEFAULTS_DIR)" >&2; return 1
   fi
 }
 check "superagent paths: entrypoint and write-manifest.sh match the Dockerfile ARGs" superagent_paths_agree
@@ -437,13 +439,21 @@ superagent_overlay() {
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' "${o}")" == 'dsh-superagent-home:/home/node/.dsh,${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
     && [[ "$(yq '.volumes | keys | join(",")' "${o}")" == dsh-superagent-home,dsh-superagent-workspace ]] \
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' compose.yaml)" == *':/home/node/.dsh,'*':/workspace' ]] \
-    && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}"
+    && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}" \
+    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN): *[^$]' "${o}"
+}
+superagent_secret_hygiene() {
+  # Tokens passed to augmented-entrypoint must be unset before exec and never echoed.
+  grep -qF 'unset DSH_SUPERAGENT_GH_TOKEN DSH_SUPERAGENT_GH_TOKEN_FILE' scripts/augmented-entrypoint \
+    && grep -qF 'unset DEEPSEEK_API_KEY_FILE' scripts/augmented-entrypoint \
+    && ! grep -Eq 'echo .*\$\{?(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN)\b' scripts/augmented-entrypoint
 }
 if command -v yq >/dev/null 2>&1; then
-  check "superagent overlay: own project (name), own volumes replacing compose.yaml's, no DSH_WORKSPACE or Docker socket" superagent_overlay
+  check "superagent overlay: own project (name), own volumes replacing compose.yaml's, no DSH_WORKSPACE, Docker socket or literal tokens" superagent_overlay
 else
   skip "yq not installed (superagent overlay check)"
 fi
+check "augmented-entrypoint unsets secret env vars before exec and never echoes them" superagent_secret_hygiene
 
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
 pocket_id_pin() {

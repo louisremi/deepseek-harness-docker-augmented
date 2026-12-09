@@ -1,6 +1,7 @@
 #!/bin/sh
 # Entrypoint of louisremi/deepseek-harness-augmented: seed the `web` profile,
-# then hand over to upstream's entrypoint unchanged.
+# resolve optional file-backed secrets and declarative Superagent setup, then
+# hand over to upstream's entrypoint unchanged.
 #
 # The image carries a pre-built `web` profile (dsh plugins + pnpm store) in
 # SEED_DIR. A Harness home without a `web` profile (fresh named volume, empty
@@ -8,18 +9,40 @@
 # modified: for each baked plugin it lacks, print the command that adds it.
 #
 # Superagent variant: the seed profile also enables dsh-superagent, whose state
-# lives in ${DSH_HOME}/state/superagent. A home without that directory gets the
-# image's defaults database (processing paused, every Source and evaluation
-# off); an existing one is never touched. An existing profile that does not
-# enable the plugin is another Harness's home: the container refuses to start
-# (and still never edits it).
+# lives in ${DSH_HOME}/state/superagent. A home without that directory gets
+# either the image's defaults database (paused, Sources and evaluation off) or
+# one seeded from DSH_SUPERAGENT_* / DSH_SUPERAGENT_SEED_FILE; an existing
+# state directory is never touched. An existing profile that does not enable
+# the plugin is another Harness's home: the container refuses to start (and
+# still never edits it).
 set -eu
 
 seed=/opt/deepseek-harness-augmented/seed
 plugins=/opt/deepseek-harness-augmented/dsh-plugins.json
 superagent_defaults=/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
+superagent_seed_cli=/opt/dsh-superagent/lib/seed.js
 home="${DSH_HOME:-/home/node/.dsh}"
 profile="${home}/profiles/web"
+seed_json_tmp=""
+
+cleanup_tmp() {
+  if [ -n "${seed_json_tmp}" ]; then
+    rm -f "${seed_json_tmp}"
+    seed_json_tmp=""
+  fi
+}
+trap cleanup_tmp EXIT
+
+# True for informational invocations (`dsh --version`, `--help`, ...) that
+# should not read secrets, talk to GitHub, or clone repositories.
+is_info_cmd() {
+  for arg in "$@"; do
+    case "${arg}" in
+      --version|--help|-h|--dump-config|--dump-config-schema) return 0 ;;
+    esac
+  done
+  return 1
+}
 
 # The seed pins pnpm's store at the build's Harness home (/home/node/.dsh).
 # Seeded into another DSH_HOME, point the profile at the store copied next to
@@ -92,34 +115,208 @@ fi
 # does not enable the plugin belongs to another Harness (a personal home
 # mounted by mistake, e.g. the overlay run without its own volumes). The
 # superagent's Executors would run with danger-full-access next to that
-# home's credentials: refuse to start, and never edit the profile.
+# home's credentials: refuse to start, and never edit the profile or touch
+# credentials, workspace or state.
 if [ -e "${superagent_defaults}" ] && [ -e "${profile}/package.json" ] && ! superagent_enabled; then
   echo "augmented: refusing to start: this is the superagent image, but the existing web profile in ${home} does not enable dsh-superagent, so this looks like another Harness's home. Give the superagent its own volume (compose.superagent.yaml does), or use another image variant for this home. To enable the plugin in this profile on purpose: dsh plugin --profile web add --ignore-scripts link:/opt/dsh-superagent, then give it a stateDir in ${profile}/cordis.patch.yml (README: Superagent variant)." >&2
   exit 1
 fi
 
-# Superagent defaults: only where no state exists yet, and only when the
-# profile in use enables the plugin from this image (a seeded profile, or one
-# the user wired the same way). Fail closed: without them the plugin would
-# start with its own defaults, which process as soon as setup succeeds, so a
-# failed seed stops the container instead (DSH_AUGMENTED_SEED=0 skips it).
-# mv -T fails rather than moving the seed *into* a state directory that
-# appeared meanwhile (another container on the same volume).
-superagent_state="${home}/state/superagent"
-if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ ! -e "${superagent_state}" ] \
-    && superagent_enabled; then
-  if mkdir -p "${home}/state" \
-      && mkdir -m 0700 "${superagent_state}.augmented-seed.$$" \
-      && cp "${superagent_defaults}" "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \
-      && chmod 0600 "${superagent_state}.augmented-seed.$$/orchestrator.sqlite" \
-      && mv -T "${superagent_state}.augmented-seed.$$" "${superagent_state}"; then
-    echo "augmented: seeded ${superagent_state} (Superagent paused, Sources and evaluation off; set it up in the Superagent panel)" >&2
-  elif rm -rf "${superagent_state}.augmented-seed.$$" && [ -e "${superagent_state}/orchestrator.sqlite" ]; then
-    echo "augmented: ${superagent_state} was created meanwhile; leaving it unchanged" >&2
-  else
-    echo "augmented: could not seed ${superagent_state} (is ${home} writable by $(id -un)?); not starting, since dsh-superagent would run with its own defaults (not paused). Fix the volume, or set DSH_AUGMENTED_SEED=0 to start without the defaults." >&2
-    exit 1
+if ! is_info_cmd "$@"; then
+  # Optional Docker secret for DEEPSEEK_API_KEY (all variants). dsh's
+  # credentials-local resolves $DSH_HOME/.credentials.yaml first and falls back
+  # to process.env, so UI-saved keys still take precedence and secret rotation
+  # applies on restart.
+  if [ -n "${DEEPSEEK_API_KEY_FILE:-}" ]; then
+    if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
+      echo "augmented: both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one" >&2
+      exit 1
+    fi
+    if [ ! -f "${DEEPSEEK_API_KEY_FILE}" ] || [ ! -r "${DEEPSEEK_API_KEY_FILE}" ]; then
+      echo "augmented: DEEPSEEK_API_KEY_FILE (${DEEPSEEK_API_KEY_FILE}) is missing or unreadable" >&2
+      exit 1
+    fi
+    DEEPSEEK_API_KEY="$(tr -d '\r\n' < "${DEEPSEEK_API_KEY_FILE}")"
+    if [ -z "${DEEPSEEK_API_KEY}" ]; then
+      echo "augmented: DEEPSEEK_API_KEY_FILE (${DEEPSEEK_API_KEY_FILE}) is empty" >&2
+      exit 1
+    fi
+    export DEEPSEEK_API_KEY
+    unset DEEPSEEK_API_KEY_FILE
   fi
 fi
+
+# Superagent declarative setup: gh authentication, repository clone, initial
+# orchestrator.sqlite seeding, and default workspace handoff.
+if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; then
+  # Relocate GH_CONFIG_DIR alongside a relocated DSH_HOME (e.g. Unraid /dsh)
+  # unless the user already pointed GH_CONFIG_DIR elsewhere.
+  if [ "${home}" != "${seed_home}" ] && [ "${GH_CONFIG_DIR:-}" = "${seed_home}/gh" ]; then
+    GH_CONFIG_DIR="${home}/gh"
+    export GH_CONFIG_DIR
+  fi
+  gh_dir="${GH_CONFIG_DIR:-${home}/gh}"
+
+  # 1. Agent GitHub CLI authentication. dsh-superagent intentionally strips
+  # GH_TOKEN / GITHUB_TOKEN from worker environments, so credentials must live
+  # in $GH_CONFIG_DIR/hosts.yml. Rotate when the secret's SHA-256 changes;
+  # leave a manual `gh auth login` (no marker) untouched.
+  if [ -n "${DSH_SUPERAGENT_GH_TOKEN_FILE:-}" ] && [ -n "${DSH_SUPERAGENT_GH_TOKEN:-}" ]; then
+    echo "augmented: both DSH_SUPERAGENT_GH_TOKEN and DSH_SUPERAGENT_GH_TOKEN_FILE are set; set only one" >&2
+    exit 1
+  fi
+  gh_token_mode=""
+  gh_token_hash=""
+  if [ -n "${DSH_SUPERAGENT_GH_TOKEN_FILE:-}" ]; then
+    if [ ! -f "${DSH_SUPERAGENT_GH_TOKEN_FILE}" ] || [ ! -r "${DSH_SUPERAGENT_GH_TOKEN_FILE}" ]; then
+      echo "augmented: DSH_SUPERAGENT_GH_TOKEN_FILE (${DSH_SUPERAGENT_GH_TOKEN_FILE}) is missing or unreadable" >&2
+      exit 1
+    fi
+    if [ -z "$(tr -d '\r\n' < "${DSH_SUPERAGENT_GH_TOKEN_FILE}")" ]; then
+      echo "augmented: DSH_SUPERAGENT_GH_TOKEN_FILE (${DSH_SUPERAGENT_GH_TOKEN_FILE}) is empty" >&2
+      exit 1
+    fi
+    gh_token_mode="file"
+    gh_token_hash="$(tr -d '\r\n' < "${DSH_SUPERAGENT_GH_TOKEN_FILE}" | sha256sum | awk '{print $1}')"
+  elif [ -n "${DSH_SUPERAGENT_GH_TOKEN:-}" ]; then
+    gh_token_mode="env"
+    gh_token_hash="$(printf '%s' "${DSH_SUPERAGENT_GH_TOKEN}" | tr -d '\r\n' | sha256sum | awk '{print $1}')"
+  fi
+
+  if [ -n "${gh_token_mode}" ]; then
+    gh_marker="${gh_dir}/.augmented-token-sha256"
+    need_gh_login=0
+    if [ ! -e "${gh_dir}/hosts.yml" ]; then
+      need_gh_login=1
+    elif [ -f "${gh_marker}" ]; then
+      if [ "$(cat "${gh_marker}" 2>/dev/null || true)" != "${gh_token_hash}" ]; then
+        need_gh_login=1
+      fi
+    else
+      echo "augmented: ${gh_dir}/hosts.yml already exists from a manual login; leaving it unchanged" >&2
+    fi
+    if [ "${need_gh_login}" = 1 ]; then
+      mkdir -p "${gh_dir}"
+      chmod 0700 "${gh_dir}" 2>/dev/null || true
+      if [ "${gh_token_mode}" = file ]; then
+        tr -d '\r\n' < "${DSH_SUPERAGENT_GH_TOKEN_FILE}" \
+          | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --hostname github.com --git-protocol https --with-token
+      else
+        printf '%s' "${DSH_SUPERAGENT_GH_TOKEN}" | tr -d '\r\n' \
+          | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --hostname github.com --git-protocol https --with-token
+      fi
+      (umask 077 && printf '%s\n' "${gh_token_hash}" > "${gh_marker}")
+      echo "augmented: authenticated gh in ${gh_dir}" >&2
+    fi
+  fi
+  unset DSH_SUPERAGENT_GH_TOKEN DSH_SUPERAGENT_GH_TOKEN_FILE
+
+  # 2. Resolve declarative seed plan (optional YAML/JSON seed file + env vars).
+  seed_json_arg=""
+  if [ -n "${DSH_SUPERAGENT_SEED_FILE:-}" ]; then
+    if [ ! -f "${DSH_SUPERAGENT_SEED_FILE}" ] || [ ! -r "${DSH_SUPERAGENT_SEED_FILE}" ]; then
+      echo "augmented: DSH_SUPERAGENT_SEED_FILE (${DSH_SUPERAGENT_SEED_FILE}) is missing or unreadable" >&2
+      exit 1
+    fi
+    case "${DSH_SUPERAGENT_SEED_FILE}" in
+      *.json)
+        seed_json_arg="${DSH_SUPERAGENT_SEED_FILE}"
+        ;;
+      *)
+        seed_json_tmp="/tmp/dsh-superagent-seed.$$.json"
+        if ! yq -o=json '.' "${DSH_SUPERAGENT_SEED_FILE}" > "${seed_json_tmp}"; then
+          echo "augmented: failed to parse DSH_SUPERAGENT_SEED_FILE (${DSH_SUPERAGENT_SEED_FILE})" >&2
+          exit 1
+        fi
+        seed_json_arg="${seed_json_tmp}"
+        ;;
+    esac
+  fi
+
+  if [ -n "${seed_json_arg}" ]; then
+    resolved_json="$(node --no-warnings "${superagent_seed_cli}" --resolve --seed-json "${seed_json_arg}")"
+  else
+    resolved_json="$(node --no-warnings "${superagent_seed_cli}" --resolve)"
+  fi
+  sa_repository="$(printf '%s' "${resolved_json}" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(d.repository || "")')"
+  sa_repo_dir="$(printf '%s' "${resolved_json}" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(d.repoDir || "")')"
+  sa_auto_clone="$(printf '%s' "${resolved_json}" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(d.autoClone ? "1" : "0")')"
+  sa_has_config="$(printf '%s' "${resolved_json}" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(d.hasConfig ? "1" : "0")')"
+
+  # 3. Auto-clone the configured GitHub repository when no checkout exists yet.
+  # Uses a transient `-c credential.https://github.com.helper=...` so .git/config
+  # stays free of credential.* keys (required by dsh-superagent verifyDirectory).
+  if [ -n "${sa_repository}" ] && [ -n "${sa_repo_dir}" ] && [ "${sa_auto_clone}" = 1 ] && [ ! -e "${sa_repo_dir}/.git" ]; then
+    if [ -e "${sa_repo_dir}" ] && { [ ! -d "${sa_repo_dir}" ] || [ -n "$(ls -A "${sa_repo_dir}" 2>/dev/null)" ]; }; then
+      echo "augmented: ${sa_repo_dir} already exists and is not a git repository; set DSH_SUPERAGENT_AUTO_CLONE=0 or choose another DSH_SUPERAGENT_REPO_DIR" >&2
+      exit 1
+    fi
+    clone_parent="$(dirname "${sa_repo_dir}")"
+    clone_tmp="${sa_repo_dir}.augmented-clone.$$"
+    mkdir -p "${clone_parent}"
+    if GIT_TERMINAL_PROMPT=0 git \
+        -c 'credential.https://github.com.helper=' \
+        -c 'credential.https://github.com.helper=!/usr/local/bin/gh auth git-credential' \
+        clone -- "https://github.com/${sa_repository}.git" "${clone_tmp}"; then
+      [ ! -d "${sa_repo_dir}" ] || rmdir "${sa_repo_dir}"
+      mv -T "${clone_tmp}" "${sa_repo_dir}"
+      echo "augmented: cloned ${sa_repository} into ${sa_repo_dir}" >&2
+    else
+      rm -rf "${clone_tmp}"
+      if [ -e "${gh_dir}/hosts.yml" ]; then
+        echo "augmented: could not clone ${sa_repository} into ${sa_repo_dir}; check repository access and network" >&2
+        exit 1
+      fi
+      echo "augmented: could not clone ${sa_repository} into ${sa_repo_dir} (private repositories need DSH_SUPERAGENT_GH_TOKEN_FILE or 'gh auth login'); continuing without a clone" >&2
+    fi
+  fi
+
+  # 4. Superagent initial database: only where no state exists yet. Fail closed:
+  # without a seeded DB the plugin would start with its own defaults, which
+  # process as soon as setup succeeds, so a failed seed stops the container
+  # instead (DSH_AUGMENTED_SEED=0 skips it). mv -T fails rather than moving the
+  # seed *into* a state directory that appeared meanwhile.
+  superagent_state="${home}/state/superagent"
+  if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ ! -e "${superagent_state}" ]; then
+    seed_stage="${superagent_state}.augmented-seed.$$"
+    seed_ok=0
+    if mkdir -p "${home}/state" && mkdir -m 0700 "${seed_stage}"; then
+      if [ "${sa_has_config}" = 1 ]; then
+        if [ -n "${seed_json_arg}" ]; then
+          node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite" --seed-json "${seed_json_arg}" && seed_ok=1 || true
+        else
+          node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite" && seed_ok=1 || true
+        fi
+      else
+        cp "${superagent_defaults}" "${seed_stage}/orchestrator.sqlite" && seed_ok=1 || true
+      fi
+    fi
+    if [ "${seed_ok}" = 1 ] \
+        && chmod 0600 "${seed_stage}/orchestrator.sqlite" \
+        && mv -T "${seed_stage}" "${superagent_state}"; then
+      if [ "${sa_has_config}" = 1 ]; then
+        echo "augmented: seeded ${superagent_state} from declarative Superagent configuration" >&2
+      else
+        echo "augmented: seeded ${superagent_state} (Superagent paused, Sources and evaluation off; set it up in the Superagent panel)" >&2
+      fi
+    elif rm -rf "${seed_stage}" && [ -e "${superagent_state}/orchestrator.sqlite" ]; then
+      echo "augmented: ${superagent_state} was created meanwhile; leaving it unchanged" >&2
+    else
+      echo "augmented: could not seed ${superagent_state} (is ${home} writable by $(id -un)?); not starting, since dsh-superagent would run with its own defaults (not paused). Fix the volume or configuration, or set DSH_AUGMENTED_SEED=0 to start without seeding." >&2
+      exit 1
+    fi
+  fi
+
+  # 5. Hand off the repository directory so dsh-superagent registers it once in
+  # DSH's workspace registry (empty/unset defaults to repoDir; set to 'none' or
+  # '0' to disable).
+  if [ -z "${DSH_SUPERAGENT_DEFAULT_WORKSPACE:-}" ] && [ -n "${sa_repo_dir}" ] && [ -d "${sa_repo_dir}" ]; then
+    DSH_SUPERAGENT_DEFAULT_WORKSPACE="${sa_repo_dir}"
+    export DSH_SUPERAGENT_DEFAULT_WORKSPACE
+  fi
+fi
+
+cleanup_tmp
+trap - EXIT
 
 exec /usr/local/bin/deepseek-harness-entrypoint "$@"

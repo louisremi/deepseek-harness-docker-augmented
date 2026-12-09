@@ -48,8 +48,8 @@ ARG VARIANT=default
 # codeload tarball of that commit: `python3 scripts/refresh-checksums.py
 # --tool dsh-superagent` recomputes it (Renovate runs it on every bump).
 # renovate-git-refs: depName=dsh-superagent packageName=https://github.com/louisremi/dsh-superagent-prototype branch=augmented
-ARG SUPERAGENT_REVISION=c4bad787e0b91984ecf06b578ec73263f4399e25
-ARG SUPERAGENT_SHA256=4f2729dc2ba403aa28eb7fdafe34d0949c063152c6306e361b35848333ba6af7
+ARG SUPERAGENT_REVISION=fa404659081530b09a5cc0bdca7af6a87ba1bf93
+ARG SUPERAGENT_SHA256=8413df1125643429759c7786ada7a6b31c1ebcb959461c551fdd55289d5c2693
 # Where the superagent variant puts the plugin and its defaults (database,
 # source.txt); scripts/augmented-entrypoint, smoke.sh and write-manifest.sh
 # name the same paths.
@@ -124,12 +124,11 @@ RUN set -eux; \
     node /tmp/superagent-build-home/check-superagent-deps.mjs "${pkg}" /tmp/superagent-locked.json; \
     rm /tmp/superagent-locked.json; \
     ln -s /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai "${pkg}/node_modules/@deepseek-ai"; \
+    env -i PATH="${PATH}" node --experimental-transform-types --no-warnings ./src/seed.ts --write "${meta}/orchestrator.sqlite"; \
     node --experimental-transform-types --no-warnings --input-type=module -e " \
       import { Store } from './src/app/store.ts'; \
-      const s = new Store(process.argv[1]); \
-      s.saveSettings({ paused: true, eval: { mode: 'off' }, sources: { github: { enabled: false, config: {} }, feishu: { enabled: false, config: {} } } }); \
-      const v = s.settings(); s.close(); \
-      if (!v.paused || v.eval.mode !== 'off' || Object.values(v.sources).some(x => x.enabled)) throw new Error('defaults not saved'); \
+      const s = new Store(process.argv[1]); const v = s.settings(); s.close(); \
+      if (!v.paused || v.eval.mode !== 'off' || Object.values(v.sources).some(x => x.enabled) || v.sources.github?.config?.cli !== '/usr/local/bin/gh') throw new Error('defaults not saved'); \
     " "${meta}/orchestrator.sqlite"; \
     test ! -e "${meta}/orchestrator.sqlite-wal" || { echo "SUPERAGENT GUARD: the defaults DB left a WAL file" >&2; exit 1; }; \
     printf 'revision=%s\nsource-sha256=%s\nversion=%s\n' "${SUPERAGENT_REVISION}" "${SUPERAGENT_SHA256}" \
@@ -305,10 +304,12 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     git lfs version; \
     test -f "${SUPERAGENT_PLUGIN_DIR}/lib/index.js"; \
+    test -f "${SUPERAGENT_PLUGIN_DIR}/lib/seed.js"; \
     test -s "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
     chmod -R go-w "${SUPERAGENT_PLUGIN_DIR}" "${SUPERAGENT_DEFAULTS_DIR}"; \
     chmod 0644 "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
-    node --input-type=module -e "await import('${SUPERAGENT_PLUGIN_DIR}/lib/index.js')"
+    node --input-type=module -e "await import('${SUPERAGENT_PLUGIN_DIR}/lib/index.js')"; \
+    node --no-warnings "${SUPERAGENT_PLUGIN_DIR}/lib/seed.js" --resolve >/dev/null
 
 # ---------- Release binaries (checksum-pinned, both architectures) ---------
 # gh and glab are not here: upstream ships both (since 0.2.3-alpha.3-r3,

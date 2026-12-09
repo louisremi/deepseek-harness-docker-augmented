@@ -23,6 +23,7 @@ base_variant="${VARIANT_BASE[${variant}]}"
 suffix="${RANDOM}-$$"
 containers=()
 volumes=()
+temp_files=()
 cookie_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie.XXXXXX")"
 headers="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-headers.XXXXXX")"
 stock_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-stock.XXXXXX")"
@@ -32,7 +33,7 @@ cleanup() {
   local c v
   for c in "${containers[@]}"; do docker container rm --force "${c}" >/dev/null 2>&1 || true; done
   for v in "${volumes[@]}"; do docker volume rm "${v}" >/dev/null 2>&1 || true; done
-  rm -f "${cookie_jar}" "${headers}" "${stock_jar}"
+  rm -f "${cookie_jar}" "${headers}" "${stock_jar}" "${temp_files[@]}"
 }
 trap cleanup EXIT INT TERM
 
@@ -557,12 +558,15 @@ if [[ "${variant}" == superagent ]]; then
   [[ "$(jq -r '.paused' <<<"${state}")" == true ]] || fail "superagent: a fresh volume is not paused"
   [[ "$(jq -r '.setup.machine.stateDir' <<<"${state}")" == /home/node/.dsh/state/superagent ]] || fail "superagent: stateDir is not in the Harness home"
   settings="$(panel_json "${api_base}/settings")" || fail "superagent: signed-in GET settings failed"
-  jq -e '.blocks.eval.value.mode == "off" and ([.sources[] | .value.enabled] | any | not)' <<<"${settings}" >/dev/null \
-    || fail "superagent: a fresh volume has evaluation or a Source on"
+  jq -e '.blocks.eval.value.mode == "off" and ([.sources[] | .value.enabled] | any | not) and (.sources[] | select(.id == "github") | .value.config.cli == "/usr/local/bin/gh")' <<<"${settings}" >/dev/null \
+    || fail "superagent: a fresh volume has evaluation/Source on or GitHub CLI != /usr/local/bin/gh"
+  models_resp="$(panel_json "${api_base}/models")" || fail "superagent: GET models failed (modelCatalog incompatibility?)"
+  jq -e '(.groups | type == "array") and (.default.provider | length > 0)' <<<"${models_resp}" >/dev/null \
+    || fail "superagent: GET models returned unexpected payload: ${models_resp}"
   rev="$(jq '.blocks.eval.revision' <<<"${settings}")"
   panel_json --request PUT --header 'content-type: application/json' --data "{\"value\":{\"mode\":\"observe\",\"timeoutSeconds\":120,\"model\":null},\"revision\":${rev}}" \
     "${api_base}/settings/eval" >/dev/null || fail "superagent: saving the eval block failed"
-  pass "superagent API: owner-only, same-origin on the declared published port; fresh volume paused, Sources and evaluation off"
+  pass "superagent API: owner-only, same-origin on the declared published port; fresh volume paused, Sources and evaluation off, GitHub CLI defaulted, GET models works"
   docker restart --time 60 "${main}" >/dev/null
   wait_ready "${main}" "${port}"
   curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
@@ -616,6 +620,140 @@ if [[ "${variant}" == superagent ]]; then
   logged "${readonly_state}" -q 'augmented: could not seed /home/node/.dsh/state/superagent' \
     || { logs "${readonly_state}" >&2; fail "superagent: no 'could not seed' message when the defaults cannot be written"; }
   pass "superagent: a home where the defaults cannot be written stops the container (fail closed)"
+
+  # Declarative setup via env vars + DEEPSEEK_API_KEY_FILE + default workspace
+  # + restart persistence (existing state is never overwritten).
+  hardening_no_ws=()
+  for ((i = 0; i < ${#hardening[@]}; i++)); do
+    if [[ "${hardening[i]}" == --tmpfs && "${hardening[i+1]:-}" == /workspace:* ]]; then
+      ((i++))
+      continue
+    fi
+    hardening_no_ws+=("${hardening[i]}")
+  done
+  decl_vol="dsh-augmented-smoke-sa-decl-home-${suffix}"; volumes+=("${decl_vol}")
+  decl_ws_vol="dsh-augmented-smoke-sa-decl-ws-${suffix}"; volumes+=("${decl_ws_vol}")
+  docker volume create "${decl_vol}" >/dev/null
+  docker volume create "${decl_ws_vol}" >/dev/null
+  docker run --rm --volume "${decl_ws_vol}:/workspace" --entrypoint sh "${image}" -c 'mkdir -p /workspace/smoke-repo'
+  decl_key_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-key.XXXXXX")"; temp_files+=("${decl_key_file}")
+  printf 'sk-smoke-deepseek-key\n' > "${decl_key_file}"
+  chmod 0644 "${decl_key_file}"
+  decl="dsh-augmented-smoke-sa-decl-${suffix}"; containers+=("${decl}")
+  decl_port="$(( 20000 + RANDOM % 20000 ))"
+  decl_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-decl.XXXXXX")"; temp_files+=("${decl_jar}")
+  docker run --detach --name "${decl}" --publish "127.0.0.1:${decl_port}:3080" "${hardening_no_ws[@]}" --shm-size 1g \
+    --volume "${decl_vol}:/home/node/.dsh" \
+    --volume "${decl_ws_vol}:/workspace" \
+    --volume "${decl_key_file}:/run/smoke-deepseek-key:ro" \
+    --env DSH_SUPERAGENT_PUBLIC_PORT="${decl_port}" \
+    --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/smoke-repo \
+    --env DSH_SUPERAGENT_GITHUB_ALLOWED=alice,bob \
+    --env DSH_SUPERAGENT_GITHUB_BOTS='dependabot[bot]' \
+    --env DSH_SUPERAGENT_AUTO_CLONE=0 \
+    --env DSH_SUPERAGENT_COMMIT_AUTHOR='Smoke Bot <bot@example.invalid>' \
+    --env DSH_SUPERAGENT_DISCLOSURE_LINE='Automated smoke message.' \
+    "${image}" >/dev/null
+  wait_ready "${decl}" "${decl_port}"
+  curl --silent --output /dev/null --cookie-jar "${decl_jar}" "http://127.0.0.1:${decl_port}/?token=${token}"
+  superagent_ready "${decl}" "${decl_port}"
+  decl_api="http://127.0.0.1:${decl_port}/orchestrator/api"
+  decl_json() { curl --silent --fail --cookie "${decl_jar}" --header 'x-orchestrator-request: 1' "$@"; }
+  [[ "$(decl_json "${decl_api}/state" | jq -r '.paused')" == false ]] \
+    || fail "superagent declarative: expected paused=false when repository and allowed accounts are set"
+  decl_settings="$(decl_json "${decl_api}/settings")" || fail "superagent declarative: GET settings failed"
+  jq -e '
+    .blocks.eval.value.mode == "off"
+    and (.sources[] | select(.id == "github") | .value.enabled == true and .value.config.repository == "smoke/smoke-repo" and .value.config.cli == "/usr/local/bin/gh")
+    and (.blocks.policy.value.sources.github.allowed | map(.id) == ["alice", "bob"])
+    and (.blocks.policy.value.sources.github.bots | map(.id) == ["dependabot[bot]"])
+    and (.blocks.executor.value.prepare | contains("git -C '\''/workspace/smoke-repo'\''"))
+  ' <<<"${decl_settings}" >/dev/null || fail "superagent declarative: unexpected settings: ${decl_settings}"
+  decl_prompts="$(decl_json "${decl_api}/prompts")" || fail "superagent declarative: GET prompts failed"
+  jq -e '
+    .current.revision == 1
+    and (.current.config.delivery | contains("Commit as author: Smoke Bot <bot@example.invalid>."))
+    and (.current.config.communication | contains("Automated smoke message."))
+  ' <<<"${decl_prompts}" >/dev/null || fail "superagent declarative: unexpected prompts: ${decl_prompts}"
+  in_container "${decl}" 'grep -rq "/workspace/smoke-repo" "$DSH_HOME/storages/workspace"' \
+    || fail "superagent declarative: default workspace /workspace/smoke-repo was not registered"
+  in_container "${decl}" '
+    found=0
+    for f in /proc/[0-9]*/environ; do
+      [ -r "$f" ] || continue
+      if tr "\0" "\n" < "$f" | grep -qx "DEEPSEEK_API_KEY=sk-smoke-deepseek-key"; then
+        found=1
+        ! tr "\0" "\n" < "$f" | grep -q "^DEEPSEEK_API_KEY_FILE="
+      fi
+    done
+    test "$found" = 1
+  ' || fail "superagent declarative: DEEPSEEK_API_KEY_FILE was not exported as DEEPSEEK_API_KEY (or _FILE lingered)"
+  # Pause via UI API and restart: declarative env vars must NOT overwrite existing state.
+  decl_json --request POST --header 'content-type: application/json' --data '{"paused":true}' "${decl_api}/executor/pause" >/dev/null \
+    || fail "superagent declarative: pausing via API failed"
+  docker restart --time 60 "${decl}" >/dev/null
+  wait_ready "${decl}" "${decl_port}"
+  curl --silent --output /dev/null --cookie-jar "${decl_jar}" "http://127.0.0.1:${decl_port}/?token=${token}"
+  superagent_ready "${decl}" "${decl_port}"
+  [[ "$(decl_json "${decl_api}/state" | jq -r '.paused')" == true ]] \
+    || fail "superagent declarative: restart overwrote saved pause state"
+  docker stop --time 60 "${decl}" >/dev/null
+  pass "superagent declarative: env vars + DEEPSEEK_API_KEY_FILE seed settings, prepare, prompts and default workspace; restarts preserve UI edits"
+
+  # YAML seed file + env override (env wins over seed file).
+  yaml_seed="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-seed.XXXXXX.yaml")"; temp_files+=("${yaml_seed}")
+  cat > "${yaml_seed}" <<'YAML'
+eval:
+  mode: observe
+sources:
+  github:
+    config:
+      repository: smoke/from-yaml
+policy:
+  sources:
+    github:
+      allowed:
+        - alice
+YAML
+  chmod 0644 "${yaml_seed}"
+  yaml_c="dsh-augmented-smoke-sa-yaml-${suffix}"; containers+=("${yaml_c}")
+  yaml_port="$(( 20000 + RANDOM % 20000 ))"
+  yaml_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-yaml.XXXXXX")"; temp_files+=("${yaml_jar}")
+  docker run --detach --name "${yaml_c}" --publish "127.0.0.1:${yaml_port}:3080" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --volume "${yaml_seed}:/run/smoke-seed.yaml:ro" \
+    --env DSH_SUPERAGENT_PUBLIC_PORT="${yaml_port}" \
+    --env DSH_SUPERAGENT_SEED_FILE=/run/smoke-seed.yaml \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/from-env \
+    --env DSH_SUPERAGENT_AUTO_CLONE=0 \
+    "${image}" >/dev/null
+  wait_ready "${yaml_c}" "${yaml_port}"
+  curl --silent --output /dev/null --cookie-jar "${yaml_jar}" "http://127.0.0.1:${yaml_port}/?token=${token}"
+  superagent_ready "${yaml_c}" "${yaml_port}"
+  yaml_settings="$(curl --silent --fail --cookie "${yaml_jar}" --header 'x-orchestrator-request: 1' "http://127.0.0.1:${yaml_port}/orchestrator/api/settings")" \
+    || fail "superagent YAML seed: GET settings failed"
+  jq -e '
+    .blocks.eval.value.mode == "observe"
+    and (.sources[] | select(.id == "github") | .value.enabled == true and .value.config.repository == "smoke/from-env")
+  ' <<<"${yaml_settings}" >/dev/null || fail "superagent YAML seed: unexpected merged settings: ${yaml_settings}"
+  docker stop --time 60 "${yaml_c}" >/dev/null
+  pass "superagent YAML seed file: parsed via yq and overridden by env vars"
+
+  # Fail closed on invalid declarative config or conflicting secret env vars.
+  bad_cfg="dsh-augmented-smoke-sa-badcfg-${suffix}"; containers+=("${bad_cfg}")
+  docker run --name "${bad_cfg}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=not-a-repo \
+    "${image}" true >/dev/null 2>&1 \
+    && fail "superagent: container started despite invalid DSH_SUPERAGENT_GITHUB_REPOSITORY"
+  bad_key="dsh-augmented-smoke-sa-badkey-${suffix}"; containers+=("${bad_key}")
+  docker run --name "${bad_key}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DEEPSEEK_API_KEY=sk-1 --env DEEPSEEK_API_KEY_FILE=/nonexistent \
+    "${image}" true >/dev/null 2>&1 \
+    && fail "superagent: container started despite both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE set"
+  pass "superagent: invalid declarative config and ambiguous secret vars fail closed"
 fi
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with

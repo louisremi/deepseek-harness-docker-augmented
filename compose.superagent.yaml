@@ -2,8 +2,8 @@
 # DSH Super Agent prototype (README: "Superagent variant"), on top of
 # compose.yaml and compose.bwrap.yaml:
 #
-#   DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
-#     docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+#   cp .env.superagent.example .env && $EDITOR .env
+#   docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
 #
 # It is its own project (`name:` below, so no -p is needed) with its own
 # volumes, next to, never instead of, a personal Harness: its Executors run
@@ -13,8 +13,28 @@
 # socket or your home. The image refuses to start on a Harness home whose
 # existing profile does not enable the plugin (someone else's Harness).
 #
-# A fresh Harness home starts with the plugin enabled but paused, every Source
-# and evaluation off; set it up in the Superagent panel.
+# First start:
+# - Without declarative settings below, a fresh Harness home starts paused with
+#   every Source and evaluation off (GitHub CLI pre-filled to /usr/local/bin/gh).
+# - When both DSH_SUPERAGENT_GITHUB_REPOSITORY and DSH_SUPERAGENT_GITHUB_ALLOWED
+#   are set (via env or DSH_SUPERAGENT_SEED_FILE), the entrypoint authenticates
+#   gh, clones the repository into /workspace/<repo>, registers it as the
+#   default workspace, wires the worktree prepare command, enables the GitHub
+#   Source and starts unpaused (eval stays off unless DSH_SUPERAGENT_EVAL_MODE
+#   is set; set DSH_SUPERAGENT_PAUSED=true to stay paused). An existing
+#   state/superagent directory is never overwritten on restart.
+#
+# Prefer Docker secrets (*_FILE) over inline tokens in production, e.g. in a
+# local compose.override.yaml:
+#   services:
+#     deepseek-harness:
+#       secrets: [deepseek_api_key, superagent_gh_token]
+#       environment:
+#         DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
+#         DSH_SUPERAGENT_GH_TOKEN_FILE: /run/secrets/superagent_gh_token
+#   secrets:
+#     deepseek_api_key:    { file: ./secrets/deepseek_api_key }
+#     superagent_gh_token: { file: ./secrets/superagent_gh_token }
 name: dsh-superagent
 services:
   deepseek-harness:
@@ -26,6 +46,42 @@ services:
       # Comma-separated names a reverse proxy presents for the panel (e.g.
       # superagent.example.ts.net); also add them with --trusted-host.
       DSH_SUPERAGENT_TRUSTED_HOSTS: ${DSH_SUPERAGENT_TRUSTED_HOSTS:-}
+      # Model provider credentials (set at most one of DEEPSEEK_API_KEY / _FILE).
+      # UI-saved keys in $DSH_HOME/.credentials.yaml take precedence over env.
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_API_KEY_FILE: ${DEEPSEEK_API_KEY_FILE:-}
+      # Agent GitHub PAT (set at most one of _TOKEN / _TOKEN_FILE). Persisted
+      # into $GH_CONFIG_DIR via `gh auth login --with-token` and unset before dsh
+      # starts (dsh-superagent strips GH_TOKEN/GITHUB_TOKEN from workers).
+      DSH_SUPERAGENT_GH_TOKEN: ${DSH_SUPERAGENT_GH_TOKEN:-}
+      DSH_SUPERAGENT_GH_TOKEN_FILE: ${DSH_SUPERAGENT_GH_TOKEN_FILE:-}
+      # Optional mounted YAML or JSON seed file for advanced rules, admission
+      # tables, Feishu, or custom prompt sections (env vars override it).
+      DSH_SUPERAGENT_SEED_FILE: ${DSH_SUPERAGENT_SEED_FILE:-}
+      # Declarative GitHub Source, Policy, Eval, Execution and Prompts (seed-once
+      # on a fresh state/superagent; see .env.superagent.example and README).
+      DSH_SUPERAGENT_GITHUB_REPOSITORY: ${DSH_SUPERAGENT_GITHUB_REPOSITORY:-}
+      DSH_SUPERAGENT_GITHUB_CLI: ${DSH_SUPERAGENT_GITHUB_CLI:-}
+      DSH_SUPERAGENT_GITHUB_ENABLED: ${DSH_SUPERAGENT_GITHUB_ENABLED:-}
+      DSH_SUPERAGENT_GITHUB_ALLOWED: ${DSH_SUPERAGENT_GITHUB_ALLOWED:-}
+      DSH_SUPERAGENT_GITHUB_BOTS: ${DSH_SUPERAGENT_GITHUB_BOTS:-}
+      DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES: ${DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES:-}
+      DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS: ${DSH_SUPERAGENT_GITHUB_OBSERVE_PULLS:-}
+      DSH_SUPERAGENT_GITHUB_OBSERVE_COMMENTS: ${DSH_SUPERAGENT_GITHUB_OBSERVE_COMMENTS:-}
+      DSH_SUPERAGENT_GITHUB_OBSERVE_CI: ${DSH_SUPERAGENT_GITHUB_OBSERVE_CI:-}
+      DSH_SUPERAGENT_GITHUB_POLL_SECONDS: ${DSH_SUPERAGENT_GITHUB_POLL_SECONDS:-}
+      DSH_SUPERAGENT_PAUSED: ${DSH_SUPERAGENT_PAUSED:-}
+      DSH_SUPERAGENT_EVAL_MODE: ${DSH_SUPERAGENT_EVAL_MODE:-}
+      DSH_SUPERAGENT_EVAL_MODEL: ${DSH_SUPERAGENT_EVAL_MODEL:-}
+      DSH_SUPERAGENT_EXECUTOR_MODEL: ${DSH_SUPERAGENT_EXECUTOR_MODEL:-}
+      DSH_SUPERAGENT_MAX_WORKERS: ${DSH_SUPERAGENT_MAX_WORKERS:-}
+      DSH_SUPERAGENT_REPO_DIR: ${DSH_SUPERAGENT_REPO_DIR:-}
+      DSH_SUPERAGENT_AUTO_CLONE: ${DSH_SUPERAGENT_AUTO_CLONE:-}
+      DSH_SUPERAGENT_PREPARE_COMMAND: ${DSH_SUPERAGENT_PREPARE_COMMAND:-}
+      DSH_SUPERAGENT_BLOCKED_COMMANDS: ${DSH_SUPERAGENT_BLOCKED_COMMANDS:-}
+      DSH_SUPERAGENT_COMMIT_AUTHOR: ${DSH_SUPERAGENT_COMMIT_AUTHOR:-}
+      DSH_SUPERAGENT_DISCLOSURE_LINE: ${DSH_SUPERAGENT_DISCLOSURE_LINE:-}
+      DSH_SUPERAGENT_DEFAULT_WORKSPACE: ${DSH_SUPERAGENT_DEFAULT_WORKSPACE:-}
     volumes:
       # Same container paths as compose.yaml, so these replace its mounts:
       # neither the personal Harness home nor DSH_WORKSPACE is ever mounted.
