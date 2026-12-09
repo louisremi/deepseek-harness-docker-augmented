@@ -147,17 +147,125 @@ FROM superagent-build AS superagent-for-superagent
 # hadolint ignore=DL3006
 FROM superagent-for-${VARIANT} AS superagent
 
+# ---------- Release binaries (checksum-pinned, parallel per-tool stages) -----
+# Each tool builds in its own sibling stage FROM base-${VARIANT} (reusing the
+# variant's already-pulled base image with zero extra pulls), so BuildKit
+# fetches all four concurrently and bumping one tool (e.g. weekly ocr) never
+# invalidates the other binaries, apt, npm, the Python venv, or the seed profile.
+# gh and glab are not here: upstream ships both (since 0.2.3-alpha.3-r3,
+# checksum-pinned, with GH_CONFIG_DIR / GLAB_CONFIG_DIR under the Harness
+# home); the contract step below asserts they are still on PATH.
+
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tool-yq
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=mikefarah/yq
+ARG YQ_VERSION=4.54.3
+ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+ARG YQ_SHA256_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
+USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN set -eux; \
+    case "${TARGETARCH}" in amd64) sha="${YQ_SHA256_AMD64}" ;; arm64) sha="${YQ_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
+    mkdir -p /out; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output /out/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}"; \
+    echo "${sha}  /out/yq" | sha256sum --check --strict -; \
+    chmod 0755 /out/yq; \
+    /out/yq --version | grep -F "${YQ_VERSION}"
+
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tool-fzf
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=junegunn/fzf
+ARG FZF_VERSION=0.75.0
+ARG FZF_SHA256_AMD64=0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c
+ARG FZF_SHA256_ARM64=bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833aeb4d59
+USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN set -eux; \
+    case "${TARGETARCH}" in amd64) sha="${FZF_SHA256_AMD64}" ;; arm64) sha="${FZF_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
+    tmp="$(mktemp -d)"; mkdir -p /out; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output "${tmp}/fzf.tgz" "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-linux_${TARGETARCH}.tar.gz"; \
+    echo "${sha}  ${tmp}/fzf.tgz" | sha256sum --check --strict -; \
+    tar -xzf "${tmp}/fzf.tgz" -C /out fzf; \
+    chmod 0755 /out/fzf; \
+    rm -rf "${tmp}"; \
+    test "$(/out/fzf --version | awk '{print $1}')" = "${FZF_VERSION}"
+
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tool-atuin
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=atuinsh/atuin
+ARG ATUIN_VERSION=18.26.0
+ARG ATUIN_SHA256_AMD64=3a5dfc6c8d627c3e21721c68f4705c6c50c579b6df5ca7c833d22b72a0e41c1f
+ARG ATUIN_SHA256_ARM64=00869644839922675c5ab9533a4a982bc0256d62d627f84b55ead35ebba4b911
+USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) sha="${ATUIN_SHA256_AMD64}"; atuin_target=x86_64-unknown-linux-musl ;; \
+      arm64) sha="${ATUIN_SHA256_ARM64}"; atuin_target=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    tmp="$(mktemp -d)"; mkdir -p /out; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output "${tmp}/atuin.tgz" "https://github.com/atuinsh/atuin/releases/download/v${ATUIN_VERSION}/atuin-${atuin_target}.tar.gz"; \
+    echo "${sha}  ${tmp}/atuin.tgz" | sha256sum --check --strict -; \
+    tar -xzf "${tmp}/atuin.tgz" -C "${tmp}"; \
+    install -m 0755 "${tmp}/atuin-${atuin_target}/atuin" /out/atuin; \
+    rm -rf "${tmp}"; \
+    /out/atuin --version | grep -F "${ATUIN_VERSION}"
+
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tool-ocr
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=alibaba/open-code-review
+ARG OCR_VERSION=1.14.9
+ARG OCR_SHA256_AMD64=0aa015188399050504beb5dff362f4ca1932e1a5fc3a035a98c8076a55130617
+ARG OCR_SHA256_ARM64=6b70a2514a4a5e33c0c2181e41560556b089ea722194c4f80cc75cf391cfa0cf
+USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN set -eux; \
+    case "${TARGETARCH}" in amd64) sha="${OCR_SHA256_AMD64}" ;; arm64) sha="${OCR_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
+    mkdir -p /out; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output /out/ocr "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-${TARGETARCH}"; \
+    echo "${sha}  /out/ocr" | sha256sum --check --strict -; \
+    chmod 0755 /out/ocr; \
+    /out/ocr --version | grep -F "v${OCR_VERSION}"
+
+# ---------- npm developer CLIs (parallel sibling stage) ---------------------
+# A locked project under /opt/devtools/npm instead of `npm i -g`, so Renovate
+# manages exact versions and the lockfile. Install scripts are governed by the
+# allowScripts policy in tools/npm/package.json. No AI CLIs, and no pnpm
+# (upstream pins its own for `dsh plugin`).
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tools-npm
+USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+COPY tools/npm/package.json tools/npm/package-lock.json /opt/devtools/npm/
+WORKDIR /opt/devtools/npm
+RUN set -eux; \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --omit=dev --no-audit --no-fund \
+      --cache /tmp/npm-cache --strict-allow-scripts; \
+    rm -rf /tmp/npm-cache; \
+    for b in playwright tsc tsx vite esbuild eslint prettier serve nodemon concurrently dotenv; do \
+      test -x "node_modules/.bin/$b" || { echo "missing npm bin: $b" >&2; exit 1; }; \
+    done
+
+# ---------- Base contract, patches and Debian developer packages ------------
 # BuildKit only builds the stage VARIANT selects.
 # hadolint ignore=DL3006
-FROM base-${VARIANT} AS augmented
+FROM base-${VARIANT} AS patched-base
 
 ARG VARIANT
-ARG BASE_DEFAULT
-ARG BASE_BWRAP
-ARG BASE_UNGOOGLED
-ARG SUPERAGENT_PLUGIN_DIR
-ARG SUPERAGENT_DEFAULTS_DIR
-ARG TARGETARCH
 ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai
 
 USER root
@@ -284,8 +392,35 @@ RUN set -eux; \
     ln -sf /usr/bin/fdfind /usr/local/bin/fd; \
     ln -sf /usr/bin/batcat /usr/local/bin/bat
 
+# ---------- Python libraries (venv, sibling stage) --------------------------
+# Built in its own stage FROM patched-base (which already has python3-venv),
+# so bumping tools/python/requirements.txt never invalidates the seed profile,
+# superagent, npm CLIs, or release binaries.
+# On PATH after upstream's: `python` and `pip` are the venv, `python3` stays
+# upstream's bare interpreter (agents/AGENTS.md tells the model).
+FROM patched-base AS tools-python
+COPY tools/python/requirements.txt /opt/devtools/python/requirements.txt
+RUN set -eux; \
+    python3 -m venv /opt/devtools/venv; \
+    /opt/devtools/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+      --only-binary=:all: -r /opt/devtools/python/requirements.txt; \
+    /opt/devtools/venv/bin/pip check
+
+# ---------- Final assembly stage --------------------------------------------
+FROM patched-base AS augmented
+
+ARG VARIANT
+ARG BASE_DEFAULT
+ARG BASE_BWRAP
+ARG BASE_UNGOOGLED
+ARG SUPERAGENT_PLUGIN_DIR
+ARG SUPERAGENT_DEFAULTS_DIR
+
 # ---------- Superagent: the plugin and what its Executors need ----------------
 # VARIANT=superagent only (the other variants copy nothing and assert so).
+# Placed before the seed profile (which links /opt/dsh-superagent) and before
+# the independent tool copies below, so a fork bump never invalidates apt,
+# release binaries, npm CLIs, or the Python venv.
 # git-lfs: the worker git configuration the plugin writes declares the LFS
 # filters (required), so a repository using LFS needs the binary.
 COPY --from=superagent --chown=root:root /out/ /
@@ -309,87 +444,6 @@ RUN set -eux; \
     chmod -R go-w "${SUPERAGENT_PLUGIN_DIR}" "${SUPERAGENT_DEFAULTS_DIR}"; \
     chmod 0644 "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
     node --input-type=module -e "await import('${SUPERAGENT_PLUGIN_DIR}/lib/index.js')"
-
-# ---------- Release binaries (checksum-pinned, both architectures) ---------
-# gh and glab are not here: upstream ships both (since 0.2.3-alpha.3-r3,
-# checksum-pinned, with GH_CONFIG_DIR / GLAB_CONFIG_DIR under the Harness
-# home); the contract step above asserts they are still on PATH.
-# renovate: datasource=github-releases depName=mikefarah/yq
-ARG YQ_VERSION=4.54.3
-ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
-ARG YQ_SHA256_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
-# renovate: datasource=github-releases depName=junegunn/fzf
-ARG FZF_VERSION=0.75.0
-ARG FZF_SHA256_AMD64=0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c
-ARG FZF_SHA256_ARM64=bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833aeb4d59
-# renovate: datasource=github-releases depName=atuinsh/atuin
-ARG ATUIN_VERSION=18.26.0
-ARG ATUIN_SHA256_AMD64=3a5dfc6c8d627c3e21721c68f4705c6c50c579b6df5ca7c833d22b72a0e41c1f
-ARG ATUIN_SHA256_ARM64=00869644839922675c5ab9533a4a982bc0256d62d627f84b55ead35ebba4b911
-# renovate: datasource=github-releases depName=alibaba/open-code-review
-ARG OCR_VERSION=1.14.9
-ARG OCR_SHA256_AMD64=0aa015188399050504beb5dff362f4ca1932e1a5fc3a035a98c8076a55130617
-ARG OCR_SHA256_ARM64=6b70a2514a4a5e33c0c2181e41560556b089ea722194c4f80cc75cf391cfa0cf
-
-# hadolint ignore=DL3008
-RUN set -eux; \
-    case "${TARGETARCH}" in \
-      amd64) arch_uc=AMD64; atuin_target=x86_64-unknown-linux-musl ;; \
-      arm64) arch_uc=ARM64; atuin_target=aarch64-unknown-linux-musl ;; \
-      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    sha() { eval "printf '%s' \"\${$1_SHA256_${arch_uc}}\""; }; \
-    fetch() { curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 --output "$2" "$1"; }; \
-    tmp="$(mktemp -d)"; \
-    \
-    fetch "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" "$tmp/yq"; \
-    echo "$(sha YQ)  $tmp/yq" | sha256sum --check --strict -; \
-    install -m 0755 "$tmp/yq" /usr/local/bin/yq; \
-    \
-    fetch "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-linux_${TARGETARCH}.tar.gz" "$tmp/fzf.tgz"; \
-    echo "$(sha FZF)  $tmp/fzf.tgz" | sha256sum --check --strict -; \
-    tar -xzf "$tmp/fzf.tgz" -C /usr/local/bin fzf; \
-    \
-    fetch "https://github.com/atuinsh/atuin/releases/download/v${ATUIN_VERSION}/atuin-${atuin_target}.tar.gz" "$tmp/atuin.tgz"; \
-    echo "$(sha ATUIN)  $tmp/atuin.tgz" | sha256sum --check --strict -; \
-    mkdir "$tmp/atuin"; tar -xzf "$tmp/atuin.tgz" -C "$tmp/atuin"; \
-    install -m 0755 "$tmp/atuin/atuin-${atuin_target}/atuin" /usr/local/bin/atuin; \
-    \
-    fetch "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-${TARGETARCH}" "$tmp/ocr"; \
-    echo "$(sha OCR)  $tmp/ocr" | sha256sum --check --strict -; \
-    install -m 0755 "$tmp/ocr" /usr/local/bin/ocr; \
-    \
-    rm -rf "$tmp"; \
-    yq --version | grep -F "${YQ_VERSION}"; \
-    test "$(fzf --version | awk '{print $1}')" = "${FZF_VERSION}"; \
-    atuin --version | grep -F "${ATUIN_VERSION}"; \
-    ocr --version | grep -F "v${OCR_VERSION}"
-
-# ---------- npm developer CLIs ----------------------------------------------
-# A locked project under /opt/devtools/npm instead of `npm i -g`, so Renovate
-# manages exact versions and the lockfile. Install scripts are governed by the
-# allowScripts policy in tools/npm/package.json. No AI CLIs, and no pnpm
-# (upstream pins its own for `dsh plugin`).
-COPY tools/npm/package.json tools/npm/package-lock.json /opt/devtools/npm/
-WORKDIR /opt/devtools/npm
-RUN set -eux; \
-    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --omit=dev --no-audit --no-fund \
-      --cache /tmp/npm-cache --strict-allow-scripts; \
-    rm -rf /tmp/npm-cache; \
-    for b in playwright tsc tsx vite esbuild eslint prettier serve nodemon concurrently dotenv; do \
-      test -x "node_modules/.bin/$b" || { echo "missing npm bin: $b" >&2; exit 1; }; \
-    done
-WORKDIR /
-
-# ---------- Python libraries (venv) -----------------------------------------
-# On PATH after upstream's: `python` and `pip` are the venv, `python3` stays
-# upstream's bare interpreter (agents/AGENTS.md tells the model).
-COPY tools/python/requirements.txt /opt/devtools/python/requirements.txt
-RUN set -eux; \
-    python3 -m venv /opt/devtools/venv; \
-    /opt/devtools/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
-      --only-binary=:all: -r /opt/devtools/python/requirements.txt; \
-    /opt/devtools/venv/bin/pip check
 
 # ---------- dsh plugins: seed `web` profile -----------------------------------
 # tools/dsh-plugins/package.json lists the plugins (exact pins, Renovate-managed)
@@ -421,6 +475,17 @@ RUN set -eux; \
     test -z "$(ls -A "${DSH_HOME}")" \
       || { ls -la "${DSH_HOME}" >&2; echo "PLUGIN GUARD: unexpected leftovers in ${DSH_HOME}" >&2; exit 1; }
 USER root
+
+# ---------- Independent tool layers (copied after seed profile) --------------
+# Nothing above uses these, so a bump to npm, Python, or any single release
+# binary only copies its layer and regenerates MANIFEST.txt.
+COPY --from=tools-python --chown=root:root /opt/devtools/venv /opt/devtools/venv
+COPY --from=tools-python --chown=root:root /opt/devtools/python /opt/devtools/python
+COPY --from=tools-npm --chown=root:root /opt/devtools/npm /opt/devtools/npm
+COPY --from=tool-yq --chown=root:root /out/yq /usr/local/bin/yq
+COPY --from=tool-fzf --chown=root:root /out/fzf /usr/local/bin/fzf
+COPY --from=tool-atuin --chown=root:root /out/atuin /usr/local/bin/atuin
+COPY --from=tool-ocr --chown=root:root /out/ocr /usr/local/bin/ocr
 
 # ---------- Entrypoint wrapper ----------------------------------------------
 # Seeds the profile (above), then execs upstream's entrypoint unchanged.
