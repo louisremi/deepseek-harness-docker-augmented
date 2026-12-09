@@ -8,7 +8,7 @@
 // Global-only options (allowedCommands, ...) live in .github/renovate-global.json5.
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
-  extends: ['config:recommended', ':dependencyDashboard', ':semanticCommitTypeAll(chore)'],
+  extends: ['config:recommended', ':dependencyDashboard', ':semanticCommitTypeAll(chore)', 'helpers:pinGitHubActionDigests'],
 
   dependencyDashboard: {
     title: 'Dependency Dashboard (Renovate)',

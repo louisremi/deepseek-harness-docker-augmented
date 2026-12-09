@@ -68,7 +68,7 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       latest: ${{ steps.plan.outputs.latest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -118,10 +118,10 @@ jobs:
           # Fails (instead of guessing) when the GitHub API is unavailable.
           scripts/release-plan.sh decide "${EVENT}" "${REF}" "${BEFORE}" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
       - name: Install hadolint
@@ -165,7 +165,7 @@ jobs:
         if: env.ENABLED != 'true'
         run: echo "No Dockerfile/agents/tools/scripts change; image build skipped."
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: env.ENABLED == 'true'
 
       # Ubuntu 24.04 runners restrict unprivileged user namespaces through
@@ -176,14 +176,14 @@ jobs:
         if: env.ENABLED == 'true' && (matrix.variant == 'bwrap' || matrix.variant == 'superagent')
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         if: env.ENABLED == 'true'
 
       # Authenticated pulls avoid Docker Hub rate limits. Secrets are not
       # available to fork PRs; the build still works anonymously there.
       - name: Log in to Docker Hub
         if: env.ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -193,7 +193,7 @@ jobs:
       # release builds refresh the shared cache.
       - name: Log in to GHCR (build cache)
         if: env.ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -201,7 +201,7 @@ jobs:
 
       - name: Build (load for smoke test)
         if: env.ENABLED == 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -230,7 +230,7 @@ jobs:
       - name: Push by digest
         id: push
         if: env.PUBLISH == 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -248,7 +248,7 @@ jobs:
         if: env.PUBLISH == 'true'
         run: echo "${{ steps.push.outputs.digest }}" > "out/digest-${{ matrix.variant }}-${{ matrix.arch }}"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: env.ENABLED == 'true'
         with:
           name: build-${{ matrix.variant }}-${{ matrix.arch }}
@@ -282,14 +282,14 @@ jobs:
       group: publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: build-*
           path: artifacts
           merge-multiple: true
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
