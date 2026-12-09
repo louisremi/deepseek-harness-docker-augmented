@@ -1,0 +1,65 @@
+# Optional overlay: isolated Docker-in-Docker sidecar via Nestybox Sysbox
+# (no --privileged, no host /var/run/docker.sock), layered on top of
+# compose.yaml + compose.bwrap.yaml + compose.superagent.yaml:
+#
+#   DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+#     docker compose -f compose.yaml -f compose.bwrap.yaml \
+#       -f compose.superagent.yaml -f compose.dind-sysbox.yaml up -d
+#
+# Both services share dind's network namespace (`network_mode: "service:dind"`)
+# so unmodified test suites that run `docker run -p ...`, `docker port`, and
+# connect to `127.0.0.1:<port>` work out of the box. Linux/Sysbox requires both
+# containers sharing a network namespace to run under `sysbox-runc`.
+#
+# Guide, prerequisites (Sysbox CE >= v0.7.1, Linux >= 5.15, ext4/xfs),
+# non-Landlock / Unraid notes and caveats (nestybox/sysbox#1058, relaxed-read-only):
+#   docs/superagent-sysbox-docker.md
+#
+# Needs Docker Compose >= 2.24 (`!reset`).
+services:
+  dind:
+    # Pinned to the 27.x line (widely reported stable with Sysbox) by tag + digest;
+    # Renovate keeps it updated within <28.
+    image: docker.io/library/docker:27.5.1-dind@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    runtime: sysbox-runc
+    privileged: false
+    environment:
+      # Loopback-only daemon inside the shared container network namespace:
+      # port 2375 is never bound on 0.0.0.0 and never published to the host.
+      DOCKER_TLS_CERTDIR: ""
+    # Starting with `dockerd` keeps dockerd-entrypoint.sh's DinD init while
+    # preventing it from injecting `--host=tcp://0.0.0.0:2375`.
+    command:
+      - dockerd
+      - --host=tcp://127.0.0.1:2375
+      - --host=unix:///var/run/docker.sock
+      - --tls=false
+    # dind owns the shared network namespace, so it publishes dsh's loopback ports.
+    ports:
+      - "127.0.0.1:${DSH_PORT:-3080}:3080"
+      - "127.0.0.1:${DSH_DESKTOP_PORT:-6080}:6080"
+    volumes:
+      # Same /workspace path as deepseek-harness so `docker run -v /workspace/...`
+      # bind mounts resolve identically. Never mount dsh-superagent-home here:
+      # inner test containers must not see gh tokens or dsh credentials.
+      - ${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace
+    healthcheck:
+      test: ["CMD", "docker", "-H", "tcp://127.0.0.1:2375", "info"]
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+    restart: unless-stopped
+
+  deepseek-harness:
+    # Linux/Sysbox requires both containers sharing a network namespace to use
+    # sysbox-runc. Sysbox requires `relaxed-read-only` in sysbox-mgr when
+    # compose.yaml's `read_only: true` stays enabled (see the guide).
+    runtime: sysbox-runc
+    network_mode: "service:dind"
+    ports: !reset []
+    environment:
+      DOCKER_HOST: tcp://127.0.0.1:2375
+    depends_on:
+      dind:
+        condition: service_healthy

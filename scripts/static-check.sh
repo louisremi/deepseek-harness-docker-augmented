@@ -445,6 +445,38 @@ else
   skip "yq not installed (superagent overlay check)"
 fi
 
+step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
+dind_sysbox_pin() {
+  local line
+  line="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
+  grep -Eq '^docker\.io/library/docker:27\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
+    || { echo "  dind image must be docker.io/library/docker:27.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
+}
+dind_sysbox_overlay() {
+  # Unprivileged Sysbox sidecar sharing loopback with deepseek-harness:
+  # never privileged, never mounts host docker.sock, DSH_WORKSPACE or
+  # dsh-superagent-home, and never binds 0.0.0.0:2375 or publishes 2375.
+  local o=compose.dind-sysbox.yaml
+  [[ "$(yq '.services.dind.runtime' "${o}")" == sysbox-runc ]] \
+    && [[ "$(yq '.services.dind.privileged' "${o}")" == false ]] \
+    && [[ "$(yq '.services.deepseek-harness.runtime' "${o}")" == sysbox-runc ]] \
+    && [[ "$(yq '.services.deepseek-harness.network_mode' "${o}")" == service:dind ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DOCKER_HOST' "${o}")" == tcp://127.0.0.1:2375 ]] \
+    && yq '.services.dind.command[]' "${o}" | grep -qx -- '--host=tcp://127.0.0.1:2375' \
+    && ! yq '.services.dind.command[]' "${o}" | grep -q '0\.0\.0\.0' \
+    && yq '.services.dind.ports[]' "${o}" | grep -qE '^127\.0\.0\.1:' \
+    && ! yq '.services.dind.ports[]' "${o}" | grep -qvE '^127\.0\.0\.1:' \
+    && ! yq '.services.dind.ports[]' "${o}" | grep -q '2375' \
+    && [[ "$(yq '.services.dind.volumes | join(",")' "${o}")" == '${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
+    && ! grep -Eq '^[^#]*(DSH_WORKSPACE|dsh-superagent-home|:/var/run/docker\.sock|privileged:[[:space:]]*true)' "${o}"
+}
+if command -v yq >/dev/null 2>&1; then
+  check "Sysbox DinD image pinned by 27.x-dind tag+digest" dind_sysbox_pin
+  check "Sysbox DinD overlay: sysbox-runc, unprivileged, loopback-only dockerd, workspace-only volume, no host socket or home" dind_sysbox_overlay
+else
+  skip "yq not installed (Sysbox DinD overlay checks)"
+fi
+
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
 pocket_id_pin() {
   local line
@@ -590,6 +622,26 @@ if (( online )); then
     [[ "${remote}" == "${digest}" ]] || { echo "  ${tag} is ${remote:-unknown}, pinned ${digest}" >&2; return 1; }
   }
   check "pocket-id:<tag> still resolves to the pinned digest" pocket_id_registry_pin
+
+  step "Sysbox DinD pin matches the registry"
+  dind_registry_pin() {
+    local ref tag digest token remote
+    if command -v yq >/dev/null 2>&1; then
+      ref="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
+    else
+      ref="$(sed -n 's/^[[:space:]]*image:[[:space:]]*//p' compose.dind-sysbox.yaml | head -n1)"
+    fi
+    tag="${ref%%@*}"; tag="${tag##*:}"
+    digest="${ref##*@}"
+    token="$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/docker:pull" | jq -r .token)" \
+      || return 1
+    remote="$(curl -fsSI -H "Authorization: Bearer ${token}" \
+      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+      "https://registry-1.docker.io/v2/library/docker/manifests/${tag}" \
+      | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p')"
+    [[ "${remote}" == "${digest}" ]] || { echo "  docker:${tag} is ${remote:-unknown}, pinned ${digest}" >&2; return 1; }
+  }
+  check "docker:<tag> still resolves to the pinned digest" dind_registry_pin
 
   step "cross-site page-load patch against the pinned dsh"
   # The build runs the same test on the base image's file; this catches an

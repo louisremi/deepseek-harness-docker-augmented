@@ -265,6 +265,9 @@ RUN set -eux; \
       bat \
       default-mysql-client \
       dnsutils \
+      docker-buildx \
+      docker-cli \
+      docker-compose \
       fd-find \
       fonts-noto-color-emoji \
       htop \

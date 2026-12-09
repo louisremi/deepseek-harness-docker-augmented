@@ -36,12 +36,17 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 | Network | `curl`, `wget`, `dig`, `ip`, `ss`, `ssh` |
 | Processes & debugging | `htop`, `ps`, `lsof`, `strace` |
 | Databases (clients) | `psql`, `redis-cli`, `sqlite3`, `mysql`, `mysqldump` (MariaDB client) |
+| Containers (client) | `docker`, `docker-compose` (CLI plugins: compose, buildx; needs a daemon) |
 | Images | `convert`, `identify`, `mogrify` (ImageMagick) |
 | Build | `gcc`, `g++`, `make`, `pkg-config` |
 | Node.js & web | `node`, `npm`, `npx`, `pnpm`, `tsc`, `tsx`, `vite`, `esbuild`, `eslint`, `prettier`, `serve`, `nodemon`, `concurrently`, `dotenv`, `playwright` |
 | Python | `python`, `pip`, `pytest`, `flake8`, `bandit`, `desloppify` |
 <!-- /commands -->
 
+- `docker` is a client CLI only (with `docker compose` and `docker buildx`
+  plugins, no local `dockerd`). Check `docker info >/dev/null 2>&1` before
+  assuming containers are available: it works when the deployment attaches an
+  isolated Docker daemon (e.g. a Sysbox DinD sidecar via `DOCKER_HOST`).
 - `ocr` runs in delegation mode: `ocr delegate preview --format json` selects
   the files to review and `ocr delegate rule --format json <path...>` gives
   their review rules; you review the diffs with your own model. It needs no
