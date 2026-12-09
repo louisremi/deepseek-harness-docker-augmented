@@ -38,10 +38,14 @@
     managerFilePatterns: ['/(^|/)tools/npm/package\\.json$/', '/(^|/)tools/dsh-plugins/package\\.json$/'],
   },
 
-  // Only the Pocket ID and tsdproxy overlays: compose.yaml's own image is our
-  // moving tag.
+  // Only the Pocket ID, tsdproxy and Superagent egress overlays: compose.yaml's
+  // own image is our moving tag.
   'docker-compose': {
-    managerFilePatterns: ['/(^|/)compose\\.pocket-id\\.yaml$/', '/(^|/)compose\\.tsdproxy\\.yaml$/'],
+    managerFilePatterns: [
+      '/(^|/)compose\\.pocket-id\\.yaml$/',
+      '/(^|/)compose\\.tsdproxy\\.yaml$/',
+      '/(^|/)compose\\.superagent-egress\\.yaml$/',
+    ],
   },
 
   customManagers: [
@@ -92,6 +96,14 @@
       allowedVersions: '<3',
       pinDigests: true,
       commitMessageTopic: 'tsdproxy image',
+    },
+    {
+      description: 'Squid (compose.superagent-egress.yaml, example egress allowlist proxy): stable releases, tag + digest',
+      matchManagers: ['docker-compose'],
+      matchPackageNames: ['ubuntu/squid'],
+      allowedVersions: '/_stable$/',
+      pinDigests: true,
+      commitMessageTopic: 'Squid egress proxy image',
     },
     {
       description: 'Upstream DSH images: one PR for all three variant pins (same upstream release), every revision incl. alpha/rc, pinned by digest, no delay',

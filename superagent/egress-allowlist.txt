@@ -1,0 +1,17 @@
+# Allowed HTTPS (port 443) egress destinations for compose.superagent-egress.yaml.
+# Leading dot matches the domain and all subdomains (Squid dstdomain syntax).
+# Keep this list as narrow as your repository allows.
+
+# LLM provider API (DeepSeek default; replace/add if you use another provider)
+api.deepseek.com
+
+# GitHub (git push/pull, gh CLI, GitHub API, release/LFS objects)
+github.com
+api.github.com
+.githubusercontent.com
+.githubassets.com
+
+# Package registries (remove any your project does not need)
+registry.npmjs.org
+pypi.org
+files.pythonhosted.org

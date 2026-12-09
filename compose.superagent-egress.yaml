@@ -1,0 +1,68 @@
+# Optional security overlay for the superagent variant: isolate outbound traffic
+# behind a hardened, allowlisting HTTP/HTTPS CONNECT proxy (Squid) on an
+# internal Docker network so a prompt-injected Executor cannot exfiltrate
+# secrets to arbitrary internet hosts or pivot to LAN, cloud metadata
+# (169.254.169.254), or tailnet peers.
+#
+#   DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+#     docker compose -f compose.yaml -f compose.superagent.yaml \
+#       -f compose.superagent-egress.yaml up -d
+#
+# Edit superagent/egress-allowlist.txt to match your LLM API provider and
+# registries. Because `superagent-internal` has `internal: true`, Docker drops
+# all direct outbound connections from deepseek-harness (including raw TCP/UDP
+# and DNS exfiltration); only HTTPS CONNECT traffic through `egress-proxy:3128`
+# to allowed domains succeeds.
+#
+# Note: depending on your Docker Engine version and firewall rules, an
+# `internal: true` network may also block direct host port-forwarding to
+# 127.0.0.1:${DSH_PORT}. If `curl http://127.0.0.1:${DSH_PORT}/` times out,
+# reach the panel via a reverse proxy attached to `superagent-internal` (such
+# as Caddy or a dedicated proxy container) instead of publishing port 3080.
+#
+# Needs Docker Compose >= 2.24 (`!override`).
+services:
+  egress-proxy:
+    image: ubuntu/squid:7.2-26.04_stable@sha256:d8e75e1a8f5adec31a0a48876e7e00e73d5bc2da1d11b78b7ad12b4546498733
+    command: ["squid", "-NYCd", "1", "-f", "/etc/squid/squid.conf"]
+    volumes:
+      - ./superagent/squid.conf:/etc/squid/squid.conf:ro
+      - ./superagent/egress-allowlist.txt:/etc/squid/egress-allowlist.txt:ro
+    networks:
+      - superagent-internal
+      - superagent-egress
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+      - /run:rw,noexec,nosuid,nodev,size=16m
+      - /var/spool/squid:rw,noexec,nosuid,nodev,size=16m
+      - /var/log/squid:rw,noexec,nosuid,nodev,size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    restart: unless-stopped
+
+  deepseek-harness:
+    environment:
+      HTTP_PROXY: http://egress-proxy:3128
+      HTTPS_PROXY: http://egress-proxy:3128
+      http_proxy: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1,::1
+      no_proxy: localhost,127.0.0.1,::1
+    networks: !override
+      - superagent-internal
+    depends_on:
+      egress-proxy:
+        condition: service_started
+
+networks:
+  # No default gateway / no external routing: forces all outbound traffic
+  # through egress-proxy:3128.
+  superagent-internal:
+    internal: true
+  # Internet-facing network attached ONLY to egress-proxy.
+  superagent-egress:

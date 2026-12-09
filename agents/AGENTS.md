@@ -51,10 +51,10 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 ## Python: `python` vs `python3`
 
 - `python` / `pip` are a virtualenv (`/opt/devtools/venv`) with the following
-  tools: requests, httpx, beautifulsoup4, lxml, Pillow, pandas, numpy,
-  openpyxl, python-docx, jinja2, markdown, pyyaml, python-dotenv, rich, click,
-  tqdm, aiohttp, aiomqtt, apprise, tree-sitter (+ language pack), playwright,
-  pytest, pytest-asyncio, flake8 and bandit.
+  tools: requests, httpx, beautifulsoup4, lxml, defusedxml, Pillow, pandas,
+  numpy, openpyxl, python-docx, jinja2, markdown, pyyaml, python-dotenv, rich,
+  click, tqdm, aiohttp, aiomqtt, apprise, tree-sitter (+ language pack),
+  playwright, pytest, pytest-asyncio, flake8, bandit and desloppify.
 - `python3` is the bare system interpreter, **with none** of those libraries.
   Avoid using `python3` and prefer `python` when a library is needed.
 - The venv is read-only. For extra packages, create a project venv that
