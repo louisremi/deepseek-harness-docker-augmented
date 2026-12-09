@@ -440,7 +440,7 @@ superagent_overlay() {
     && [[ "$(yq '.volumes | keys | join(",")' "${o}")" == dsh-superagent-home,dsh-superagent-workspace ]] \
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' compose.yaml)" == *':/home/node/.dsh,'*':/workspace' ]] \
     && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}" \
-    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN): *[^$]' "${o}"
+    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN):[[:space:]]+[^[:space:]$]' "${o}"
 }
 superagent_secret_hygiene() {
   # Tokens passed to augmented-entrypoint must be unset before exec and never echoed.
