@@ -3,10 +3,11 @@
 # yourself before every push. Missing optional linters are reported, not
 # fatal, so the script also works on a bare workstation.
 #
-#   scripts/static-check.sh [--online]
+#   scripts/static-check.sh [--online] [--strict]
 #
 # --online additionally resolves the npm lockfile and Python wheels against
 # the registries for both target architectures (slower, needs network).
+# --strict treats missing linters / yq as failures rather than skips (used by CI).
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,13 +15,21 @@ cd "${root}" || exit 2
 # shellcheck source=scripts/base-pin.sh
 . "${root}/scripts/base-pin.sh"
 online=0
-[[ "${1:-}" == "--online" ]] && online=1
+strict=0
+for arg in "$@"; do
+  case "${arg}" in
+    --online) online=1 ;;
+    --strict) strict=1 ;;
+    *) echo "usage: static-check.sh [--online] [--strict]" >&2; exit 2 ;;
+  esac
+done
 failures=0
 
 step() { printf '\n== %s\n' "$1"; }
 ok() { printf 'ok   %s\n' "$1"; }
 bad() { printf 'FAIL %s\n' "$1" >&2; failures=$((failures + 1)); }
 skip() { printf 'skip %s\n' "$1"; }
+skip_or_strict() { if (( strict )); then bad "$1 (required under --strict)"; else skip "$1"; fi; }
 # check "<description>" cmd args...  -> ok/FAIL depending on the command's status
 check() { local d="$1"; shift; if "$@"; then ok "$d"; else bad "$d"; fi; }
 
@@ -432,17 +441,38 @@ superagent_overlay() {
   # Its own project and volumes, mounted at compose.yaml's paths so they
   # replace the personal Harness home and DSH_WORKSPACE: its Executors run
   # with danger-full-access on agents steered by other people's issues.
+  # Desktop/noVNC/CDP are off by default, and CPU/memory are bounded.
   local o=compose.superagent.yaml
   [[ "$(yq '.name' "${o}")" == dsh-superagent ]] \
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' "${o}")" == 'dsh-superagent-home:/home/node/.dsh,${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
     && [[ "$(yq '.volumes | keys | join(",")' "${o}")" == dsh-superagent-home,dsh-superagent-workspace ]] \
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' compose.yaml)" == *':/home/node/.dsh,'*':/workspace' ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DSH_DESKTOP_ENABLED' "${o}")" == '${DSH_DESKTOP_ENABLED:-0}' ]] \
+    && ! yq '.services.deepseek-harness.ports[]' "${o}" | grep -q ':6080' \
+    && [[ -n "$(yq '.services.deepseek-harness.mem_limit // ""' "${o}")" ]] \
+    && [[ -n "$(yq '.services.deepseek-harness.cpus // ""' "${o}")" ]] \
     && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}"
 }
+superagent_egress_overlay() {
+  # Optional egress-allowlist proxy: pinned Squid, hardened, internal-only
+  # network for deepseek-harness, private/metadata/tailnet IPs denied.
+  local o=compose.superagent-egress.yaml conf=superagent/squid.conf
+  yq '.services["egress-proxy"].image' "${o}" | grep -Eq '^ubuntu/squid:[0-9]+\.[0-9]+-[0-9]+\.[0-9]+_stable@sha256:[0-9a-f]{64}$' \
+    && [[ "$(yq '.services["egress-proxy"].read_only' "${o}")" == true ]] \
+    && [[ "$(yq '.services["egress-proxy"].cap_drop[0]' "${o}")" == ALL ]] \
+    && yq '.services["egress-proxy"].security_opt[]' "${o}" | grep -qx 'no-new-privileges:true' \
+    && [[ "$(yq '.networks["superagent-internal"].internal' "${o}")" == true ]] \
+    && [[ "$(yq '.services.deepseek-harness.networks | join(",")' "${o}")" == superagent-internal ]] \
+    && grep -qE '^http_access deny !CONNECT$' "${conf}" \
+    && grep -qE '^http_access deny !SSL_ports$' "${conf}" \
+    && grep -qE '^http_access deny private_nets$' "${conf}" \
+    && grep -qE '^http_access deny all$' "${conf}"
+}
 if command -v yq >/dev/null 2>&1; then
-  check "superagent overlay: own project (name), own volumes replacing compose.yaml's, no DSH_WORKSPACE or Docker socket" superagent_overlay
+  check "superagent overlay: own project, own volumes, desktop off by default, bounded CPU/mem, no DSH_WORKSPACE or Docker socket" superagent_overlay
+  check "superagent egress overlay: pinned hardened Squid on internal network, denies private/metadata IPs and defaults to deny all" superagent_egress_overlay
 else
-  skip "yq not installed (superagent overlay check)"
+  skip_or_strict "yq not installed (superagent overlay checks)"
 fi
 
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
@@ -459,6 +489,8 @@ pocket_id_overlay() {
     && [[ "$(yq '.services.pocket-id.cap_drop[0]' compose.pocket-id.yaml)" == ALL ]] \
     && yq '.services.pocket-id.security_opt[]' compose.pocket-id.yaml | grep -qx 'no-new-privileges:true' \
     && yq '.services.pocket-id.ports[]' compose.pocket-id.yaml | grep -Eq '^127\.0\.0\.1:' \
+    && yq '.services.pocket-id.secrets[]' compose.pocket-id.yaml | grep -qx 'pocket_id_encryption_key' \
+    && yq '.services.pocket-id.secrets[]' compose.pocket-id.yaml | grep -qx 'pocket_id_api_key' \
     && [[ "$(yq '.services.deepseek-harness | keys | sort | join(",")' compose.pocket-id.yaml)" == depends_on,environment,secrets ]] \
     && [[ "$(yq '.services.deepseek-harness.environment.DSH_OIDC_CLIENT_SECRET_FILE' compose.pocket-id.yaml)" == /run/secrets/dsh_oidc_client_secret ]]
 }
@@ -474,30 +506,83 @@ pocket_id_settings() {
 }
 if command -v yq >/dev/null 2>&1; then
   check "Pocket ID image pinned by tag+digest" pocket_id_pin
-  check "overlay keeps Pocket ID hardened, loopback-only, and only adds OIDC env/secret to dsh" pocket_id_overlay
+  check "overlay keeps Pocket ID hardened, loopback-only, mounts both secrets, and only adds OIDC env/secret to dsh" pocket_id_overlay
   check "Pocket ID stays sign-up-free, verified-email, telemetry-free, proxy-aware, key from a secret" pocket_id_settings
 else
-  skip "yq not installed (Pocket ID overlay checks)"
+  skip_or_strict "yq not installed (Pocket ID overlay checks)"
 fi
 check "pocket-id-setup.sh generates the key with openssl and never prints it" bash -c '! grep -q "cat \"\${key}\"" scripts/pocket-id-setup.sh'
 pocket_id_bootstrap() {
   # The declarative setup must stay declarative: a one-shot service on the
-  # `setup` profile, the admin API key only there (never in dsh), a fixed
-  # client id, and the script must not echo either secret.
+  # `setup` profile, the admin API key only there and in pocket-id (never in
+  # dsh), a fixed client id, and the script must not echo either secret.
   local o=compose.pocket-id.yaml
   yq -e '.services["pocket-id-bootstrap"]' "${o}" >/dev/null \
     && yq '.services["pocket-id-bootstrap"].profiles[]' "${o}" | grep -qx setup \
     && yq '.services["pocket-id-bootstrap"].secrets[]' "${o}" | grep -qx pocket_id_api_key \
+    && yq '.services["pocket-id"].secrets[]' "${o}" | grep -qx pocket_id_api_key \
     && ! yq '.services.deepseek-harness.secrets[]' "${o}" | grep -qx pocket_id_api_key \
     && [[ "$(yq '.services.deepseek-harness.environment.DSH_OIDC_CLIENT_ID' "${o}")" == dsh ]] \
     && [[ "$(yq '.services["pocket-id"].environment.STATIC_API_KEY_FILE' "${o}")" == /run/secrets/pocket_id_api_key ]] \
     && ! grep -Eq 'echo .*\$\{?(api_key|client_secret)' scripts/pocket-id-bootstrap.sh
 }
 if command -v yq >/dev/null 2>&1; then
-  check "bootstrap: setup profile only, API key never in the dsh container, fixed client id" pocket_id_bootstrap
+  check "bootstrap: setup profile only, API key in pocket-id and bootstrap only (never dsh), fixed client id" pocket_id_bootstrap
 else
-  skip "yq not installed (bootstrap checks)"
+  skip_or_strict "yq not installed (bootstrap checks)"
 fi
+
+step "tsdproxy tailnet overlay (compose.tsdproxy.yaml)"
+tsdproxy_overlay() {
+  local o=compose.tsdproxy.yaml cfg=tsdproxy/tsdproxy.yaml
+  yq '.services.tsdproxy.image' "${o}" | grep -Eq '^almeidapaulopt/tsdproxy:2\.[0-9]+\.[0-9]+@sha256:[0-9a-f]{64}$' \
+    && ! yq '.services.tsdproxy | has("ports")' "${o}" | grep -qx true \
+    && [[ "$(yq '.services.deepseek-harness.ports | length' "${o}")" == 1 ]] \
+    && yq '.services.deepseek-harness.ports[0]' "${o}" | grep -Eq '^127\.0\.0\.1:.*:6080$' \
+    && [[ "$(yq '.http.hostname' "${cfg}")" == 127.0.0.1 ]] \
+    && [[ "$(yq '.docker.local.tryDockerInternalNetwork' "${cfg}")" == true ]]
+}
+if command -v yq >/dev/null 2>&1; then
+  check "tsdproxy overlay: 2.x digest-pinned, noVNC loopback-only, admin dashboard bound to 127.0.0.1" tsdproxy_overlay
+else
+  skip_or_strict "yq not installed (tsdproxy overlay checks)"
+fi
+
+step "Docker Compose overlay merges"
+compose_merges() {
+  docker compose -f compose.yaml config -q \
+    && docker compose -f compose.yaml -f compose.bwrap.yaml config -q \
+    && docker compose -f compose.yaml -f compose.superagent.yaml config -q \
+    && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml config -q \
+    && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.superagent-egress.yaml config -q \
+    && env DSH_AUTH_PUBLIC_URL=https://id.example.com DSH_AUTH_OWNER=owner \
+         DSH_OIDC_PUBLIC_URL=https://dsh.example.com DSH_OIDC_ALLOWED_EMAILS=a@b.c \
+         POCKET_ID_HOST=id.example.com POCKET_ID_ADDRESS=127.0.0.1 \
+         docker compose -f compose.yaml -f compose.pocket-id.yaml config -q \
+    && env DSH_AUTH_PUBLIC_URL=https://id.example.com DSH_AUTH_OWNER=owner \
+         DSH_OIDC_PUBLIC_URL=https://dsh.example.com DSH_OIDC_ALLOWED_EMAILS=a@b.c \
+         POCKET_ID_HOST=id.example.com POCKET_ID_ADDRESS=127.0.0.1 \
+         DSH_TRUSTED_HOST=dsh.example.com \
+         docker compose -f compose.yaml -f compose.pocket-id.yaml -f compose.tsdproxy.yaml config -q
+}
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+  check "all Docker Compose overlay combinations merge cleanly (docker compose config -q)" compose_merges
+else
+  skip "docker compose not installed (overlay merge check)"
+fi
+
+step "GitHub Actions SHA pinning"
+actions_sha_pinned() {
+  local bad_lines
+  bad_lines="$(grep -En '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*' .github/workflows/*.yml \
+    | grep -Ev 'uses:[[:space:]]*[^[:space:]@]+@[0-9a-f]{40}([[:space:]]|$)' || true)"
+  if [[ -n "${bad_lines}" ]]; then
+    echo "  unpinned GitHub Action(s):" >&2
+    echo "${bad_lines}" >&2
+    return 1
+  fi
+}
+check "every GitHub Action in .github/workflows/ is pinned to a 40-hex commit SHA" actions_sha_pinned
 
 step "renovate config"
 if command -v npx >/dev/null 2>&1 && (( online )); then
@@ -518,12 +603,12 @@ step "linters"
 if command -v hadolint >/dev/null 2>&1; then
   check "hadolint" hadolint Dockerfile
 else
-  skip "hadolint not installed"
+  skip_or_strict "hadolint not installed"
 fi
 if command -v shellcheck >/dev/null 2>&1; then
   check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env
 else
-  skip "shellcheck not installed"
+  skip_or_strict "shellcheck not installed"
 fi
 check "augmented-bash-env parses (bash -n)" bash -n scripts/augmented-bash-env
 check "refresh-checksums.py compiles" python3 -m py_compile scripts/refresh-checksums.py

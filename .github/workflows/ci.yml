@@ -134,7 +134,7 @@ jobs:
           rm -f /tmp/hadolint
           hadolint --version
       - name: Static checks (online)
-        run: scripts/static-check.sh --online
+        run: scripts/static-check.sh --online --strict
 
   build:
     needs: validate
