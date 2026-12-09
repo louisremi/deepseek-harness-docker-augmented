@@ -27,10 +27,14 @@ printf 'chromium-flavor=%s\n' "${CHROMIUM_FLAVOR:-}"
 if command -v bwrap >/dev/null; then printf 'bwrap=%s\n' "$(bwrap --version | awk '{print $2}')"; fi
 
 section "patches"
-grep -o 'HttpOnly; SameSite=[A-Za-z]*' \
-  /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js
-grep -o 'deepseek-harness-augmented: cross-site page loads' \
-  /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js
+auth_token_js=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js
+client_conn_js=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js
+grep -o 'HttpOnly; SameSite=[A-Za-z]*' "${auth_token_js}"
+grep -o 'deepseek-harness-augmented: cross-site page loads' "${client_conn_js}"
+sha256sum "${auth_token_js}" "${client_conn_js}"
+
+section "runtime scripts"
+sha256sum /usr/local/bin/augmented-entrypoint /opt/deepseek-harness-augmented/augmented-bash-env
 
 section "model-facing instructions"
 printf 'DSH_AGENTS_HOME=%s\n' "${DSH_AGENTS_HOME:-}"
@@ -48,10 +52,12 @@ node -e '
   try { compat = JSON.parse(fs.readFileSync(dir + "/compatibility.json", "utf8")) } catch {}
   for (const [key, versions] of Object.entries(compat).sort()) console.log(`exemption ${key} dsh=${versions.join(",")}`)
 ' "${seed}"
+sha256sum "${seed}/profiles/web/cordis.patch.yml"
 
 if [[ -f /opt/deepseek-harness-augmented/superagent/source.txt ]]; then
   section "dsh-superagent (louisremi/dsh-superagent-prototype)"
   cat /opt/deepseek-harness-augmented/superagent/source.txt
+  sha256sum /opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
   printf 'git-lfs=%s\n' "$(git lfs version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 fi
 
