@@ -19,6 +19,7 @@ seed=/opt/deepseek-harness-augmented/seed
 plugins=/opt/deepseek-harness-augmented/dsh-plugins.json
 superagent_defaults=/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
 home="${DSH_HOME:-/home/node/.dsh}"
+case "${home}" in /) ;; *) home="${home%/}" ;; esac
 profile="${home}/profiles/web"
 
 # The seed pins pnpm's store at the build's Harness home (/home/node/.dsh).
@@ -27,10 +28,46 @@ profile="${home}/profiles/web"
 seed_home=/home/node/.dsh
 relocate_store() {  # relocate_store <profile dir>
   [ "${home}" != "${seed_home}" ] || return 0
-  sed -i "s#^\(storeDir: \)${seed_home}/pnpm-store\(/\|\$\)#\1${home}/pnpm-store\2#" \
-    "$1/pnpm-workspace.yaml" "$1/node_modules/.modules.yaml" \
-    && grep -qx "storeDir: ${home}/pnpm-store" "$1/pnpm-workspace.yaml"
+  node -e '
+    const fs = require("node:fs")
+    const [dir, fromHome, toHome] = process.argv.slice(1)
+    const fromPrefix = "storeDir: " + fromHome + "/pnpm-store"
+    const toPrefix = "storeDir: " + toHome + "/pnpm-store"
+    for (const rel of ["pnpm-workspace.yaml", "node_modules/.modules.yaml"]) {
+      const file = dir + "/" + rel
+      const lines = fs.readFileSync(file, "utf8").split("\n")
+      const updated = lines.map((line) => {
+        if (line === fromPrefix) return toPrefix
+        if (line.startsWith(fromPrefix + "/")) return toPrefix + line.slice(fromPrefix.length)
+        return line
+      }).join("\n")
+      fs.writeFileSync(file, updated)
+    }
+    const ws = fs.readFileSync(dir + "/pnpm-workspace.yaml", "utf8").split("\n")
+    if (!ws.includes(toPrefix)) process.exit(1)
+  ' "$1" "${seed_home}" "${home}"
 }
+
+# Whether the Harness home already holds another Harness's data (credentials,
+# CLI tokens, sessions, profiles or pnpm store) without Superagent state.
+has_foreign_harness_data() {
+  for marker in .credentials.yaml gh glab-cli sessions pnpm-store; do
+    [ -e "${home}/${marker}" ] && return 0
+  done
+  [ -d "${home}/profiles" ] && [ -n "$(ls -A "${home}/profiles" 2>/dev/null)" ] && return 0
+  return 1
+}
+
+# Superagent variant, whatever DSH_AUGMENTED_SEED says: refuse to seed or start
+# on a Harness home that already belongs to another Harness (even one without
+# profiles/web/package.json, e.g. CLI-only or older home with .credentials.yaml
+# or gh tokens), so Executors with danger-full-access never run next to those
+# credentials. Never modify the home.
+if [ -e "${superagent_defaults}" ] && [ ! -e "${profile}/package.json" ] && [ ! -e "${home}/state/superagent" ] \
+    && has_foreign_harness_data; then
+  echo "augmented: refusing to start: this is the superagent image, but ${home} already contains data from another Harness (without a superagent profile or state). Give the superagent its own volume (compose.superagent.yaml does), or use another image variant for this home." >&2
+  exit 1
+fi
 
 # Whether the web profile installs dsh-superagent and selects it as a bundle.
 superagent_enabled() {
@@ -61,7 +98,7 @@ elif [ ! -e "${profile}/package.json" ]; then
   else
     # Leave no half-seeded store behind: it would block the next attempt.
     rm -rf "${profile}.augmented-seed.$$" "${home}/pnpm-store"
-    echo "augmented: could not seed ${profile} (is ${home} writable by $(id -un)? see the error above); continuing without the bundled plugins" >&2
+    echo "augmented: could not seed ${profile} (is ${home} writable by $(id -un 2>/dev/null || id -u)? see the error above); continuing without the bundled plugins" >&2
   fi
 else
   # Existing profile: report, never edit.
@@ -117,7 +154,7 @@ if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ !
   elif rm -rf "${superagent_state}.augmented-seed.$$" && [ -e "${superagent_state}/orchestrator.sqlite" ]; then
     echo "augmented: ${superagent_state} was created meanwhile; leaving it unchanged" >&2
   else
-    echo "augmented: could not seed ${superagent_state} (is ${home} writable by $(id -un)?); not starting, since dsh-superagent would run with its own defaults (not paused). Fix the volume, or set DSH_AUGMENTED_SEED=0 to start without the defaults." >&2
+    echo "augmented: could not seed ${superagent_state} (is ${home} writable by $(id -un 2>/dev/null || id -u)?); not starting, since dsh-superagent would run with its own defaults (not paused). Fix the volume, or set DSH_AUGMENTED_SEED=0 to start without the defaults." >&2
     exit 1
   fi
 fi

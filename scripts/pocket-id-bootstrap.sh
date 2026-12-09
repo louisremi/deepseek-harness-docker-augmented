@@ -20,6 +20,7 @@
 set -euo pipefail
 
 app="${DSH_AUTH_PUBLIC_URL:?DSH_AUTH_PUBLIC_URL is not set}"
+app="${app%/}"
 owner="${DSH_AUTH_OWNER:?DSH_AUTH_OWNER is not set}"
 email_list="${DSH_OIDC_ALLOWED_EMAILS:?DSH_OIDC_ALLOWED_EMAILS is not set}"
 dsh_url="${DSH_OIDC_PUBLIC_URL:?DSH_OIDC_PUBLIC_URL is not set}"
@@ -38,21 +39,48 @@ log() { printf '  %s\n' "$*"; }
 
 [[ -r "${api_key_file}" ]] || die "${api_key_file} is not readable (is the secret mounted?)"
 [[ -r "${secret_file}" ]] || die "${secret_file} is not readable (is the secret mounted?)"
-api_key="$(cat "${api_key_file}")"
-client_secret="$(cat "${secret_file}")"
+api_key="$(tr -d '\r' < "${api_key_file}")"
+client_secret="$(tr -d '\r' < "${secret_file}")"
 [[ ${#api_key} -ge 16 ]] || die "the API key must be at least 16 characters"
 [[ ${#client_secret} -ge 16 ]] || die "the client secret must be at least 16 characters"
 
+# Escape a value for curl's double-quoted config-file syntax so the API key is
+# passed via a file descriptor rather than command-line arguments (/proc/cmdline).
+curl_escape() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  printf '%s' "${s}"
+}
+
 api() {
   local method="$1" path="$2" data="${3:-}"
+  local cfg
+  cfg="$(printf 'header = "X-API-KEY: %s"\n' "$(curl_escape "${api_key}")")"
   if [[ -n "${data}" ]]; then
-    curl --fail-with-body --silent --show-error --max-time 20 \
-      --request "${method}" --header "X-API-KEY: ${api_key}" \
-      --header 'content-type: application/json' --data "${data}" "${app}${path}"
+    printf '%s' "${data}" | curl --fail-with-body --silent --show-error --max-time 20 \
+      --request "${method}" --config <(printf '%s\n' "${cfg}") \
+      --header 'content-type: application/json' --data-binary @- "${app}${path}"
   else
     curl --fail-with-body --silent --show-error --max-time 20 \
-      --request "${method}" --header "X-API-KEY: ${api_key}" "${app}${path}"
+      --request "${method}" --config <(printf '%s\n' "${cfg}") "${app}${path}"
   fi
+}
+
+# Fetch a JSON resource, returning empty output on 404 (and failing on other errors).
+api_get_optional() {
+  local path="$1" cfg out code body
+  cfg="$(printf 'header = "X-API-KEY: %s"\n' "$(curl_escape "${api_key}")")"
+  out="$(curl --silent --show-error --max-time 20 \
+    --config <(printf '%s\n' "${cfg}") \
+    --write-out '\n%{http_code}' "${app}${path}")"
+  code="${out##*$'\n'}"
+  body="${out%$'\n'*}"
+  case "${code}" in
+    200) printf '%s' "${body}" ;;
+    404) return 0 ;;
+    *) echo "${body}" >&2; die "GET ${path} failed (HTTP ${code})" ;;
+  esac
 }
 
 # Pocket ID may still be booting when the container starts.
@@ -65,7 +93,8 @@ done
 echo "Pocket ID at ${app}"
 
 # --- the owner's account -----------------------------------------------------
-users="$(api GET /api/users)"
+owner_q="$(jq -rn --arg s "${owner}" '$s | @uri')"
+users="$(api GET "/api/users?pagination%5Blimit%5D=100&search=${owner_q}")"
 user_id="$(echo "${users}" | jq -r --arg u "${owner}" '.data[] | select(.username | ascii_downcase == ($u | ascii_downcase)) | .id' | head -n1)"
 if [[ -z "${user_id}" ]]; then
   user_id="$(api POST /api/users "$(jq -nc --arg u "${owner}" --arg e "${email}" \
@@ -78,8 +107,7 @@ else
 fi
 
 # --- the dsh OIDC client -----------------------------------------------------
-clients="$(api GET /api/oidc/clients)"
-client="$(echo "${clients}" | jq -c --arg id "${client_id}" '.data[] | select(.id == $id)')"
+client="$(api_get_optional "/api/oidc/clients/${client_id}")"
 if [[ -z "${client}" ]]; then
   api POST /api/oidc/clients "$(jq -nc --arg id "${client_id}" --arg cb "${callback}" --arg launch "${launch_url}" \
     '{id: $id, name: "DeepSeek Harness", callbackURLs: [$cb], launchURL: $launch, isPublic: false, isGroupRestricted: false, pkceEnabled: false, skipConsent: false}')" >/dev/null
@@ -89,16 +117,15 @@ else
   if [[ " ${callbacks} " == *" ${callback} "* ]]; then
     log "client ${client_id} already exists with the right callback"
   else
-    log "WARNING: client ${client_id} exists but its callbacks are '${callbacks%,}'; add ${callback} in Pocket ID"
+    log "WARNING: client ${client_id} exists but its callbacks are '${callbacks% }'; add ${callback} in Pocket ID"
   fi
   # Clients created by earlier versions of this script have no launch URL, so
   # Pocket ID hides them from "My Apps". PUT replaces the whole client: send
   # back every field of OidcClientUpdateDto as Pocket ID returns it (secrets in
   # credentials are read-only and ignored), with only launchURL added.
-  current="$(api GET "/api/oidc/clients/${client_id}")"
-  current_launch="$(echo "${current}" | jq -r '.launchURL // ""')"
+  current_launch="$(echo "${client}" | jq -r '.launchURL // ""')"
   if [[ -z "${current_launch}" ]]; then
-    api PUT "/api/oidc/clients/${client_id}" "$(echo "${current}" | jq -c --arg launch "${launch_url}" \
+    api PUT "/api/oidc/clients/${client_id}" "$(echo "${client}" | jq -c --arg launch "${launch_url}" \
       '{name, description, callbackURLs, logoutCallbackURLs, backchannelLogoutURL, isPublic, pkceEnabled,
         requiresReauthentication, requiresPushedAuthorizationRequests, skipConsent, credentials,
         hasLogo, hasDarkLogo, isGroupRestricted, accessTokenDurationMinutes, refreshTokenDurationMinutes,
@@ -118,7 +145,7 @@ if api GET "/api/oidc/clients/${client_id}" \
   | jq -e --arg p "${prefix}" '[.credentials.secrets[]? | select(.isActive and .prefix == $p)] | length > 0' >/dev/null; then
   log "client secret already registered"
 else
-  api POST "/api/oidc/clients/${client_id}/secrets" "$(jq -nc --arg s "${client_secret}" '{secret: $s}')" >/dev/null
+  api POST "/api/oidc/clients/${client_id}/secrets" "$(printf '%s' "${client_secret}" | jq -cRs '{secret: .}')" >/dev/null
   log "registered the client secret from $(basename "${secret_file}")"
 fi
 

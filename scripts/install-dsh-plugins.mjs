@@ -71,13 +71,28 @@ if (!existsSync(workspace)) fail(`${workspace} was not created by dsh plugin`)
 if (/^storeDir:/m.test(readFileSync(workspace, 'utf8'))) fail(`${workspace} already sets storeDir`)
 appendFileSync(workspace, `# Pinned by deepseek-harness-augmented: the store lives in the Harness home.\nstoreDir: ${store}\n`)
 
+async function fetchJsonWithRetry(url, attempts = 3) {
+  let lastError
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      const res = await fetch(url)
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
+      return await res.json()
+    } catch (error) {
+      lastError = error
+      if (i < attempts) await new Promise((resolve) => setTimeout(resolve, i * 2000))
+    }
+  }
+  throw new Error(`failed to fetch ${url} after ${attempts} attempts: ${lastError?.message ?? lastError}`)
+}
+
 // 2. Compatibility, as dsh's own admission check computes it.
 const exemptions = []
 for (const [name, version] of plugins) {
   const git = gitPin.exec(version)
   const peers = git
     // Not on npm: read the manifest of the pinned commit.
-    ? (await (await fetch(`https://raw.githubusercontent.com/${git[1]}/${git[2]}/package.json`)).json()).peerDependencies ?? {}
+    ? (await fetchJsonWithRetry(`https://raw.githubusercontent.com/${git[1]}/${git[2]}/package.json`)).peerDependencies ?? {}
     : JSON.parse(execFileSync('npm', ['view', `${name}@${version}`, 'peerDependencies', '--json'],
         { encoding: 'utf8', cwd: profile }) || '{}') ?? {}
   const bad = Object.entries(peers).filter(([peer, range]) =>
@@ -93,7 +108,12 @@ for (const [name, version] of plugins) {
 }
 
 // 3. Install.
-dsh('plugin', '--profile', 'web', 'add', ...plugins.map(([name, version]) => addSpec(name, version)))
+// npm-published plugins must be prebuilt and never run lifecycle scripts;
+// git-pinned plugins run `prepare` to build from source.
+const npmSpecs = plugins.filter(([, version]) => !gitPin.test(version)).map(([name, version]) => addSpec(name, version))
+const gitSpecs = plugins.filter(([, version]) => gitPin.test(version)).map(([name, version]) => addSpec(name, version))
+if (npmSpecs.length) dsh('plugin', '--profile', 'web', 'add', '--ignore-scripts', ...npmSpecs)
+if (gitSpecs.length) dsh('plugin', '--profile', 'web', 'add', ...gitSpecs)
 
 // 3b. The superagent variant's plugin: a link to the package built in the
 // image. dsh's own check decides compatibility (engines.dsh, else DSH peers),
@@ -163,7 +183,7 @@ if (superagentDir) {
     '# database, locks and Ticket directories live in the Harness home.',
     '- id: dsh-superagent',
     '  config:',
-    '    stateDir: !!js process.env.DSH_HOME + "/state/superagent"',
+    '    stateDir: !!js (process.env.DSH_HOME || "/home/node/.dsh").replace(/\\/+$/, "") + "/state/superagent"',
   )
 }
 if (patchEntries.length) {
