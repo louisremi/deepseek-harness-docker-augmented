@@ -35,8 +35,12 @@
 #   the container before anything is seeded; the next start tries again.
 #   Afterwards the same problems only log a warning.
 #
-# Prefer Docker secrets (*_FILE) over inline tokens in production, e.g. in a
-# local compose.override.yaml:
+# Prefer Docker secrets (*_FILE) over inline tokens in production, in a file
+# of its own, compose.superagent.secrets.yaml (git-ignored, like secrets/), added
+# to the command above with `-f compose.superagent.secrets.yaml` after this
+# overlay. Not compose.override.yaml: Compose ignores it as soon as -f is
+# given, and a plain `docker compose up` of the personal Harness would load
+# the Superagent's token into it.
 #   services:
 #     deepseek-harness:
 #       secrets: [deepseek_api_key, superagent_gh_token]

@@ -264,7 +264,9 @@ already reads from the environment) and drops `DEEPSEEK_API_KEY_FILE`, so the
 key stays out of compose files and `docker inspect`. A key saved later in
 **Settings → Models** still takes precedence, and a rotated secret applies on
 restart. Setting both variables, or a missing, unreadable or empty file,
-stops the container with a message. In a `compose.override.yaml`:
+stops the container with a message. For the personal Harness, in a
+`compose.override.yaml` (the superagent overlay uses
+[a file of its own](#superagent-variant)):
 
 ```yaml
 services:
@@ -333,15 +335,20 @@ The log says how to enable the plugin in that profile if you mean to. If
 the defaults or declarative settings cannot be written or validated (a
 read-only volume or invalid variable), the container **stops** rather than
 start the Superagent with its own defaults; fix the volume or configuration,
-or set `DSH_AUGMENTED_SEED=0` to start without seeding anything.
+or set `DSH_AUGMENTED_SEED=0` to start without seeding anything (it also
+skips the declarative settings and the auto-clone below; a configured gh
+token still logs in).
 
 **Declarative setup from Docker Compose.** To skip the post-start UI checklist
 completely, copy [.env.superagent.example](.env.superagent.example) to its own
-file, `.env.superagent` (git-ignored), and pass it with `--env-file` (or pass
-Docker secrets via `*_FILE` in a Compose override; see the header of
-[compose.superagent.yaml](compose.superagent.yaml)). Do not copy it to `.env`:
-that file is read by the personal Harness (and the Pocket ID overlay) in the
-same directory, which would then move to the Superagent's ports.
+file, `.env.superagent` (git-ignored), and pass it with `--env-file`. Do not
+copy it to `.env`: that file is read by the personal Harness (and the Pocket
+ID overlay) in the same directory, which would then move to the Superagent's
+ports. For Docker secrets (`*_FILE`), add a `compose.superagent.secrets.yaml`
+(git-ignored; the example is in the header of
+[compose.superagent.yaml](compose.superagent.yaml)) with one more `-f`, not a
+`compose.override.yaml`: Compose ignores that one whenever `-f` is given, and
+loads it into the personal Harness.
 
 ```bash
 cp .env.superagent.example .env.superagent && $EDITOR .env.superagent

@@ -4,4 +4,6 @@ __pycache__/
 *.traj.json
 .env
 .env.superagent
+compose.superagent.secrets.yaml
+/secrets/
 tsdproxy/authkey

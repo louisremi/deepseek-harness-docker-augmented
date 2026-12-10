@@ -149,13 +149,23 @@ fi
 # Superagent declarative setup: gh authentication, repository clone, initial
 # orchestrator.sqlite seeding, and default workspace handoff.
 if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; then
-  # Relocate GH_CONFIG_DIR alongside a relocated DSH_HOME (e.g. Unraid /dsh)
-  # unless the user already pointed GH_CONFIG_DIR elsewhere.
-  if [ "${home}" != "${seed_home}" ] && [ "${GH_CONFIG_DIR:-}" = "${seed_home}/gh" ]; then
+  # Keep gh's login in the Harness home: follow a relocated DSH_HOME (e.g.
+  # Unraid /dsh) while GH_CONFIG_DIR still holds upstream's value
+  # (runzhliu/deepseek-harness-docker#58), and treat an empty one as unset
+  # (gh would fall back to XDG_CONFIG_HOME, a tmpfs, and lose the login on
+  # every restart). A path the user set is kept.
+  if [ -z "${GH_CONFIG_DIR:-}" ] \
+      || { [ "${home}" != "${seed_home}" ] && [ "${GH_CONFIG_DIR}" = "${seed_home}/gh" ]; }; then
     GH_CONFIG_DIR="${home}/gh"
     export GH_CONFIG_DIR
   fi
-  gh_dir="${GH_CONFIG_DIR:-${home}/gh}"
+  gh_dir="${GH_CONFIG_DIR}"
+  # gh writes state (device-id) under XDG_STATE_HOME, which upstream leaves
+  # unset, so it would land in $HOME=/workspace: in the way of a clone into
+  # DSH_SUPERAGENT_REPO_DIR=/workspace, which must start empty. The entrypoint's
+  # own gh and git commands use /tmp instead, like upstream's other XDG dirs;
+  # dsh's environment is not changed.
+  sa_xdg_state="${XDG_STATE_HOME:-/tmp/.local/state}"
 
   # 1. Agent GitHub CLI authentication. dsh-superagent intentionally strips
   # GH_TOKEN / GITHUB_TOKEN from worker environments, so credentials must live
@@ -201,11 +211,11 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
       gh_login_ok=1
       if [ "${gh_token_mode}" = file ]; then
         tr -d '\r\n' < "${DSH_SUPERAGENT_GH_TOKEN_FILE}" \
-          | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --hostname github.com --git-protocol https --with-token \
+          | GH_TOKEN='' GITHUB_TOKEN='' XDG_STATE_HOME="${sa_xdg_state}" gh auth login --hostname github.com --git-protocol https --with-token \
           || gh_login_ok=0
       else
         printf '%s' "${DSH_SUPERAGENT_GH_TOKEN}" | tr -d '\r\n' \
-          | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --hostname github.com --git-protocol https --with-token \
+          | GH_TOKEN='' GITHUB_TOKEN='' XDG_STATE_HOME="${sa_xdg_state}" gh auth login --hostname github.com --git-protocol https --with-token \
           || gh_login_ok=0
       fi
       if [ "${gh_login_ok}" != 1 ]; then
@@ -257,7 +267,8 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
           ;;
         *)
           seed_json_tmp="/tmp/dsh-superagent-seed.$$.json"
-          if ! yq -o=json '.' "${DSH_SUPERAGENT_SEED_FILE}" > "${seed_json_tmp}"; then
+          # 0600: a seed file may hold secrets (Feishu); removed before exec.
+          if ! (umask 077 && yq -o=json '.' "${DSH_SUPERAGENT_SEED_FILE}" > "${seed_json_tmp}"); then
             sa_reason="failed to parse DSH_SUPERAGENT_SEED_FILE (${DSH_SUPERAGENT_SEED_FILE})"
             return 1
           fi
@@ -281,10 +292,22 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
     ')" || { sa_reason="could not read the resolved Superagent configuration"; return 1; }
     sa_repository="$(printf '%s\n' "${sa_fields}" | sed -n 1p)"
     sa_repo_dir="$(printf '%s\n' "${sa_fields}" | sed -n 2p)"
+    # Lexically normalized (`/workspace/r/` -> `/workspace/r`): the clone's
+    # temporary path is derived from it.
+    if [ -n "${sa_repo_dir}" ]; then
+      sa_repo_dir="$(realpath -ms -- "${sa_repo_dir}")" \
+        || { sa_reason="could not normalize the repository directory (${sa_repo_dir})"; return 1; }
+    fi
     sa_auto_clone="$(printf '%s\n' "${sa_fields}" | sed -n 3p)"
     sa_has_config="$(printf '%s\n' "${sa_fields}" | sed -n 4p)"
   }
-  if ! sa_resolve; then
+  # DSH_AUGMENTED_SEED=0 seeds nothing: no declarative settings, no clone, no
+  # database (the gh login above still applies).
+  if [ "${DSH_AUGMENTED_SEED:-1}" = 0 ]; then
+    if [ "${sa_fresh}" = 1 ]; then
+      echo "augmented: DSH_AUGMENTED_SEED=0: not seeding ${superagent_state}; declarative DSH_SUPERAGENT_* settings and the auto-clone are skipped" >&2
+    fi
+  elif ! sa_resolve; then
     sa_problem "${sa_reason}"
     sa_repository=""
     sa_repo_dir=""
@@ -311,13 +334,14 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
       sa_reason="${sa_repo_dir} exists and is not a directory; choose another DSH_SUPERAGENT_REPO_DIR"
       return 1
     else
+      rm -rf "${sa_repo_dir}".augmented-clone.* 2>/dev/null || true  # left by an interrupted clone
       if ! mkdir -p "$(dirname "${sa_repo_dir}")"; then
         sa_reason="could not create the parent directory of ${sa_repo_dir} for the clone"
         return 1
       fi
       clone_tmp="${sa_repo_dir}.augmented-clone.$$"
     fi
-    if ! GIT_TERMINAL_PROMPT=0 git \
+    if ! GIT_TERMINAL_PROMPT=0 XDG_STATE_HOME="${sa_xdg_state}" git \
         -c 'credential.https://github.com.helper=' \
         -c 'credential.https://github.com.helper=!/usr/local/bin/gh auth git-credential' \
         clone -- "https://github.com/${sa_repository}.git" "${clone_tmp}"; then
