@@ -38,13 +38,14 @@
     managerFilePatterns: ['/(^|/)tools/npm/package\\.json$/', '/(^|/)tools/dsh-plugins/package\\.json$/'],
   },
 
-  // Only the Pocket ID, tsdproxy and Superagent egress overlays: compose.yaml's
-  // own image is our moving tag.
+  // Only the overlays that pin third-party images: compose.yaml's own image is
+  // our moving tag.
   'docker-compose': {
     managerFilePatterns: [
       '/(^|/)compose\\.pocket-id\\.yaml$/',
       '/(^|/)compose\\.tsdproxy\\.yaml$/',
       '/(^|/)compose\\.superagent-egress\\.yaml$/',
+      '/(^|/)compose\\.dind-sysbox\\.yaml$/',
     ],
   },
 
@@ -104,6 +105,19 @@
       allowedVersions: '/_stable$/',
       pinDigests: true,
       commitMessageTopic: 'Squid egress proxy image',
+    },
+    {
+      description: 'Docker-in-Docker sidecar (compose.dind-sysbox.yaml): 27.x only, tag + digest',
+      matchManagers: ['docker-compose'],
+      matchPackageNames: ['docker', 'library/docker', 'docker.io/library/docker'],
+      // Pinned to the 27.x line for Sysbox stability; moving to 28+ is a
+      // deliberate change tested on a live Sysbox host.
+      allowedVersions: '<28',
+      pinDigests: true,
+      commitMessageTopic: 'docker:dind sidecar image',
+      prBodyNotes: [
+        'docker:dind is not in the image: it is the optional Sysbox sidecar of compose.dind-sysbox.yaml. static-check verifies the overlay invariants and `--online` re-resolves the pinned digest.',
+      ],
     },
     {
       description: 'Upstream DSH images: one PR for all three variant pins (same upstream release), every revision incl. alpha/rc, pinned by digest, no delay',

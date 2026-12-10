@@ -247,6 +247,16 @@ run "
 pass "all ${#promised[@]} commands listed in agents/AGENTS.md resolve"
 
 run '
+  export HOME=/tmp
+  docker --version | grep -q "^Docker version "
+  docker compose version | grep -qi "compose"
+  docker buildx version | grep -qi "buildx"
+  docker-compose version | grep -qi "compose"
+  ! command -v dockerd >/dev/null
+' >/dev/null || fail "docker CLI/plugins missing or dockerd unexpectedly bundled"
+pass "docker CLI + compose/buildx plugins work under hardening, no dockerd bundled"
+
+run '
   for c in claude gemini codex task-master cursor-agent cursor agent opencode junie; do
     if command -v "$c" >/dev/null; then echo "AI CLI present: $c" >&2; exit 1; fi
   done

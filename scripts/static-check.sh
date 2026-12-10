@@ -485,6 +485,91 @@ else
   skip_or_strict "yq not installed (superagent overlay checks)"
 fi
 
+step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
+# The overlay is checked against an allow-list: every key of both services
+# and of the file is named here, so adding one (cap_add, security_opt,
+# devices, pid, userns_mode, network_mode, ports, a volume...) fails until
+# this check, the guide's security model and AGENTS.md are updated with it.
+dind_sysbox_pin() {
+  local line
+  line="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
+  grep -Eq '^docker\.io/library/docker:27\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
+    || { echo "  dind image must be docker.io/library/docker:27.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
+}
+# keys_are <file> <yq path> <expected keys, sorted, comma-separated>
+keys_are() {
+  local got
+  got="$(yq "$2 | keys | sort | join(\",\")" "$1")"
+  [[ "${got}" == "$3" ]] || { echo "  $1 $2: keys ${got}, expected $3" >&2; return 1; }
+}
+# value_is <file> <yq expression> <expected>
+value_is() {
+  local got
+  got="$(yq "$2" "$1")"
+  [[ "${got}" == "$3" ]] || { echo "  $1 $2: ${got}, expected $3" >&2; return 1; }
+}
+# The /workspace source a compose file mounts into one of its services.
+workspace_of() { yq ".services.\"$2\".volumes[] | select(test(\":/workspace\$\"))" "$1"; }
+dind_sysbox_overlay() {
+  local o=compose.dind-sysbox.yaml
+  keys_are "${o}" '.' services,volumes \
+    && keys_are "${o}" '.services' deepseek-harness,dind \
+    && keys_are "${o}" '.volumes' dind-certs-ca,dind-certs-client,dind-data \
+    && value_is "${o}" '[.volumes[]] | all_c(. == null)' true \
+    && keys_are "${o}" '.services.dind' entrypoint,environment,healthcheck,image,privileged,restart,runtime,volumes \
+    && value_is "${o}" '.services.dind.runtime' sysbox-runc \
+    && value_is "${o}" '.services.dind.privileged' false \
+    && value_is "${o}" '.services.dind.entrypoint | join(" ")' '/bin/sh /usr/local/bin/dind-guard.sh' \
+    && value_is "${o}" '.services.dind.healthcheck.test | join(" ")' 'CMD /bin/sh /usr/local/bin/dind-guard.sh check' \
+    && value_is "${o}" '.services.dind.environment | to_entries | map(.key + "=" + .value) | join(",")' \
+         'DOCKER_TLS_CERTDIR=/certs,DOCKER_TLS_SAN=DNS:dind' \
+    && value_is "${o}" '.services.dind.volumes | join(",")' \
+         "./dind/dind-guard.sh:/usr/local/bin/dind-guard.sh:ro,dind-certs-ca:/certs/ca,dind-certs-client:/certs/client,dind-data:/var/lib/docker,$(workspace_of compose.yaml deepseek-harness)" \
+    && keys_are "${o}" '.services.deepseek-harness' depends_on,environment,volumes \
+    && value_is "${o}" '.services.deepseek-harness.environment | to_entries | map(.key + "=" + .value) | join(",")' \
+         'DOCKER_HOST=tcp://dind:2376,DOCKER_TLS_VERIFY=1,DOCKER_CERT_PATH=/certs/client' \
+    && value_is "${o}" '.services.deepseek-harness.volumes | join(",")' 'dind-certs-client:/certs/client:ro' \
+    && value_is "${o}" '.services.deepseek-harness.depends_on | to_entries | map(.key + "=" + .value.condition) | join(",")' \
+         'dind=service_healthy'
+}
+dind_sysbox_superagent() {
+  # Replaces dind's /workspace with the Superagent's own, and nothing else.
+  local o=compose.dind-sysbox.superagent.yaml
+  keys_are "${o}" '.' services \
+    && keys_are "${o}" '.services' dind \
+    && keys_are "${o}" '.services.dind' volumes \
+    && value_is "${o}" '.services.dind.volumes | join(",")' "$(workspace_of compose.superagent.yaml deepseek-harness)"
+}
+dind_guard() {
+  # Rules before dockerd, for IPv6 too, fail closed (including when a family
+  # has no subnet to drop), checked by the healthcheck, the image's
+  # entrypoint unchanged.
+  local g=dind/dind-guard.sh
+  sh -n "${g}" \
+    && grep -qx 'set -eu' "${g}" \
+    && grep -qF '[ "${added}" -gt 0 ] || {' "${g}" \
+    && grep -qF 'links="$(ip -o link show up)"' "${g}" \
+    && grep -qF 'guard "${ip6t}" inet6' "${g}" \
+    && grep -qF -- '--icmpv6-type "${type}" -j RETURN' "${g}" \
+    && grep -qF 'while read -r t; do check_family "${t}"; done < "${state}"' "${g}" \
+    && grep -qx 'exec dockerd-entrypoint.sh "\$@"' "${g}" \
+    && grep -qF -- '-A DIND-GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN' "${g}" \
+    && grep -qF -- '-A DIND-GUARD -d "${net}" -j DROP' "${g}" \
+    && grep -qF -- '-A DIND-GUARD-API -p tcp -m multiport --dports 2375,2376 -j DROP' "${g}" \
+    && for c in 'FORWARD 1 -j DIND-GUARD' 'OUTPUT 1 -j DIND-GUARD' 'INPUT 1 -j DIND-GUARD-API'; do
+         grep -qF -- "-t mangle -I ${c}" "${g}" || return 1
+       done \
+    && ! grep -qF 'scope link |' "${g}"
+}
+if command -v yq >/dev/null 2>&1; then
+  check "Sysbox DinD image pinned by 27.x-dind tag+digest" dind_sysbox_pin
+  check "Sysbox DinD overlay: exactly the allowed keys; sysbox-runc, unprivileged, guarded, TLS, compose.yaml's workspace, no Harness home" dind_sysbox_overlay
+  check "Sysbox DinD Superagent companion: only dind's /workspace, the Superagent's own" dind_sysbox_superagent
+else
+  skip_or_strict "yq not installed (Sysbox DinD overlay checks)"
+fi
+check "dind-guard.sh: parses, fails closed, firewalls before exec'ing the image's entrypoint" dind_guard
+
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
 pocket_id_pin() {
   local line
@@ -562,8 +647,11 @@ step "Docker Compose overlay merges"
 compose_merges() {
   docker compose -f compose.yaml config -q \
     && docker compose -f compose.yaml -f compose.bwrap.yaml config -q \
+    && docker compose -f compose.yaml -f compose.dind-sysbox.yaml config -q \
     && docker compose -f compose.yaml -f compose.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml config -q \
+    && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.dind-sysbox.yaml -f compose.dind-sysbox.superagent.yaml config -q \
+    && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml -f compose.dind-sysbox.yaml -f compose.dind-sysbox.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.superagent-egress.yaml config -q \
     && env DSH_AUTH_PUBLIC_URL=https://id.example.com DSH_AUTH_OWNER=owner \
          DSH_OIDC_PUBLIC_URL=https://dsh.example.com DSH_OIDC_ALLOWED_EMAILS=a@b.c \
@@ -645,7 +733,7 @@ else
   skip_or_strict "hadolint not installed"
 fi
 if command -v shellcheck >/dev/null 2>&1; then
-  check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env
+  check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env dind/dind-guard.sh
 else
   skip_or_strict "shellcheck not installed"
 fi
@@ -719,6 +807,27 @@ if (( online )); then
   else
     skip_or_strict "yq not installed (Pocket ID registry pin check)"
   fi
+
+  step "Sysbox DinD pin matches the registry"
+  dind_registry_pin() {
+    local ref tag digest token remote
+    if command -v yq >/dev/null 2>&1; then
+      ref="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
+    else
+      ref="$(sed -n 's/^[[:space:]]*image:[[:space:]]*//p' compose.dind-sysbox.yaml | head -n1)"
+    fi
+    [[ "${ref}" == *@sha256:* ]] || { echo "  invalid dind image ref: '${ref}'" >&2; return 1; }
+    tag="${ref%%@*}"; tag="${tag##*:}"
+    digest="${ref##*@}"
+    token="$(curl -fsSL "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/docker:pull" | jq -r .token)" \
+      || return 1
+    remote="$(curl -fsSI -H "Authorization: Bearer ${token}" \
+      -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+      "https://registry-1.docker.io/v2/library/docker/manifests/${tag}" \
+      | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p')"
+    [[ -n "${digest}" && "${remote}" == "${digest}" ]] || { echo "  docker:${tag} is ${remote:-unknown}, pinned ${digest:-missing}" >&2; return 1; }
+  }
+  check "docker:<tag> still resolves to the pinned digest" dind_registry_pin
 
   step "cross-site page-load patch against the pinned dsh"
   # The build runs the same test on the base image's file; this catches an
