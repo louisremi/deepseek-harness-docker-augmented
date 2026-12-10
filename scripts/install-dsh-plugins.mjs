@@ -71,13 +71,28 @@ if (!existsSync(workspace)) fail(`${workspace} was not created by dsh plugin`)
 if (/^storeDir:/m.test(readFileSync(workspace, 'utf8'))) fail(`${workspace} already sets storeDir`)
 appendFileSync(workspace, `# Pinned by deepseek-harness-augmented: the store lives in the Harness home.\nstoreDir: ${store}\n`)
 
+async function fetchJsonWithRetry(url, attempts = 3) {
+  let lastError
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
+      if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
+      return await res.json()
+    } catch (error) {
+      lastError = error
+      if (i < attempts) await new Promise((resolve) => setTimeout(resolve, i * 2000))
+    }
+  }
+  throw new Error(`failed to fetch ${url} after ${attempts} attempts: ${lastError?.message ?? lastError}`)
+}
+
 // 2. Compatibility, as dsh's own admission check computes it.
 const exemptions = []
 for (const [name, version] of plugins) {
   const git = gitPin.exec(version)
   const peers = git
     // Not on npm: read the manifest of the pinned commit.
-    ? (await (await fetch(`https://raw.githubusercontent.com/${git[1]}/${git[2]}/package.json`)).json()).peerDependencies ?? {}
+    ? (await fetchJsonWithRetry(`https://raw.githubusercontent.com/${git[1]}/${git[2]}/package.json`)).peerDependencies ?? {}
     : JSON.parse(execFileSync('npm', ['view', `${name}@${version}`, 'peerDependencies', '--json'],
         { encoding: 'utf8', cwd: profile }) || '{}') ?? {}
   const bad = Object.entries(peers).filter(([peer, range]) =>
@@ -92,7 +107,20 @@ for (const [name, version] of plugins) {
   exemptions.push(`${name}@${version}`)
 }
 
-// 3. Install.
+// 3. Install, in one `add` so the bundles keep the order listed.
+// No dependency runs an install script: pnpm 10, which `dsh plugin` drives,
+// skips every dependency's preinstall/install/postinstall unless the profile
+// allows it (they end up under `ignoredBuilds`), whatever the pin. The one
+// script that runs is the `prepare` of a git-pinned plugin, which builds it
+// from source at its pinned commit. `--ignore-scripts` would block that too,
+// so the guard below asserts the policy instead of a flag.
+const buildPolicy = ['dangerously-allow-all-builds', 'only-built-dependencies', 'only-built-dependencies-file', 'never-built-dependencies']
+for (const key of buildPolicy) {
+  const value = execFileSync('dsh', ['plugin', '--profile', 'web', 'config', 'get', key], { encoding: 'utf8' }).trim()
+  if (value !== 'undefined' && value !== '' && !(key === 'dangerously-allow-all-builds' && value === 'false')) {
+    fail(`pnpm sets ${key}=${value} for the profile: dependencies' install scripts would no longer all be blocked`)
+  }
+}
 dsh('plugin', '--profile', 'web', 'add', ...plugins.map(([name, version]) => addSpec(name, version)))
 
 // 3b. The superagent variant's plugin: a link to the package built in the
@@ -163,7 +191,7 @@ if (superagentDir) {
     '# database, locks and Ticket directories live in the Harness home.',
     '- id: dsh-superagent',
     '  config:',
-    '    stateDir: !!js process.env.DSH_HOME + "/state/superagent"',
+    '    stateDir: !!js (process.env.DSH_HOME || "/home/node/.dsh").replace(/\\/+$/, "") + "/state/superagent"',
   )
 }
 if (patchEntries.length) {

@@ -30,12 +30,15 @@ pax comment) must equal the pinned revision.
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import io
 import re
 import subprocess
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,10 +50,24 @@ ARCHES = ("amd64", "arm64")
 UA = {"User-Agent": "deepseek-harness-augmented-refresh-checksums"}
 
 
-def fetch(url: str) -> bytes:
-    req = urllib.request.Request(url, headers=UA)
-    with urllib.request.urlopen(req, timeout=300) as resp:
-        return resp.read()
+def fetch(url: str, attempts: int = 3) -> bytes:
+    last_err: Exception | None = None
+    for i in range(1, attempts + 1):
+        try:
+            req = urllib.request.Request(url, headers=UA)
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                return resp.read()
+        except (urllib.error.URLError, TimeoutError, OSError) as err:
+            last_err = err
+            if i < attempts:
+                time.sleep(i * 2)
+    assert last_err is not None
+    raise last_err
+
+
+@functools.lru_cache(maxsize=None)
+def fetch_text(url: str) -> str:
+    return fetch(url).decode()
 
 
 def sha256(data: bytes) -> str:
@@ -61,7 +78,7 @@ def sums_file_lookup(text: str, filename: str) -> str | None:
     """Parse `<hash>  <file>` (sha256sum / goreleaser) style content."""
     for line in text.splitlines():
         parts = line.split()
-        if len(parts) >= 2 and parts[-1].lstrip("*") == filename and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
+        if len(parts) >= 2 and parts[-1].lstrip("*").removeprefix("./") == filename and re.fullmatch(r"[0-9a-f]{64}", parts[0]):
             return parts[0]
     return None
 
@@ -78,25 +95,25 @@ class Tool:
 
 
 def _fzf_published(v: str, arch: str, url: str) -> str | None:
-    text = fetch(f"https://github.com/junegunn/fzf/releases/download/v{v}/fzf_{v}_checksums.txt").decode()
+    text = fetch_text(f"https://github.com/junegunn/fzf/releases/download/v{v}/fzf_{v}_checksums.txt")
     return sums_file_lookup(text, url.rsplit("/", 1)[-1])
 
 
 def _atuin_published(v: str, arch: str, url: str) -> str | None:
-    text = fetch(url + ".sha256").decode()
+    text = fetch_text(url + ".sha256")
     first = text.split()
     return first[0] if first and re.fullmatch(r"[0-9a-f]{64}", first[0]) else None
 
 
 def _yq_published(v: str, arch: str, url: str) -> str | None:
     base = f"https://github.com/mikefarah/yq/releases/download/v{v}"
-    order = fetch(f"{base}/checksums_hashes_order").decode().split()
+    order = fetch_text(f"{base}/checksums_hashes_order").split()
     try:
         idx = order.index("SHA-256")
     except ValueError:
         return None
     name = url.rsplit("/", 1)[-1]
-    for line in fetch(f"{base}/checksums").decode().splitlines():
+    for line in fetch_text(f"{base}/checksums").splitlines():
         parts = line.split()
         if parts and parts[0] == name and len(parts) > idx + 1:
             return parts[idx + 1]
@@ -104,7 +121,7 @@ def _yq_published(v: str, arch: str, url: str) -> str | None:
 
 
 def _ocr_published(v: str, arch: str, url: str) -> str | None:
-    text = fetch(f"https://github.com/alibaba/open-code-review/releases/download/v{v}/sha256sum.txt").decode()
+    text = fetch_text(f"https://github.com/alibaba/open-code-review/releases/download/v{v}/sha256sum.txt")
     return sums_file_lookup(text, url.rsplit("/", 1)[-1])
 
 
@@ -265,8 +282,9 @@ def main() -> int:
             sys.exit(f"error: missing ARG {tool.key}_VERSION")
         for arch, digest in compute(tool, version).items():
             name = f"{tool.key}_SHA256_{arch.upper()}"
-            if read_arg(text, name) != digest:
-                drift.append(f"{name}: {read_arg(text, name)} -> {digest}")
+            cur = read_arg(text, name)
+            if cur != digest:
+                drift.append(f"{name}: {cur} -> {digest}")
                 if not args.verify:
                     text = write_arg(text, name, digest)
     if "SUPERAGENT" in selected:
@@ -274,8 +292,9 @@ def main() -> int:
         if rev is None:
             sys.exit("error: missing ARG SUPERAGENT_REVISION")
         digest = superagent_sha(rev)
-        if read_arg(text, "SUPERAGENT_SHA256") != digest:
-            drift.append(f"SUPERAGENT_SHA256: {read_arg(text, 'SUPERAGENT_SHA256')} -> {digest}")
+        cur = read_arg(text, "SUPERAGENT_SHA256")
+        if cur != digest:
+            drift.append(f"SUPERAGENT_SHA256: {cur} -> {digest}")
             if not args.verify:
                 text = write_arg(text, "SUPERAGENT_SHA256", digest)
 

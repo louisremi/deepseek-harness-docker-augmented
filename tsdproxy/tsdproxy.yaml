@@ -24,6 +24,9 @@ tailscale:
       authKeyFile: /config/authkey
       controlUrl: https://controlplane.tailscale.com
   dataDir: /data/
+# Bind the admin dashboard to loopback only: tsdproxy auto-enables
+# unauthenticated local admin access in Docker, so 0.0.0.0 would expose it to
+# other containers on the shared compose network (including dsh agents).
 http:
-  hostname: 0.0.0.0
+  hostname: 127.0.0.1
   port: 8080

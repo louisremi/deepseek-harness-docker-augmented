@@ -79,11 +79,20 @@ function reserved(url) {
   return ['/api', '/connect'].some((r) => p === r || p.startsWith(`${r}/`));
 }
 
+// Precompute URL shapes and reserved-path classification once per path:
+// keeps all ~3.4M request combinations identical while avoiding ~5M redundant
+// URL allocations in the inner loops.
+const pathEntries = paths.map((path) => ({
+  path,
+  isReserved: reserved(path),
+  urls: [new URL(path, 'http://x'), `http://x${path}`],
+}));
+
 let cases = 0;
 let admitted = 0;
 for (const method of methods)
   for (const transport of transports)
-    for (const path of paths)
+    for (const { path, isReserved, urls } of pathEntries)
       for (const host of hosts)
         for (const origin of origins)
           for (const site of sites)
@@ -95,20 +104,20 @@ for (const method of methods)
                 if (site !== undefined) headers['sec-fetch-site'] = site;
                 if (mode !== undefined) headers['sec-fetch-mode'] = mode;
                 if (dest !== undefined) headers['sec-fetch-dest'] = dest;
+                // Only the one kind of request may change, and only from refused to admitted.
+                const exempt =
+                  site === 'cross-site' &&
+                  (method === 'GET' || method === 'HEAD') &&
+                  transport === 'http' &&
+                  mode === 'navigate' &&
+                  dest === 'document' &&
+                  !isReserved;
                 // The webserver hands the fence a parsed URL; Connection.admit a string.
-                for (const url of [new URL(path, 'http://x'), `http://x${path}`]) {
+                for (const url of urls) {
                   const request = { headers, method, url, transport };
                   const was = decide(before, request);
                   const is = decide(after, request);
                   cases++;
-                  // Only the one kind of request may change, and only from refused to admitted.
-                  const exempt =
-                    site === 'cross-site' &&
-                    (method === 'GET' || method === 'HEAD') &&
-                    transport === 'http' &&
-                    mode === 'navigate' &&
-                    dest === 'document' &&
-                    !reserved(path);
                   if (!exempt && is !== was) {
                     fail(`changed a decision it must not: ${JSON.stringify({ method, transport, path, headers })} was ${was}, now ${is}`);
                   }

@@ -1,0 +1,103 @@
+# Optional security overlay for the superagent variant: isolate outbound traffic
+# behind a hardened, allowlisting HTTP/HTTPS CONNECT proxy (Squid) on an
+# internal Docker network so a prompt-injected Executor cannot exfiltrate
+# secrets to arbitrary internet hosts or pivot to LAN, cloud metadata
+# (169.254.169.254), or tailnet peers.
+#
+#   DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+#     docker compose -f compose.yaml -f compose.superagent.yaml \
+#       -f compose.superagent-egress.yaml up -d
+#
+# Edit superagent/egress-allowlist.txt to match your LLM API provider and
+# registries. Because `superagent-internal` has `internal: true`, Docker drops
+# all direct outbound connections from deepseek-harness (including raw TCP/UDP
+# and DNS exfiltration); only HTTPS CONNECT traffic through `egress-proxy:3128`
+# to allowed domains succeeds.
+#
+# Docker publishes no port for a container whose only network is internal, so
+# deepseek-harness publishes none here: the `ingress` service does. It is a
+# TCP forwarder (superagent/ingress-forward.cjs, run by the same image's node)
+# on the internal network and an ordinary one, publishing
+# 127.0.0.1:${DSH_PORT} and relaying it unchanged to deepseek-harness:3080
+# only. The desktop (noVNC) port is not forwarded.
+#
+# scripts/smoke-egress.sh tests all of this against a built image.
+#
+# Needs Docker Compose >= 2.24 (`!override`, `!reset`).
+services:
+  egress-proxy:
+    image: ubuntu/squid:7.2-26.04_stable@sha256:d8e75e1a8f5adec31a0a48876e7e00e73d5bc2da1d11b78b7ad12b4546498733
+    # Bypass Pebble and run Squid directly as the image's non-root _daemon_ user
+    # (584792), stated here so an image change cannot make it root.
+    user: "584792:584792"
+    entrypoint: ["/usr/sbin/squid-gnutls"]
+    command: ["-NYCd", "1", "-f", "/etc/squid/squid.conf"]
+    volumes:
+      - ./superagent/squid.conf:/etc/squid/squid.conf:ro
+      - ./superagent/egress-allowlist.txt:/etc/squid/egress-allowlist.txt:ro
+    networks:
+      - superagent-internal
+      - superagent-egress
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=584792,gid=584792
+      - /run:rw,noexec,nosuid,nodev,size=16m,uid=584792,gid=584792
+      - /var/spool/squid:rw,noexec,nosuid,nodev,size=16m,uid=584792,gid=584792
+      - /var/log/squid:rw,noexec,nosuid,nodev,size=16m,uid=584792,gid=584792
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    restart: unless-stopped
+
+  ingress:
+    image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-superagent}
+    entrypoint: ["node", "/opt/ingress-forward.cjs", "deepseek-harness", "3080"]
+    command: []
+    user: node
+    volumes:
+      - ./superagent/ingress-forward.cjs:/opt/ingress-forward.cjs:ro
+    ports:
+      - "127.0.0.1:${DSH_PORT:-3080}:3080"
+    networks:
+      - superagent-internal
+      - superagent-ingress
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    restart: unless-stopped
+
+  deepseek-harness:
+    ports: !reset []
+    environment:
+      HTTP_PROXY: http://egress-proxy:3128
+      HTTPS_PROXY: http://egress-proxy:3128
+      http_proxy: http://egress-proxy:3128
+      https_proxy: http://egress-proxy:3128
+      NO_PROXY: localhost,127.0.0.1,::1
+      no_proxy: localhost,127.0.0.1,::1
+      # Node ignores the variables above unless told otherwise: without this,
+      # fetch/https in any Node process but dsh's own (agent scripts, CLIs)
+      # cannot reach even an allowlisted host. Loopback stays direct (NO_PROXY).
+      NODE_USE_ENV_PROXY: "1"
+    networks: !override
+      - superagent-internal
+    depends_on:
+      egress-proxy:
+        condition: service_started
+
+networks:
+  # No default gateway / no external routing: forces all outbound traffic
+  # through egress-proxy:3128.
+  superagent-internal:
+    internal: true
+  # Internet-facing network attached ONLY to egress-proxy.
+  superagent-egress:
+  # Host-facing network attached ONLY to ingress, for its published port.
+  superagent-ingress:
