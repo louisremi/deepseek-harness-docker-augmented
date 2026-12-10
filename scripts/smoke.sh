@@ -629,7 +629,10 @@ if [[ "${variant}" == superagent ]]; then
     || { logs "${readonly_state}" >&2; fail "superagent: no 'could not seed' message when the defaults cannot be written"; }
   pass "superagent: a home where the defaults cannot be written stops the container (fail closed)"
 
-  # Declarative setup via env vars + default workspace
+  # Declarative setup via env vars + default workspace. The repository
+  # directory has a trailing slash and the disclosure line replacement
+  # patterns: the seeded settings must hold the normalized path and the line
+  # as written.
   # + restart persistence (existing state is never overwritten).
   hardening_no_ws=()
   for ((i = 0; i < ${#hardening[@]}; i++)); do
@@ -655,8 +658,9 @@ if [[ "${variant}" == superagent ]]; then
     --env DSH_SUPERAGENT_GITHUB_ALLOWED=alice,bob \
     --env DSH_SUPERAGENT_GITHUB_BOTS='dependabot[bot]' \
     --env DSH_SUPERAGENT_AUTO_CLONE=0 \
+    --env DSH_SUPERAGENT_REPO_DIR=/workspace/smoke-repo/ \
     --env DSH_SUPERAGENT_COMMIT_AUTHOR='Smoke Bot <bot@example.invalid>' \
-    --env DSH_SUPERAGENT_DISCLOSURE_LINE='Automated smoke message.' \
+    --env DSH_SUPERAGENT_DISCLOSURE_LINE='Automated smoke message ($$ and $&).' \
     "${image}" >/dev/null
   wait_ready "${decl}" "${decl_port}"
   curl --silent --output /dev/null --cookie-jar "${decl_jar}" "http://127.0.0.1:${decl_port}/?token=${token}"
@@ -672,12 +676,13 @@ if [[ "${variant}" == superagent ]]; then
     and (.blocks.policy.value.sources.github.allowed | map(.id) == ["alice", "bob"])
     and (.blocks.policy.value.sources.github.bots | map(.id) == ["dependabot[bot]"])
     and (.blocks.executor.value.prepare | contains("git -C '\''/workspace/smoke-repo'\''"))
+    and (.blocks.executor.value.prepare | contains("/workspace/smoke-repo/") | not)
   ' <<<"${decl_settings}" >/dev/null || fail "superagent declarative: unexpected settings: ${decl_settings}"
   decl_prompts="$(decl_json "${decl_api}/prompts")" || fail "superagent declarative: GET prompts failed"
   jq -e '
     .current.revision == 1
     and (.current.config.delivery | contains("Commit as author: Smoke Bot <bot@example.invalid>."))
-    and (.current.config.communication | contains("Automated smoke message."))
+    and (.current.config.communication | contains("Automated smoke message ($$ and $&)."))
   ' <<<"${decl_prompts}" >/dev/null || fail "superagent declarative: unexpected prompts: ${decl_prompts}"
   in_container "${decl}" 'grep -rq "/workspace/smoke-repo" "$DSH_HOME/storages"' \
     || fail "superagent declarative: default workspace /workspace/smoke-repo was not registered"
