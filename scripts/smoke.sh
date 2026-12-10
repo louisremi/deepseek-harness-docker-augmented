@@ -639,18 +639,13 @@ if [[ "${variant}" == superagent ]]; then
   docker volume create "${decl_vol}" >/dev/null
   docker volume create "${decl_ws_vol}" >/dev/null
   docker run --rm --volume "${decl_ws_vol}:/workspace" --entrypoint sh "${image}" -c 'mkdir -p /workspace/smoke-repo'
-  decl_key_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-key.XXXXXX")"; temp_files+=("${decl_key_file}")
-  printf 'sk-smoke-deepseek-key\n' > "${decl_key_file}"
-  chmod 0644 "${decl_key_file}"
   decl="dsh-augmented-smoke-sa-decl-${suffix}"; containers+=("${decl}")
   decl_port="$(( 20000 + RANDOM % 20000 ))"
   decl_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-decl.XXXXXX")"; temp_files+=("${decl_jar}")
   docker run --detach --name "${decl}" --publish "127.0.0.1:${decl_port}:3080" "${hardening_no_ws[@]}" --shm-size 1g \
     --volume "${decl_vol}:/home/node/.dsh" \
     --volume "${decl_ws_vol}:/workspace" \
-    --volume "${decl_key_file}:/run/smoke-deepseek-key:ro" \
     --env DSH_SUPERAGENT_PUBLIC_PORT="${decl_port}" \
-    --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key \
     --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/smoke-repo \
     --env DSH_SUPERAGENT_GITHUB_ALLOWED=alice,bob \
     --env DSH_SUPERAGENT_GITHUB_BOTS='dependabot[bot]' \
@@ -681,18 +676,6 @@ if [[ "${variant}" == superagent ]]; then
   ' <<<"${decl_prompts}" >/dev/null || fail "superagent declarative: unexpected prompts: ${decl_prompts}"
   in_container "${decl}" 'grep -rq "/workspace/smoke-repo" "$DSH_HOME/storages"' \
     || fail "superagent declarative: default workspace /workspace/smoke-repo was not registered"
-  in_container "${decl}" '
-    found=0
-    for f in /proc/[0-9]*/environ; do
-      [ -r "$f" ] || continue
-      if tr "\0" "\n" < "$f" | grep -qx "DEEPSEEK_API_KEY=sk-smoke-deepseek-key"; then
-        found=1
-        # Not `! pipeline`: sh -e ignores the status of a negated pipeline.
-        if tr "\0" "\n" < "$f" | grep -q "^DEEPSEEK_API_KEY_FILE="; then exit 1; fi
-      fi
-    done
-    test "$found" = 1
-  ' || fail "superagent declarative: DEEPSEEK_API_KEY_FILE was not exported as DEEPSEEK_API_KEY (or _FILE lingered)"
   # Pause via UI API and restart: declarative env vars must NOT overwrite existing state.
   decl_json --request POST --header 'content-type: application/json' --data '{"paused":true}' "${decl_api}/executor/pause" >/dev/null \
     || fail "superagent declarative: pausing via API failed"
@@ -703,7 +686,7 @@ if [[ "${variant}" == superagent ]]; then
   [[ "$(decl_json "${decl_api}/state" | jq -r '.paused')" == true ]] \
     || fail "superagent declarative: restart overwrote saved pause state"
   docker stop --time 60 "${decl}" >/dev/null
-  pass "superagent declarative: env vars + DEEPSEEK_API_KEY_FILE seed settings, prepare, prompts and default workspace; restarts preserve UI edits"
+  pass "superagent declarative: env vars seed settings, prepare, prompts and default workspace; restarts preserve UI edits"
 
   # YAML seed file + env override (env wins over seed file).
   yaml_seed="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-seed.XXXXXX.yaml")"; temp_files+=("${yaml_seed}")
@@ -805,8 +788,8 @@ YAML
     || fail "superagent: a failed clone still seeded the Superagent state"
   pass "superagent: a clone that fails on a fresh home stops the container before seeding (fail closed)"
 
-  # Fail closed on invalid declarative config or conflicting secret env vars.
-  # Each case checks its own message: `"${image}" true` runs `dsh true`, so
+  # Fail closed on invalid declarative config. Each case here and below checks
+  # its own message: `"${image}" true` runs `dsh true`, so
   # a bare non-zero exit would also pass for an unrelated failure.
   bad_cfg="dsh-augmented-smoke-sa-badcfg-${suffix}"; containers+=("${bad_cfg}")
   docker run --name "${bad_cfg}" "${hardening[@]}" --shm-size 1g \
@@ -816,18 +799,45 @@ YAML
     && fail "superagent: container started despite invalid DSH_SUPERAGENT_GITHUB_REPOSITORY"
   logged "${bad_cfg}" -qF 'augmented: invalid declarative Superagent configuration' \
     || { logs "${bad_cfg}" >&2; fail "superagent: no 'invalid declarative Superagent configuration' message for an invalid DSH_SUPERAGENT_GITHUB_REPOSITORY"; }
-  # A readable key file, so only the "set only one" check can refuse it.
-  bad_key="dsh-augmented-smoke-sa-badkey-${suffix}"; containers+=("${bad_key}")
-  docker run --name "${bad_key}" "${hardening[@]}" --shm-size 1g \
-    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
-    --volume "${decl_key_file}:/run/smoke-deepseek-key:ro" \
-    --env DEEPSEEK_API_KEY=sk-1 --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key \
-    "${image}" true >/dev/null 2>&1 \
-    && fail "superagent: container started despite both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE set"
-  logged "${bad_key}" -qF 'both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one' \
-    || { logs "${bad_key}" >&2; fail "superagent: no 'set only one' message when both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set"; }
-  pass "superagent: invalid declarative config and ambiguous secret vars fail closed"
+  pass "superagent: invalid declarative config fails closed"
 fi
+
+# DEEPSEEK_API_KEY_FILE (all variants): the entrypoint exports the file's
+# contents to dsh as DEEPSEEK_API_KEY and drops the _FILE variable; both set
+# at once refuses to start.
+key_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-key.XXXXXX")"; temp_files+=("${key_file}")
+printf 'sk-smoke-deepseek-key\n' > "${key_file}"
+chmod 0644 "${key_file}"
+key_c="dsh-augmented-smoke-keyfile-${suffix}"
+key_port="$(start "${key_c}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --volume "${key_file}:/run/smoke-deepseek-key:ro" --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key)"
+wait_ready "${key_c}" "${key_port}"
+in_container "${key_c}" '
+  found=0
+  for f in /proc/[0-9]*/environ; do
+    [ -r "$f" ] || continue
+    if tr "\0" "\n" < "$f" | grep -qx "DEEPSEEK_API_KEY=sk-smoke-deepseek-key"; then
+      found=1
+      # Not `! pipeline`: sh -e ignores the status of a negated pipeline.
+      if tr "\0" "\n" < "$f" | grep -q "^DEEPSEEK_API_KEY_FILE="; then exit 1; fi
+    fi
+  done
+  test "$found" = 1
+' || fail "DEEPSEEK_API_KEY_FILE was not exported as DEEPSEEK_API_KEY (or _FILE lingered)"
+docker stop --time 60 "${key_c}" >/dev/null
+# A readable key file, so only the "set only one" check can refuse it.
+# `"${image}" true` runs `dsh true`: check the message, not just the exit.
+bad_key="dsh-augmented-smoke-badkey-${suffix}"; containers+=("${bad_key}")
+docker run --name "${bad_key}" "${hardening[@]}" --shm-size 1g \
+  --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --volume "${key_file}:/run/smoke-deepseek-key:ro" \
+  --env DEEPSEEK_API_KEY=sk-1 --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key \
+  "${image}" true >/dev/null 2>&1 \
+  && fail "container started despite both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE set"
+logged "${bad_key}" -qF 'both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one' \
+  || { logs "${bad_key}" >&2; fail "no 'set only one' message when both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set"; }
+pass "DEEPSEEK_API_KEY_FILE: exported to dsh as DEEPSEEK_API_KEY without the _FILE variable; both set at once refuses to start"
+
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with
 # no configuration, linked into the profile by upstream's entrypoint, without

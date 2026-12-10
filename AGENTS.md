@@ -49,7 +49,13 @@ below). On top of each base it adds only:
    into `/opt/dsh-superagent`, linked **enabled** into the seed profile
    (`install-dsh-plugins.mjs --superagent`), with a defaults database that
    starts paused with every Source and evaluation off, plus `git-lfs`
-   (README "Superagent variant", issue #276).
+   (README "Superagent variant", issue #276);
+7. **`DEEPSEEK_API_KEY_FILE`** (all variants, maintainer-approved, PR #290):
+   the entrypoint reads the file (a Docker secret), exports its contents to
+   dsh as `DEEPSEEK_API_KEY` and unsets the `_FILE` variable; setting both,
+   or a missing, unreadable or empty file, refuses to start. Upstream already
+   reads `DEEPSEEK_API_KEY` from the environment; this only keeps the key out
+   of compose files and `docker inspect`.
 
 Everything is pinned, and Renovate keeps every pin current. CI builds the 4
 variants for amd64 and arm64 on native runners, smoke-tests each, and
@@ -98,7 +104,7 @@ short; do not put repository instructions there.
 
 ## Invariants: never break these
 
-- **Stay close to upstream.** Add only the six things above. Do not change
+- **Stay close to upstream.** Add only the seven things above. Do not change
   upstream's entrypoint behaviour, CMD (restated verbatim because our
   `ENTRYPOINT` resets it; smoke-tested), users, ports or ENV beyond `PATH`
   (appended), `DSH_AGENTS_HOME`, the Playwright download switches,
@@ -107,6 +113,12 @@ short; do not put repository instructions there.
   a deliberate, maintainer-approved exception: the per-project `TMPDIR`
   must be computed inside the sandbox on every tool call (see
   `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.
+  `GH_CONFIG_DIR` is the other approved exception, superagent variant only:
+  when `DSH_HOME` is moved and `GH_CONFIG_DIR` still holds upstream's
+  `/home/node/.dsh/gh`, the entrypoint points it at `${DSH_HOME}/gh`, so the
+  agent's gh login lands in the persistent home (upstream's value does not
+  follow `DSH_HOME`: runzhliu/deepseek-harness-docker#58). Never override a
+  value the user set; drop this once upstream derives it.
 - **Bases = upstream `default`, `-bwrap.N` and `-ungoogled.N` of one release,
   each pinned by tag and digest.** Never `-market.*`, never `latest`, never
   variants of different upstream releases (static-check enforces it). The

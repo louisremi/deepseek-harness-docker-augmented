@@ -257,6 +257,25 @@ matches the image). Your own `~/.dsh/AGENTS.md` still loads first, and project
 override `DSH_AGENTS_HOME`, e.g. `/workspace/.agents`. CI checks that every
 command the file lists exists in the image.
 
+**5. `DEEPSEEK_API_KEY_FILE`** (all variants): the DeepSeek API key from a
+file, such as a Docker secret, instead of an environment variable. The
+entrypoint reads it, passes it to dsh as `DEEPSEEK_API_KEY` (which upstream
+already reads from the environment) and drops `DEEPSEEK_API_KEY_FILE`, so the
+key stays out of compose files and `docker inspect`. A key saved later in
+**Settings → Models** still takes precedence, and a rotated secret applies on
+restart. Setting both variables, or a missing, unreadable or empty file,
+stops the container with a message. In a `compose.override.yaml`:
+
+```yaml
+services:
+  deepseek-harness:
+    secrets: [deepseek_api_key]
+    environment:
+      DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
+secrets:
+  deepseek_api_key: { file: ./secrets/deepseek_api_key }
+```
+
 ## Superagent variant
 
 `superagent` is the **bwrap** variant (all of the above, plus everything that
@@ -332,7 +351,8 @@ docker compose --env-file .env.superagent \
 
 Four settings cover a complete zero-UI GitHub deployment:
 
-- `DEEPSEEK_API_KEY_FILE` (Docker secret, recommended — works on all variants)
+- `DEEPSEEK_API_KEY_FILE` (Docker secret, recommended; all variants, see
+  [above](#whats-added-on-top-of-upstream))
   or `DEEPSEEK_API_KEY`: supplies the DeepSeek API key to dsh's credential
   resolver (a key saved later in **Settings → Models** still takes precedence,
   and rotating the secret takes effect on restart).
@@ -528,8 +548,17 @@ to follow, all verified on Unraid with `user: "99:100"`:
     environment:
       DSH_HOME: /dsh
       NPM_CONFIG_CACHE: /dsh/npm-cache
+      GH_CONFIG_DIR: /dsh/gh
+      GLAB_CONFIG_DIR: /dsh/glab-cli
       SHELL: /bin/bash
   ```
+
+  `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR` keep the `gh` and `glab` logins in
+  the moved home: upstream's values stay under `/home/node/.dsh`, on the
+  read-only rootfs (reported as
+  [runzhliu/deepseek-harness-docker#58](https://github.com/runzhliu/deepseek-harness-docker/issues/58)).
+  The superagent variant moves `GH_CONFIG_DIR` by itself when it still holds
+  upstream's value.
 
 - **Set `SHELL`.** Your uid has no `/etc/passwd` entry in the image. With
   `SHELL` unset, dsh asks the system for the user's login shell, and every
