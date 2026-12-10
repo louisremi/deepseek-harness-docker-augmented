@@ -176,7 +176,7 @@ _Debian packages_ (apt; the browser needs the emoji font):
 | `redis-cli` | Redis client |
 | `sqlite3` | SQLite client |
 | `mysql`, `mysqldump` | MySQL clients (Debian's MariaDB) |
-| `docker`, `docker-compose` | Docker CLI plus `docker compose` and `docker buildx` plugins (client only, no daemon; see [Running Docker containers in Superagent with Sysbox](docs/superagent-sysbox-docker.md)) |
+| `docker`, `docker-compose` | Docker CLI plus `docker compose` and `docker buildx` plugins (client only, no daemon; see [Running Docker containers from the Harness with Sysbox](docs/sysbox-docker.md)) |
 | `pkg-config` | Build-time library discovery |
 
 _Release binaries_, sha256-pinned per architecture:
@@ -335,14 +335,17 @@ work on, never at a Docker socket or your home. One instance serves one
 repository.
 
 **Running Docker containers inside tests (Sysbox):** if the repository's test
-suite spins up disposable containers (for example `postgres:16-alpine`), layer
-[compose.dind-sysbox.yaml](compose.dind-sysbox.yaml) on top of the command
-above to attach an unprivileged `docker:27-dind` sidecar via
-[Nestybox Sysbox](https://github.com/nestybox/sysbox) (no `--privileged`, no
-host `/var/run/docker.sock`, and `dsh-superagent-home` is never mounted into
-the sidecar). Prerequisites (Sysbox CE ≥ v0.7.1, Linux ≥ 5.15, `ext4`/`xfs`),
-non-Landlock / Unraid notes and verification steps are in
-[docs/superagent-sysbox-docker.md](docs/superagent-sysbox-docker.md).
+suite spins up disposable containers (for example `postgres:16-alpine`), add
+[compose.dind-sysbox.yaml](compose.dind-sysbox.yaml) and then
+[compose.dind-sysbox.superagent.yaml](compose.dind-sysbox.superagent.yaml) to
+the command above. This gives the agents an unprivileged `docker:27-dind`
+sidecar run by [Nestybox Sysbox](https://github.com/nestybox/sysbox) (no
+`--privileged`, no host `/var/run/docker.sock`; the Harness home is never
+mounted into it). It works with every variant, but read its security model
+first: every session that can run `docker` gets root over the workspace. The
+guide is [docs/sysbox-docker.md](docs/sysbox-docker.md): prerequisites (Sysbox
+CE ≥ v0.7.1, Linux ≥ 5.15, `ext4`/`xfs`), Unraid, verification, resource
+limits.
 
 ## Scratch files and `/tmp`
 

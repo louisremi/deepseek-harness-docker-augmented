@@ -446,36 +446,81 @@ else
 fi
 
 step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
+# The overlay is checked against an allow-list: every key of both services
+# and of the file is named here, so adding one (cap_add, security_opt,
+# devices, pid, userns_mode, network_mode, ports, a volume...) fails until
+# this check, the guide's security model and AGENTS.md are updated with it.
 dind_sysbox_pin() {
   local line
   line="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
   grep -Eq '^docker\.io/library/docker:27\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
     || { echo "  dind image must be docker.io/library/docker:27.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
 }
+# keys_are <file> <yq path> <expected keys, sorted, comma-separated>
+keys_are() {
+  local got
+  got="$(yq "$2 | keys | sort | join(\",\")" "$1")"
+  [[ "${got}" == "$3" ]] || { echo "  $1 $2: keys ${got}, expected $3" >&2; return 1; }
+}
+# value_is <file> <yq expression> <expected>
+value_is() {
+  local got
+  got="$(yq "$2" "$1")"
+  [[ "${got}" == "$3" ]] || { echo "  $1 $2: ${got}, expected $3" >&2; return 1; }
+}
+# The /workspace source a compose file mounts into one of its services.
+workspace_of() { yq ".services.\"$2\".volumes[] | select(test(\":/workspace\$\"))" "$1"; }
 dind_sysbox_overlay() {
-  # Unprivileged Sysbox sidecar sharing loopback with deepseek-harness:
-  # never privileged, never mounts host docker.sock, DSH_WORKSPACE or
-  # dsh-superagent-home, and never binds 0.0.0.0:2375 or publishes 2375.
   local o=compose.dind-sysbox.yaml
-  [[ "$(yq '.services.dind.runtime' "${o}")" == sysbox-runc ]] \
-    && [[ "$(yq '.services.dind.privileged' "${o}")" == false ]] \
-    && [[ "$(yq '.services.deepseek-harness.runtime' "${o}")" == sysbox-runc ]] \
-    && [[ "$(yq '.services.deepseek-harness.network_mode' "${o}")" == service:dind ]] \
-    && [[ "$(yq '.services.deepseek-harness.environment.DOCKER_HOST' "${o}")" == tcp://127.0.0.1:2375 ]] \
-    && yq '.services.dind.command[]' "${o}" | grep -qx -- '--host=tcp://127.0.0.1:2375' \
-    && ! yq '.services.dind.command[]' "${o}" | grep -q '0\.0\.0\.0' \
-    && yq '.services.dind.ports[]' "${o}" | grep -qE '^127\.0\.0\.1:' \
-    && ! yq '.services.dind.ports[]' "${o}" | grep -qvE '^127\.0\.0\.1:' \
-    && ! yq '.services.dind.ports[]' "${o}" | grep -q '2375' \
-    && [[ "$(yq '.services.dind.volumes | join(",")' "${o}")" == '${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
-    && ! grep -Eq '^[^#]*(DSH_WORKSPACE|dsh-superagent-home|:/var/run/docker\.sock|privileged:[[:space:]]*true)' "${o}"
+  keys_are "${o}" '.' services,volumes \
+    && keys_are "${o}" '.services' deepseek-harness,dind \
+    && keys_are "${o}" '.volumes' dind-certs-ca,dind-certs-client,dind-data \
+    && keys_are "${o}" '.services.dind' entrypoint,environment,healthcheck,image,privileged,restart,runtime,volumes \
+    && value_is "${o}" '.services.dind.runtime' sysbox-runc \
+    && value_is "${o}" '.services.dind.privileged' false \
+    && value_is "${o}" '.services.dind.entrypoint | join(" ")' '/bin/sh /usr/local/bin/dind-guard.sh' \
+    && value_is "${o}" '.services.dind.healthcheck.test | join(" ")' 'CMD /bin/sh /usr/local/bin/dind-guard.sh check' \
+    && value_is "${o}" '.services.dind.environment | to_entries | map(.key + "=" + .value) | join(",")' \
+         'DOCKER_TLS_CERTDIR=/certs,DOCKER_TLS_SAN=DNS:dind' \
+    && value_is "${o}" '.services.dind.volumes | join(",")' \
+         "./dind/dind-guard.sh:/usr/local/bin/dind-guard.sh:ro,dind-certs-ca:/certs/ca,dind-certs-client:/certs/client,dind-data:/var/lib/docker,$(workspace_of compose.yaml deepseek-harness)" \
+    && keys_are "${o}" '.services.deepseek-harness' depends_on,environment,volumes \
+    && value_is "${o}" '.services.deepseek-harness.environment | to_entries | map(.key + "=" + .value) | join(",")' \
+         'DOCKER_HOST=tcp://dind:2376,DOCKER_TLS_VERIFY=1,DOCKER_CERT_PATH=/certs/client' \
+    && value_is "${o}" '.services.deepseek-harness.volumes | join(",")' 'dind-certs-client:/certs/client:ro' \
+    && value_is "${o}" '.services.deepseek-harness.depends_on | to_entries | map(.key + "=" + .value.condition) | join(",")' \
+         'dind=service_healthy'
+}
+dind_sysbox_superagent() {
+  # Replaces dind's /workspace with the Superagent's own, and nothing else.
+  local o=compose.dind-sysbox.superagent.yaml
+  keys_are "${o}" '.' services \
+    && keys_are "${o}" '.services' dind \
+    && keys_are "${o}" '.services.dind' volumes \
+    && value_is "${o}" '.services.dind.volumes | join(",")' "$(workspace_of compose.superagent.yaml deepseek-harness)"
+}
+dind_guard() {
+  # Rules before dockerd, fail closed, the image's entrypoint unchanged.
+  local g=dind/dind-guard.sh
+  sh -n "${g}" \
+    && grep -qx 'set -eu' "${g}" \
+    && grep -qx 'exec dockerd-entrypoint.sh "\$@"' "${g}" \
+    && grep -qF -- '-A DIND-GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN' "${g}" \
+    && grep -qF -- '-A DIND-GUARD -d "${net}" -j DROP' "${g}" \
+    && grep -qF -- '-A DIND-GUARD-API -p tcp -m multiport --dports 2375,2376 -j DROP' "${g}" \
+    && for c in 'FORWARD 1 -j DIND-GUARD' 'OUTPUT 1 -j DIND-GUARD' 'INPUT 1 -j DIND-GUARD-API'; do
+         grep -qF -- "-t mangle -I ${c}" "${g}" || return 1
+       done \
+    && [[ "$(grep -c 'iptables -t mangle -nL\|-t mangle -C' "${g}")" -ge 3 ]]
 }
 if command -v yq >/dev/null 2>&1; then
   check "Sysbox DinD image pinned by 27.x-dind tag+digest" dind_sysbox_pin
-  check "Sysbox DinD overlay: sysbox-runc, unprivileged, loopback-only dockerd, workspace-only volume, no host socket or home" dind_sysbox_overlay
+  check "Sysbox DinD overlay: exactly the allowed keys; sysbox-runc, unprivileged, guarded, TLS, compose.yaml's workspace, no Harness home" dind_sysbox_overlay
+  check "Sysbox DinD Superagent companion: only dind's /workspace, the Superagent's own" dind_sysbox_superagent
 else
   skip "yq not installed (Sysbox DinD overlay checks)"
 fi
+check "dind-guard.sh: parses, fails closed, firewalls before exec'ing the image's entrypoint" dind_guard
 
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
 pocket_id_pin() {
@@ -553,7 +598,7 @@ else
   skip "hadolint not installed"
 fi
 if command -v shellcheck >/dev/null 2>&1; then
-  check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env
+  check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env dind/dind-guard.sh
 else
   skip "shellcheck not installed"
 fi

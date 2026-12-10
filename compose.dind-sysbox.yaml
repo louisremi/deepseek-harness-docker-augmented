@@ -1,50 +1,53 @@
-# Optional overlay: isolated Docker-in-Docker sidecar via Nestybox Sysbox
-# (no --privileged, no host /var/run/docker.sock), layered on top of
-# compose.yaml + compose.bwrap.yaml + compose.superagent.yaml:
+# Optional overlay: a Docker daemon for the Harness's agents, in an
+# unprivileged Docker-in-Docker sidecar run by Nestybox Sysbox (no
+# --privileged, no host /var/run/docker.sock). Works with every variant, on
+# top of the stack you already run:
 #
-#   DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
-#     docker compose -f compose.yaml -f compose.bwrap.yaml \
-#       -f compose.superagent.yaml -f compose.dind-sysbox.yaml up -d
+#   DSH_WORKSPACE=/abs/path/to/project \
+#     docker compose -f compose.yaml [-f compose.bwrap.yaml] -f compose.dind-sysbox.yaml up -d
 #
-# Both services share dind's network namespace (`network_mode: "service:dind"`)
-# so unmodified test suites that run `docker run -p ...`, `docker port`, and
-# connect to `127.0.0.1:<port>` work out of the box. Linux/Sysbox requires both
-# containers sharing a network namespace to run under `sysbox-runc`.
+# Superagent stack: add compose.dind-sysbox.superagent.yaml last, or dind
+# mounts DSH_WORKSPACE instead of the Superagent's workspace.
 #
-# Guide, prerequisites (Sysbox CE >= v0.7.1, Linux >= 5.15, ext4/xfs),
-# non-Landlock / Unraid notes and caveats (nestybox/sysbox#1058, relaxed-read-only):
-#   docs/superagent-sysbox-docker.md
+# Only dind runs under sysbox-runc. The Harness keeps its standard runtime,
+# all of compose.yaml's hardening (read_only, cap_drop ALL, no-new-privileges,
+# its bwrap/Landlock sandbox) and its one network interface (upstream's Web
+# relay needs exactly one): dind joins the stack's network, and the Harness
+# reaches the daemon at dind:2376 with TLS client certificates. Inner
+# containers' published ports are on the Docker host `dind`, not on
+# 127.0.0.1. dind-guard.sh stops anything inside dind from opening
+# connections to the stack's network (the Harness's dsh and noVNC).
 #
-# Needs Docker Compose >= 2.24 (`!reset`).
+# Guide: prerequisites, security model, resource limits, troubleshooting:
+#   docs/sysbox-docker.md
 services:
   dind:
-    # Pinned to the 27.x line (widely reported stable with Sysbox) by tag + digest;
-    # Renovate keeps it updated within <28.
+    # Pinned to the 27.x line by tag + digest; Renovate keeps it updated within
+    # <28 until a newer Engine is tested on a live Sysbox host.
     image: docker.io/library/docker:27.5.1-dind@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
     runtime: sysbox-runc
     privileged: false
+    # Firewalls the sidecar, then runs the image's own entrypoint, which
+    # generates the TLS certificates and serves the API on :2376 with
+    # --tlsverify.
+    entrypoint: ["/bin/sh", "/usr/local/bin/dind-guard.sh"]
     environment:
-      # Loopback-only daemon inside the shared container network namespace:
-      # port 2375 is never bound on 0.0.0.0 and never published to the host.
-      DOCKER_TLS_CERTDIR: ""
-    # Starting with `dockerd` keeps dockerd-entrypoint.sh's DinD init while
-    # preventing it from injecting `--host=tcp://0.0.0.0:2375`.
-    command:
-      - dockerd
-      - --host=tcp://127.0.0.1:2375
-      - --host=unix:///var/run/docker.sock
-      - --tls=false
-    # dind owns the shared network namespace, so it publishes dsh's loopback ports.
-    ports:
-      - "127.0.0.1:${DSH_PORT:-3080}:3080"
-      - "127.0.0.1:${DSH_DESKTOP_PORT:-6080}:6080"
+      DOCKER_TLS_CERTDIR: /certs
+      DOCKER_TLS_SAN: DNS:dind
     volumes:
-      # Same /workspace path as deepseek-harness so `docker run -v /workspace/...`
-      # bind mounts resolve identically. Never mount dsh-superagent-home here:
-      # inner test containers must not see gh tokens or dsh credentials.
-      - ${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace
+      - ./dind/dind-guard.sh:/usr/local/bin/dind-guard.sh:ro
+      # The CA private key stays in dind; the Harness gets the client side.
+      - dind-certs-ca:/certs/ca
+      - dind-certs-client:/certs/client
+      # Inner images, containers and volumes. A named volume so that it can be
+      # reset (docs: "Troubleshooting"); it survives `docker compose up`.
+      - dind-data:/var/lib/docker
+      # The Harness's workspace at the same path, so `docker run -v
+      # /workspace/...` resolves identically. Never the Harness home: inner
+      # containers must not see gh tokens or dsh credentials.
+      - ${DSH_WORKSPACE:-dsh-workspace}:/workspace
     healthcheck:
-      test: ["CMD", "docker", "-H", "tcp://127.0.0.1:2375", "info"]
+      test: ["CMD", "/bin/sh", "/usr/local/bin/dind-guard.sh", "check"]
       interval: 10s
       timeout: 5s
       start_period: 30s
@@ -52,14 +55,17 @@ services:
     restart: unless-stopped
 
   deepseek-harness:
-    # Linux/Sysbox requires both containers sharing a network namespace to use
-    # sysbox-runc. Sysbox requires `relaxed-read-only` in sysbox-mgr when
-    # compose.yaml's `read_only: true` stays enabled (see the guide).
-    runtime: sysbox-runc
-    network_mode: "service:dind"
-    ports: !reset []
     environment:
-      DOCKER_HOST: tcp://127.0.0.1:2375
+      DOCKER_HOST: tcp://dind:2376
+      DOCKER_TLS_VERIFY: "1"
+      DOCKER_CERT_PATH: /certs/client
+    volumes:
+      - dind-certs-client:/certs/client:ro
     depends_on:
       dind:
         condition: service_healthy
+
+volumes:
+  dind-certs-ca:
+  dind-certs-client:
+  dind-data:

@@ -45,8 +45,10 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 
 - `docker` is a client CLI only (with `docker compose` and `docker buildx`
   plugins, no local `dockerd`). Check `docker info >/dev/null 2>&1` before
-  assuming containers are available: it works when the deployment attaches an
-  isolated Docker daemon (e.g. a Sysbox DinD sidecar via `DOCKER_HOST`).
+  assuming containers are available: it works when the deployment attaches a
+  Docker daemon through `DOCKER_HOST`. Containers' published ports are then on
+  that host (e.g. `dind:<port>`), not on `127.0.0.1`: publish with `-p <port>`,
+  not `-p 127.0.0.1::<port>`.
 - `ocr` runs in delegation mode: `ocr delegate preview --format json` selects
   the files to review and `ocr delegate rule --format json <path...>` gives
   their review rules; you review the diffs with your own model. It needs no
