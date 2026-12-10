@@ -19,7 +19,8 @@ seed=/opt/deepseek-harness-augmented/seed
 plugins=/opt/deepseek-harness-augmented/dsh-plugins.json
 superagent_defaults=/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
 home="${DSH_HOME:-/home/node/.dsh}"
-case "${home}" in /) ;; *) home="${home%/}" ;; esac
+# Every trailing slash goes (DSH_HOME=/dsh// is /dsh), but / stays /.
+while :; do case "${home}" in /|*[!/]) break ;; esac; home="${home%/}"; done
 profile="${home}/profiles/web"
 
 # The seed pins pnpm's store at the build's Harness home (/home/node/.dsh).
@@ -53,22 +54,32 @@ current_user() {
 }
 
 # Whether the Harness home already holds another Harness's data (credentials,
-# CLI tokens, sessions, profiles or pnpm store) without Superagent state.
+# CLI tokens, sessions, profiles or pnpm store) without Superagent state. Not
+# evidence: what an interrupted seed of ours leaves (*.augmented-seed.<pid>),
+# and a profiles/web without package.json, which upstream's entrypoint creates
+# on every start for its own plugin links (seeding off or failed).
 has_foreign_harness_data() {
   for marker in .credentials.yaml gh glab-cli sessions pnpm-store; do
-    [ -e "${home}/${marker}" ] && return 0
+    { [ -e "${home}/${marker}" ] || [ -L "${home}/${marker}" ]; } && return 0
   done
-  [ -d "${home}/profiles" ] && [ -n "$(ls -A "${home}/profiles" 2>/dev/null)" ] && return 0
+  for entry in "${home}/profiles"/* "${home}/profiles"/.[!.]* "${home}/profiles"/..?*; do
+    { [ -e "${entry}" ] || [ -L "${entry}" ]; } || continue
+    case "${entry##*/}" in web|*.augmented-seed.*) continue ;; esac
+    return 0
+  done
   return 1
 }
 
-# Superagent variant, whatever DSH_AUGMENTED_SEED says: refuse to seed or start
-# on a Harness home that already belongs to another Harness (even one without
-# profiles/web/package.json, e.g. CLI-only or older home with .credentials.yaml
-# or gh tokens), so Executors with danger-full-access never run next to those
-# credentials. Never modify the home.
-if [ -e "${superagent_defaults}" ] && [ ! -e "${profile}/package.json" ] && [ ! -e "${home}/state/superagent" ] \
-    && has_foreign_harness_data; then
+# Superagent variant, when it is about to seed: refuse to seed a profile that
+# enables the plugin into a Harness home that already belongs to another
+# Harness (even one without profiles/web/package.json, e.g. CLI-only or older
+# home with .credentials.yaml or gh tokens), so Executors with
+# danger-full-access never run next to those credentials. Never modify the
+# home. With DSH_AUGMENTED_SEED=0 nothing is seeded, so the plugin only runs
+# from a profile that enables it, which the check further down covers; the
+# data the Harness writes on its own volume must not lock it out on restart.
+if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ ! -e "${profile}/package.json" ] \
+    && [ ! -e "${home}/state/superagent" ] && has_foreign_harness_data; then
   echo "augmented: refusing to start: this is the superagent image, but ${home} already contains data from another Harness (without a superagent profile or state). Give the superagent its own volume (compose.superagent.yaml does), or use another image variant for this home." >&2
   exit 1
 fi
@@ -84,6 +95,7 @@ superagent_enabled() {
   ' "${profile}/package.json"
 }
 
+store_moved=0
 if [ "${DSH_AUGMENTED_SEED:-1}" = 0 ]; then
   :
 elif [ ! -e "${profile}/package.json" ]; then
@@ -93,15 +105,20 @@ elif [ ! -e "${profile}/package.json" ]; then
     # A store we did not create may be in use by other profiles: copy only the
     # profile would leave it pointing at our store path, which then exists.
     echo "augmented: ${home}/pnpm-store already exists; not seeding the web profile (run: dsh plugin --profile web add <plugin>)" >&2
+  # Copy under temporary names, then rename: a seed killed half-way leaves
+  # only *.augmented-seed.<pid> entries, which block nothing. The profile's
+  # rename is the commit point; the store's comes just before it.
   elif mkdir -p "${home}/profiles" \
       && cp -a "${seed}/profiles/web" "${profile}.augmented-seed.$$" \
-      && cp -a "${seed}/pnpm-store" "${home}/pnpm-store" \
+      && cp -a "${seed}/pnpm-store" "${home}/pnpm-store.augmented-seed.$$" \
       && relocate_store "${profile}.augmented-seed.$$" \
-      && mv "${profile}.augmented-seed.$$" "${profile}"; then
+      && mv -T "${home}/pnpm-store.augmented-seed.$$" "${home}/pnpm-store" && store_moved=1 \
+      && mv -T "${profile}.augmented-seed.$$" "${profile}"; then
     echo "augmented: seeded ${profile} with the image's dsh plugins" >&2
   else
     # Leave no half-seeded store behind: it would block the next attempt.
-    rm -rf "${profile}.augmented-seed.$$" "${home}/pnpm-store"
+    rm -rf "${profile}.augmented-seed.$$" "${home}/pnpm-store.augmented-seed.$$"
+    [ "${store_moved}" = 0 ] || rm -rf "${home}/pnpm-store"
     echo "augmented: could not seed ${profile} (is ${home} writable by $(current_user)? see the error above); continuing without the bundled plugins" >&2
   fi
 else

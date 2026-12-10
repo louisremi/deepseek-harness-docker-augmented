@@ -75,7 +75,7 @@ async function fetchJsonWithRetry(url, attempts = 3) {
   let lastError
   for (let i = 1; i <= attempts; i++) {
     try {
-      const res = await fetch(url)
+      const res = await fetch(url, { signal: AbortSignal.timeout(30_000) })
       if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`)
       return await res.json()
     } catch (error) {
@@ -107,13 +107,21 @@ for (const [name, version] of plugins) {
   exemptions.push(`${name}@${version}`)
 }
 
-// 3. Install.
-// npm-published plugins must be prebuilt and never run lifecycle scripts;
-// git-pinned plugins run `prepare` to build from source.
-const npmSpecs = plugins.filter(([, version]) => !gitPin.test(version)).map(([name, version]) => addSpec(name, version))
-const gitSpecs = plugins.filter(([, version]) => gitPin.test(version)).map(([name, version]) => addSpec(name, version))
-if (npmSpecs.length) dsh('plugin', '--profile', 'web', 'add', '--ignore-scripts', ...npmSpecs)
-if (gitSpecs.length) dsh('plugin', '--profile', 'web', 'add', ...gitSpecs)
+// 3. Install, in one `add` so the bundles keep the order listed.
+// No dependency runs an install script: pnpm 10, which `dsh plugin` drives,
+// skips every dependency's preinstall/install/postinstall unless the profile
+// allows it (they end up under `ignoredBuilds`), whatever the pin. The one
+// script that runs is the `prepare` of a git-pinned plugin, which builds it
+// from source at its pinned commit. `--ignore-scripts` would block that too,
+// so the guard below asserts the policy instead of a flag.
+const buildPolicy = ['dangerously-allow-all-builds', 'only-built-dependencies', 'only-built-dependencies-file', 'never-built-dependencies']
+for (const key of buildPolicy) {
+  const value = execFileSync('dsh', ['plugin', '--profile', 'web', 'config', 'get', key], { encoding: 'utf8' }).trim()
+  if (value !== 'undefined' && value !== '' && !(key === 'dangerously-allow-all-builds' && value === 'false')) {
+    fail(`pnpm sets ${key}=${value} for the profile: dependencies' install scripts would no longer all be blocked`)
+  }
+}
+dsh('plugin', '--profile', 'web', 'add', ...plugins.map(([name, version]) => addSpec(name, version)))
 
 // 3b. The superagent variant's plugin: a link to the package built in the
 // image. dsh's own check decides compatibility (engines.dsh, else DSH peers),

@@ -504,12 +504,13 @@ start() {  # start <name> <docker run args...> [-- <extra dsh web args>]; prints
   fi
   docker port "${name}" 3080/tcp | awk -F: 'NR == 1 { print $NF }'
 }
-free_port() {
-  node -e '
-    const net = require("node:net")
-    const s = net.createServer()
-    s.listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close() })
-  '
+free_port() {  # a loopback port nothing listens on, in bash alone (no node or python on the host)
+  local p
+  for _ in $(seq 1 100); do
+    p=$(( 20000 + RANDOM % 40000 ))
+    (exec 3<>"/dev/tcp/127.0.0.1/${p}") 2>/dev/null || { printf '%s\n' "${p}"; return 0; }
+  done
+  fail "no free loopback port found"
 }
 wait_ready() {  # wait_ready <name> <port>; sets token
   local status
@@ -714,7 +715,7 @@ if [[ "${variant}" == superagent ]]; then
   readonly_state="dsh-augmented-smoke-sa-readonly-${suffix}"; containers+=("${readonly_state}")
   docker run --name "${readonly_state}" "${hardening[@]}" --shm-size 1g \
     --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --entrypoint sh "${image}" \
-    -c 'mkdir -m 0555 "$DSH_HOME/state" && exec /usr/local/bin/augmented-entrypoint true' >/dev/null 2>&1 \
+    -c 'mkdir -m 0555 "$DSH_HOME/state" && exec /usr/local/bin/augmented-entrypoint --version' >/dev/null 2>&1 \
     && fail "superagent: the container started although its defaults could not be seeded"
   logged "${readonly_state}" -q 'augmented: could not seed /home/node/.dsh/state/superagent' \
     || { logs "${readonly_state}" >&2; fail "superagent: no 'could not seed' message when the defaults cannot be written"; }
@@ -727,7 +728,11 @@ if [[ "${variant}" == superagent ]]; then
   docker run --rm --volume "${foreign_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
     'printf "secret: true\n" > /home/node/.dsh/.credentials.yaml'
   foreign_c="dsh-augmented-smoke-sa-foreign-c-${suffix}"; containers+=("${foreign_c}")
-  docker run --name "${foreign_c}" "${hardening[@]}" --shm-size 1g --volume "${foreign_vol}:/home/node/.dsh" "${image}" >/dev/null 2>&1 \
+  # `dsh --version` instead of dsh web (upstream's entrypoint hands its
+  # arguments to dsh): were the refusal to regress, the container would exit 0
+  # here and fail the test, instead of serving until the job times out.
+  docker run --name "${foreign_c}" "${hardening[@]}" --shm-size 1g --volume "${foreign_vol}:/home/node/.dsh" \
+    --entrypoint sh "${image}" -c 'exec /usr/local/bin/augmented-entrypoint --version' >/dev/null 2>&1 \
     && fail "superagent: started on a foreign home containing .credentials.yaml without profiles/web"
   logged "${foreign_c}" -q 'augmented: refusing to start: this is the superagent image' \
     || { logs "${foreign_c}" >&2; fail "superagent: no refusal message for a foreign home without profiles/web"; }
@@ -735,6 +740,39 @@ if [[ "${variant}" == superagent ]]; then
     '! test -e "$DSH_HOME/profiles" && ! test -e "$DSH_HOME/state" && ! test -e "$DSH_HOME/pnpm-store"' \
     || fail "superagent: the refused foreign home was modified"
   pass "superagent: refuses a foreign home with .credentials.yaml (no profiles/web) and leaves it untouched"
+
+  # DSH_AUGMENTED_SEED=0 on the superagent's own volume: the data the Harness
+  # writes there (credentials, sessions) must not lock it out on restart, and
+  # nothing gets seeded.
+  noseed_vol="dsh-augmented-smoke-sa-noseed-${suffix}"; volumes+=("${noseed_vol}")
+  docker volume create "${noseed_vol}" >/dev/null
+  for start in first restart; do
+    noseed_c="dsh-augmented-smoke-sa-noseed-${start}-${suffix}"; containers+=("${noseed_c}")
+    docker run --name "${noseed_c}" "${hardening[@]}" --shm-size 1g --volume "${noseed_vol}:/home/node/.dsh" \
+      --env DSH_AUGMENTED_SEED=0 --entrypoint sh "${image}" \
+      -c '/usr/local/bin/augmented-entrypoint --version && mkdir -p "$DSH_HOME/sessions" && printf "secret: true\n" > "$DSH_HOME/.credentials.yaml"' >/dev/null 2>&1 \
+      || { logs "${noseed_c}" >&2; fail "superagent: DSH_AUGMENTED_SEED=0 refused its own volume (${start} start)"; }
+  done
+  docker run --rm --volume "${noseed_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
+    '! test -e "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/state" && ! test -e "$DSH_HOME/pnpm-store"' \
+    || fail "superagent: DSH_AUGMENTED_SEED=0 seeded the home"
+  pass "superagent: DSH_AUGMENTED_SEED=0 restarts on its own volume (credentials, sessions) and seeds nothing"
+
+  # What a seed killed half-way leaves (*.augmented-seed.<pid>) is ours, not
+  # another Harness's: the next start seeds the profile and the defaults.
+  leftover_vol="dsh-augmented-smoke-sa-leftover-${suffix}"; volumes+=("${leftover_vol}")
+  docker volume create "${leftover_vol}" >/dev/null
+  docker run --rm --volume "${leftover_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
+    'mkdir -p "$DSH_HOME/profiles/web.augmented-seed.42/node_modules" "$DSH_HOME/pnpm-store.augmented-seed.42/v10"'
+  leftover_c="dsh-augmented-smoke-sa-leftover-c-${suffix}"; containers+=("${leftover_c}")
+  docker run --name "${leftover_c}" "${hardening[@]}" --shm-size 1g --volume "${leftover_vol}:/home/node/.dsh" \
+    --entrypoint sh "${image}" -c 'exec /usr/local/bin/augmented-entrypoint --version' >/dev/null 2>&1 \
+    || { logs "${leftover_c}" >&2; fail "superagent: refused a home holding only an interrupted seed's leftovers"; }
+  for seeded in profiles/web state/superagent; do
+    logged "${leftover_c}" -q "augmented: seeded /home/node/.dsh/${seeded}" \
+      || { logs "${leftover_c}" >&2; fail "superagent: did not seed ${seeded} after an interrupted seed"; }
+  done
+  pass "superagent: an interrupted seed's leftovers (*.augmented-seed.<pid>) block nothing; the next start seeds"
 fi
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with

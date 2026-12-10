@@ -307,7 +307,11 @@ modified. The superagent image **refuses to start** on a home whose existing
 `web` profile does not enable the plugin (even with `DSH_AUGMENTED_SEED=0`):
 that is another Harness's home, such as your personal one mounted by
 mistake, and the Superagent's Executors would run next to its credentials.
-The log says how to enable the plugin in that profile if you mean to. If
+The log says how to enable the plugin in that profile if you mean to. It
+also refuses to seed its profile into a home that has no `web` profile and
+no Superagent state but already holds another Harness's data (credentials,
+`gh`/`glab` tokens, sessions, other profiles or a pnpm store); with
+`DSH_AUGMENTED_SEED=0` it seeds nothing, so that check is skipped. If
 the defaults cannot be written (a read-only or foreign-owned volume), the
 container **stops** rather than start the Superagent with its own defaults,
 which process as soon as setup succeeds; fix the volume, or set
@@ -325,7 +329,8 @@ DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
   docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
 
 # Public repositories (optional): also restrict outbound traffic through an
-# allowlisting Squid proxy on an internal Docker network:
+# allowlisting Squid proxy on an internal Docker network (the panel stays on
+# 127.0.0.1:${DSH_PORT}, published by a small forwarder, `ingress`):
 DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
   docker compose -f compose.yaml -f compose.superagent.yaml \
     -f compose.superagent-egress.yaml up -d
@@ -367,7 +372,12 @@ a single-repository, disposable blast radius:
   [compose.superagent-egress.yaml](compose.superagent-egress.yaml) and
   [superagent/egress-allowlist.txt](superagent/egress-allowlist.txt) (blocks
   arbitrary internet exfiltration, LAN RFC1918, cloud metadata
-  `169.254.169.254`, and Tailscale CGNAT `100.64.0.0/10`). Never place a
+  `169.254.169.254`, and Tailscale CGNAT `100.64.0.0/10`; also direct DNS).
+  Docker publishes no port for a container that is only on an internal
+  network, so the overlay's `ingress` service (a TCP forwarder run by the same
+  image) publishes `127.0.0.1:${DSH_PORT}` and relays it to the Harness; the
+  desktop port is not forwarded. `scripts/smoke-egress.sh` tests the whole
+  overlay in CI. Never place a
   container holding `/var/run/docker.sock` (such as `tsdproxy`) on the
   Superagent's network without isolating its admin interface.
 - **Mount only the target project** (`DSH_SUPERAGENT_WORKSPACE`), never a

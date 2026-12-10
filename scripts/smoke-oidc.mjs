@@ -203,11 +203,17 @@ try {
     ok('Superagent panel: the OIDC session is an owner on the trusted host (200, paused); no session 401, foreign Origin or Host 403');
   }
 
-  // /auth/logout clears the browser's OIDC session cookie.
+  // /auth/logout clears the browser's OIDC session cookie: that very cookie
+  // (by name) set empty with Max-Age=0. Another cookie expiring, such as the
+  // state cookie or dsh's own, does not count.
   const logout = await get('/auth/logout', { ...nav, cookie: session });
   assert.ok(logout.status === 302 || logout.status === 303 || logout.status === 200, `/auth/logout gave ${logout.status}`);
-  const cleared = [logout.headers['set-cookie'] ?? []].flat().some((c) => /dsh-oidc-[^=]*=;\s*/u.test(c) || /Max-Age=0/iu.test(c));
-  assert.ok(cleared, `/auth/logout did not clear the session cookie: ${JSON.stringify(logout.headers['set-cookie'])}`);
+  const sessionName = session.slice(0, session.indexOf('='));
+  const cleared = [logout.headers['set-cookie'] ?? []].flat().some((c) => {
+    const [pair = '', ...attributes] = c.split(';').map((part) => part.trim());
+    return pair === `${sessionName}=` && attributes.some((a) => /^Max-Age=0$/iu.test(a));
+  });
+  assert.ok(cleared, `/auth/logout did not clear the session cookie ${sessionName}: ${JSON.stringify(logout.headers['set-cookie'])}`);
   ok('/auth/logout clears the OIDC session cookie');
 } finally {
   provider.close();

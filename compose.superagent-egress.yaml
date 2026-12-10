@@ -14,17 +14,22 @@
 # and DNS exfiltration); only HTTPS CONNECT traffic through `egress-proxy:3128`
 # to allowed domains succeeds.
 #
-# Note: depending on your Docker Engine version and firewall rules, an
-# `internal: true` network may also block direct host port-forwarding to
-# 127.0.0.1:${DSH_PORT}. If `curl http://127.0.0.1:${DSH_PORT}/` times out,
-# reach the panel via a reverse proxy attached to `superagent-internal` (such
-# as Caddy or a dedicated proxy container) instead of publishing port 3080.
+# Docker publishes no port for a container whose only network is internal, so
+# deepseek-harness publishes none here: the `ingress` service does. It is a
+# TCP forwarder (superagent/ingress-forward.cjs, run by the same image's node)
+# on the internal network and an ordinary one, publishing
+# 127.0.0.1:${DSH_PORT} and relaying it unchanged to deepseek-harness:3080
+# only. The desktop (noVNC) port is not forwarded.
 #
-# Needs Docker Compose >= 2.24 (`!override`).
+# scripts/smoke-egress.sh tests all of this against a built image.
+#
+# Needs Docker Compose >= 2.24 (`!override`, `!reset`).
 services:
   egress-proxy:
     image: ubuntu/squid:7.2-26.04_stable@sha256:d8e75e1a8f5adec31a0a48876e7e00e73d5bc2da1d11b78b7ad12b4546498733
-    # Bypass Pebble and run Squid directly as the image's non-root _daemon_ user (584792).
+    # Bypass Pebble and run Squid directly as the image's non-root _daemon_ user
+    # (584792), stated here so an image change cannot make it root.
+    user: "584792:584792"
     entrypoint: ["/usr/sbin/squid-gnutls"]
     command: ["-NYCd", "1", "-f", "/etc/squid/squid.conf"]
     volumes:
@@ -47,7 +52,29 @@ services:
     mem_limit: 256m
     restart: unless-stopped
 
+  ingress:
+    image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-superagent}
+    entrypoint: ["node", "/opt/ingress-forward.cjs", "deepseek-harness", "3080"]
+    command: []
+    user: node
+    volumes:
+      - ./superagent/ingress-forward.cjs:/opt/ingress-forward.cjs:ro
+    ports:
+      - "127.0.0.1:${DSH_PORT:-3080}:3080"
+    networks:
+      - superagent-internal
+      - superagent-ingress
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 128m
+    restart: unless-stopped
+
   deepseek-harness:
+    ports: !reset []
     environment:
       HTTP_PROXY: http://egress-proxy:3128
       HTTPS_PROXY: http://egress-proxy:3128
@@ -55,6 +82,10 @@ services:
       https_proxy: http://egress-proxy:3128
       NO_PROXY: localhost,127.0.0.1,::1
       no_proxy: localhost,127.0.0.1,::1
+      # Node ignores the variables above unless told otherwise: without this,
+      # fetch/https in any Node process but dsh's own (agent scripts, CLIs)
+      # cannot reach even an allowlisted host. Loopback stays direct (NO_PROXY).
+      NODE_USE_ENV_PROXY: "1"
     networks: !override
       - superagent-internal
     depends_on:
@@ -68,3 +99,5 @@ networks:
     internal: true
   # Internet-facing network attached ONLY to egress-proxy.
   superagent-egress:
+  # Host-facing network attached ONLY to ingress, for its published port.
+  superagent-ingress:

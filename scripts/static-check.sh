@@ -463,14 +463,24 @@ superagent_egress_overlay() {
     && yq '.services["egress-proxy"].security_opt[]' "${o}" | grep -qx 'no-new-privileges:true' \
     && [[ "$(yq '.networks["superagent-internal"].internal' "${o}")" == true ]] \
     && [[ "$(yq '.services.deepseek-harness.networks | join(",")' "${o}")" == superagent-internal ]] \
-    && grep -qE '^http_access deny !CONNECT$' "${conf}" \
-    && grep -qE '^http_access deny !SSL_ports$' "${conf}" \
-    && grep -qE '^http_access deny private_nets$' "${conf}" \
-    && grep -qE '^http_access deny all$' "${conf}"
+    && [[ "$(yq '.services.deepseek-harness.ports | length' "${o}")" == 0 ]] \
+    && [[ "$(yq '.services.ingress.networks | sort | join(",")' "${o}")" == superagent-ingress,superagent-internal ]] \
+    && [[ "$(yq '.services.ingress.ports | join(",")' "${o}")" == '127.0.0.1:${DSH_PORT:-3080}:3080' ]] \
+    && [[ "$(yq '.services.ingress.read_only' "${o}")" == true ]] \
+    && [[ "$(yq '.services.ingress.cap_drop[0]' "${o}")" == ALL ]] \
+    && yq '.services.ingress.security_opt[]' "${o}" | grep -qx 'no-new-privileges:true' \
+    && [[ "$(yq '.services.ingress.entrypoint | join(" ")' "${o}")" == 'node /opt/ingress-forward.cjs deepseek-harness 3080' ]] \
+    && [[ "$(yq '.services["egress-proxy"].user' "${o}")" == 584792:584792 ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.NODE_USE_ENV_PROXY' "${o}")" == 1 ]] \
+    && grep -qE '^max_filedescriptors [0-9]+$' "${conf}" \
+    && grep -qE '^acl allowed_domains dstdomain -n ' "${conf}" \
+    && [[ "$(grep -E '^http_access ' "${conf}")" == "$(printf '%s\n' \
+         'http_access deny !CONNECT' 'http_access deny !SSL_ports' 'http_access deny !allowed_domains' \
+         'http_access deny private_nets' 'http_access allow allowed_domains' 'http_access deny all')" ]]
 }
 if command -v yq >/dev/null 2>&1; then
   check "superagent overlay: own project, own volumes, desktop off by default, bounded CPU/mem, no DSH_WORKSPACE or Docker socket" superagent_overlay
-  check "superagent egress overlay: pinned hardened Squid on internal network, denies private/metadata IPs and defaults to deny all" superagent_egress_overlay
+  check "superagent egress overlay: pinned hardened non-root Squid on internal network, refuses names off the allowlist before any DNS lookup, then private/metadata IPs, defaults to deny all; NODE_USE_ENV_PROXY; only the hardened ingress forwarder publishes the port" superagent_egress_overlay
 else
   skip_or_strict "yq not installed (superagent overlay checks)"
 fi
@@ -568,8 +578,37 @@ compose_merges() {
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   check "all Docker Compose overlay combinations merge cleanly (docker compose config -q)" compose_merges
 else
-  skip "docker compose not installed (overlay merge check)"
+  skip_or_strict "docker compose not installed (overlay merge check)"
 fi
+
+step "CI build trigger covers the image's inputs"
+ci_trigger_covers_copies() {
+  # ci.yml builds the image only when a changed file matches its pattern:
+  # every scripts/ file the Dockerfile COPYs, and every file the smoke tests
+  # use, must match, or an edit to it would ship untested.
+  local pattern f missing=0
+  pattern="$(grep -E '^ *if grep -Eq .* <<<"\$\{files\}"; then$' .github/workflows/ci.yml | cut -d"'" -f2)"
+  [[ -n "${pattern}" ]] || { echo "  image_changed pattern not found in ci.yml" >&2; return 1; }
+  while read -r f; do
+    grep -Eq "${pattern}" <<<"${f}" || { echo "  ${f} is used by the build or smoke tests but does not trigger it" >&2; missing=1; }
+  done < <(
+    grep -E '^COPY ' Dockerfile | grep -oE 'scripts/[A-Za-z0-9._-]+'
+    printf '%s\n' scripts/smoke.sh scripts/smoke-oidc.mjs scripts/smoke-egress.sh \
+      compose.yaml compose.superagent.yaml compose.superagent-egress.yaml superagent/squid.conf superagent/ingress-forward.cjs
+  )
+  return "${missing}"
+}
+check "every scripts/ file the Dockerfile COPYs, and every file the smoke tests use, triggers the image build in ci.yml" ci_trigger_covers_copies
+
+step "weekly rebuild refreshes Debian packages"
+apt_refresh_wired() {
+  # Both builds of a job (smoke test, push) must pass the same APT_REFRESH,
+  # and the apt layer must come after the ARG, or the weekly run keeps the
+  # cached apt layer forever.
+  [[ "$(grep -cF "APT_REFRESH=\${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || '' }}" .github/workflows/ci.yml)" == 2 ]] \
+    && awk '/^ARG APT_REFRESH=$/ { seen = 1 } seen && /apt-get update/ { found = 1; exit } END { exit !found }' Dockerfile
+}
+check "APT_REFRESH (run id on schedule/dispatch) reaches both CI builds, before the apt layer" apt_refresh_wired
 
 step "GitHub Actions SHA pinning"
 actions_sha_pinned() {

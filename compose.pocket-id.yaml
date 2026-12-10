@@ -69,7 +69,8 @@ services:
   # the `dsh` OIDC client (confidential, All Users) and its secret, then prints
   # a one-time login link for adding the passkey. Idempotent, so re-running is
   # how you get a fresh login link. It uses the dsh image (curl and jq are
-  # already there) and is the only container that ever sees the admin API key.
+  # already there) and is, besides pocket-id itself (which checks it), the only
+  # container that ever sees the admin API key: never deepseek-harness.
   #
   #   docker compose ... run --rm pocket-id-bootstrap
   pocket-id-bootstrap:

@@ -20,10 +20,11 @@
 set -euo pipefail
 
 app="${DSH_AUTH_PUBLIC_URL:?DSH_AUTH_PUBLIC_URL is not set}"
-app="${app%/}"
+while [[ "${app}" == */ ]]; do app="${app%/}"; done
 owner="${DSH_AUTH_OWNER:?DSH_AUTH_OWNER is not set}"
 email_list="${DSH_OIDC_ALLOWED_EMAILS:?DSH_OIDC_ALLOWED_EMAILS is not set}"
 dsh_url="${DSH_OIDC_PUBLIC_URL:?DSH_OIDC_PUBLIC_URL is not set}"
+while [[ "${dsh_url}" == */ ]]; do dsh_url="${dsh_url%/}"; done
 email="${email_list%%,*}"
 email="${email#"${email%%[![:space:]]*}"}"
 email="${email%"${email##*[![:space:]]}"}"

@@ -57,7 +57,9 @@ sha256sum "${seed}/profiles/web/cordis.patch.yml"
 if [[ -f /opt/deepseek-harness-augmented/superagent/source.txt ]]; then
   section "dsh-superagent (louisremi/dsh-superagent-prototype)"
   cat /opt/deepseek-harness-augmented/superagent/source.txt
-  sha256sum /opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
+  # Not orchestrator.sqlite: it records when it was saved, so its hash changes
+  # on every build. The settings it was created from are stable.
+  sha256sum /opt/deepseek-harness-augmented/superagent/defaults.json
   printf 'git-lfs=%s\n' "$(git lfs version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1)"
 fi
 
