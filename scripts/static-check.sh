@@ -475,6 +475,7 @@ dind_sysbox_overlay() {
   keys_are "${o}" '.' services,volumes \
     && keys_are "${o}" '.services' deepseek-harness,dind \
     && keys_are "${o}" '.volumes' dind-certs-ca,dind-certs-client,dind-data \
+    && value_is "${o}" '[.volumes[]] | all_c(. == null)' true \
     && keys_are "${o}" '.services.dind' entrypoint,environment,healthcheck,image,privileged,restart,runtime,volumes \
     && value_is "${o}" '.services.dind.runtime' sysbox-runc \
     && value_is "${o}" '.services.dind.privileged' false \
@@ -500,10 +501,17 @@ dind_sysbox_superagent() {
     && value_is "${o}" '.services.dind.volumes | join(",")' "$(workspace_of compose.superagent.yaml deepseek-harness)"
 }
 dind_guard() {
-  # Rules before dockerd, fail closed, the image's entrypoint unchanged.
+  # Rules before dockerd, for IPv6 too, fail closed (including when a family
+  # has no subnet to drop), checked by the healthcheck, the image's
+  # entrypoint unchanged.
   local g=dind/dind-guard.sh
   sh -n "${g}" \
     && grep -qx 'set -eu' "${g}" \
+    && grep -qF '[ "${added}" -gt 0 ] || {' "${g}" \
+    && grep -qF 'links="$(ip -o link show up)"' "${g}" \
+    && grep -qF 'guard "${ip6t}" inet6' "${g}" \
+    && grep -qF -- '--icmpv6-type "${type}" -j RETURN' "${g}" \
+    && grep -qF 'while read -r t; do check_family "${t}"; done < "${state}"' "${g}" \
     && grep -qx 'exec dockerd-entrypoint.sh "\$@"' "${g}" \
     && grep -qF -- '-A DIND-GUARD -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN' "${g}" \
     && grep -qF -- '-A DIND-GUARD -d "${net}" -j DROP' "${g}" \
@@ -511,7 +519,7 @@ dind_guard() {
     && for c in 'FORWARD 1 -j DIND-GUARD' 'OUTPUT 1 -j DIND-GUARD' 'INPUT 1 -j DIND-GUARD-API'; do
          grep -qF -- "-t mangle -I ${c}" "${g}" || return 1
        done \
-    && [[ "$(grep -c 'iptables -t mangle -nL\|-t mangle -C' "${g}")" -ge 3 ]]
+    && ! grep -qF 'scope link |' "${g}"
 }
 if command -v yq >/dev/null 2>&1; then
   check "Sysbox DinD image pinned by 27.x-dind tag+digest" dind_sysbox_pin

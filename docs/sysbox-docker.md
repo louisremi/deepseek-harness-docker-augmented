@@ -98,8 +98,13 @@ added by an overlay on top of the stack you already run:
 1. **Supported Linux host with `systemd`:** Ubuntu 22.04 / 24.04 or Debian 12 /
    13 (official `.deb` packages exist for `amd64` and `arm64`; other systemd
    distros require building Sysbox from source).
-2. **Linux kernel ≥ 5.15** (kernel **≥ 5.19** strongly recommended so native VFS
-   idmapped mounts work without needing the `shiftfs` module).
+2. **Linux kernel ≥ 5.19**, for native VFS idmapped mounts. `dind` (in
+   Sysbox's user namespace) and the Harness (`node`, uid 1000, no user
+   namespace) share `/workspace` and the TLS client certificates; idmapped
+   mounts keep their ownership the same on both sides. Sysbox itself runs
+   from 5.15 (with `shiftfs` on Ubuntu), but this overlay is untested there,
+   and the shared volumes may come out with ownership `node` cannot use
+   (#293).
 3. **`ext4` or `xfs` (with `d_type=true`)** backing `/var/lib/docker` and
    `/var/lib/sysbox`. Avoid ZFS, Btrfs, or FUSE filesystems (such as Unraid's
    `/mnt/user` `shfs`), which break Sysbox overlay/idmapped storage.
@@ -133,7 +138,7 @@ and exposes shares over FUSE (`shfs`).
 Check the kernel and filesystem first:
 
 ```bash
-uname -r                                  # >= 5.15 (>= 5.19 recommended)
+uname -r                                  # >= 5.19
 df -T /var/lib/docker                     # ext4 or xfs
 docker compose version                    # v2
 ```
@@ -144,12 +149,12 @@ Stop running Docker containers if the Sysbox installer asks (Sysbox restarts
 [Sysbox releases page](https://github.com/nestybox/sysbox/releases):
 
 ```bash
-# Replace 0.7.1 and amd64 (or arm64) with the release you verified on GitHub:
-SYSBOX_VER=0.7.1
+# Replace 0.7.2 with the release you verified on GitHub (assets: sysbox-ce_<version>.linux_<arch>.deb):
+SYSBOX_VER=0.7.2
 ARCH=$(dpkg --print-architecture)
-curl -fsSLO "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VER}/sysbox-ce_${SYSBOX_VER}-0.linux_${ARCH}.deb"
+curl -fsSLO "https://github.com/nestybox/sysbox/releases/download/v${SYSBOX_VER}/sysbox-ce_${SYSBOX_VER}.linux_${ARCH}.deb"
 sudo apt-get update
-sudo apt-get install -y jq "./sysbox-ce_${SYSBOX_VER}-0.linux_${ARCH}.deb"
+sudo apt-get install -y jq "./sysbox-ce_${SYSBOX_VER}.linux_${ARCH}.deb"
 ```
 
 Verify that `sysbox-runc` is registered in `/etc/docker/daemon.json` and that a
@@ -222,19 +227,29 @@ docker compose exec deepseek-harness bash -c \
   'ls /workspace; echo ---; docker run --rm -v /workspace:/w alpine:3 ls /w'
 ```
 
-**Inner containers cannot reach the Harness**: each line must print
-`blocked`, on the default bridge and with `--network host`:
+**Inner containers cannot reach the Harness**: every line must print
+`blocked`, on the default bridge and with `--network host`. The script stops
+with an error if it cannot find the Harness's address or if the Harness itself
+cannot reach dsh there (the control):
 
 ```bash
-docker compose exec deepseek-harness bash -c '
-  # The Harness'"'"'s own address on the network it shares with dind:
-  ip=$(ip -o route get "$(getent hosts dind | awk "{print \$1}")" | sed -n "s/.* src \([0-9.]*\).*/\1/p")
+docker compose exec deepseek-harness bash -ec '
+  # The Harness'"'"'s own IPv4 address on the network it shares with dind:
+  dind=$(getent ahostsv4 dind | awk "NR == 1 { print \$1 }")
+  ip=$(ip -o route get "$dind" | sed -n "s/.* src \([0-9.]*\).*/\1/p")
+  [ -n "$ip" ] || { echo "no Harness address found" >&2; exit 1; }
+  curl -s -o /dev/null -m 3 "http://$ip:3080/" || { echo "control failed: dsh not reachable on $ip" >&2; exit 1; }
   for net in bridge host; do
-    docker run --rm --network "$net" alpine:3 \
-      sh -c "nc -z -w 3 $ip 6080 && echo REACHABLE || echo blocked"
+    for port in 3080 6080; do
+      docker run --rm --network "$net" alpine:3 \
+        sh -c "nc -z -w 3 $ip $port && echo $net $port REACHABLE || echo $net $port blocked"
+    done
   done
 '
 ```
+
+If you enabled IPv6 on the stack's network, repeat with the Harness's IPv6
+addresses (`ip -o -6 addr show`); `dind-guard.sh` guards both families.
 
 **Credentials stay out of `dind`:**
 
@@ -307,6 +322,12 @@ The Harness keeps its own network and ports, so
   docker volume rm "$(docker compose config --format json | jq -r '.name')_dind-data"
   docker compose up -d
   ```
+- **`docker build` fails with `mkdir …: read-only file system`:** the
+  client writes its config and build state under `$HOME/.docker`, and
+  `HOME` (`/workspace`) may not be writable from a sandboxed session. Point
+  it at a writable directory, for example the project's scratch directory:
+  `DOCKER_CONFIG="$TMPDIR/.docker" docker build …`. `docker run` and
+  `docker compose` work without it.
 - **Why `docker:27.5.1-dind`?** The `27.x` line is widely reported to work
   under Sysbox; newer Engine releases are untested with this overlay. Docker
   Engine 27 is end of life and its bundled runc lacks the late-2025

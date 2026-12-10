@@ -344,7 +344,7 @@ sidecar run by [Nestybox Sysbox](https://github.com/nestybox/sysbox) (no
 mounted into it). It works with every variant, but read its security model
 first: every session that can run `docker` gets root over the workspace. The
 guide is [docs/sysbox-docker.md](docs/sysbox-docker.md): prerequisites (Sysbox
-CE ≥ v0.7.1, Linux ≥ 5.15, `ext4`/`xfs`), Unraid, verification, resource
+CE ≥ v0.7.1, Linux ≥ 5.19, `ext4`/`xfs`), Unraid, verification, resource
 limits.
 
 ## Scratch files and `/tmp`
