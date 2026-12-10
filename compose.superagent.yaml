@@ -2,8 +2,12 @@
 # DSH Super Agent prototype (README: "Superagent variant"), on top of
 # compose.yaml and compose.bwrap.yaml:
 #
-#   cp .env.superagent.example .env && $EDITOR .env
-#   docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+#   cp .env.superagent.example .env.superagent && $EDITOR .env.superagent
+#   docker compose --env-file .env.superagent \
+#     -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+#
+# (Its own env file, never .env: that one belongs to the personal Harness and
+# the Pocket ID overlay in this directory.)
 #
 # It is its own project (`name:` below, so no -p is needed) with its own
 # volumes, next to, never instead of, a personal Harness: its Executors run
@@ -23,6 +27,13 @@
 #   Source and starts unpaused (eval stays off unless DSH_SUPERAGENT_EVAL_MODE
 #   is set; set DSH_SUPERAGENT_PAUSED=true to stay paused). An existing
 #   state/superagent directory is never overwritten on restart.
+# - The GitHub token must be a classic personal access token with the repo,
+#   read:org and notifications scopes (gh requires read:org; fine-grained
+#   tokens cannot read notifications). A login that fails (a new or rotated
+#   token) stops the container; the next start retries.
+# - Until state/superagent exists, an invalid setting or a failed clone stops
+#   the container before anything is seeded; the next start tries again.
+#   Afterwards the same problems only log a warning.
 #
 # Prefer Docker secrets (*_FILE) over inline tokens in production, e.g. in a
 # local compose.override.yaml:

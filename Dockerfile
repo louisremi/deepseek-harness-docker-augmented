@@ -420,7 +420,14 @@ RUN set -eux; \
     mv "${DSH_HOME}/profiles" "${DSH_HOME}/pnpm-store" "${SEED_DIR}/"; \
     rm -rf "${DSH_HOME}/npm-cache" "${DSH_HOME}/logs"; \
     test -z "$(ls -A "${DSH_HOME}")" \
-      || { ls -la "${DSH_HOME}" >&2; echo "PLUGIN GUARD: unexpected leftovers in ${DSH_HOME}" >&2; exit 1; }
+      || { ls -la "${DSH_HOME}" >&2; echo "PLUGIN GUARD: unexpected leftovers in ${DSH_HOME}" >&2; exit 1; }; \
+    # pnpm writes its update-check state under $HOME, which upstream sets to
+    # /workspace. Keep /workspace empty like upstream's: Docker copies it into
+    # every fresh volume mounted there, and the superagent's auto-clone needs
+    # an empty DSH_SUPERAGENT_REPO_DIR=/workspace.
+    rm -rf /workspace/.local; \
+    test -z "$(ls -A /workspace)" \
+      || { ls -la /workspace >&2; echo "PLUGIN GUARD: unexpected leftovers in /workspace" >&2; exit 1; }
 USER root
 
 # ---------- Entrypoint wrapper ----------------------------------------------

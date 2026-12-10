@@ -317,13 +317,17 @@ start the Superagent with its own defaults; fix the volume or configuration,
 or set `DSH_AUGMENTED_SEED=0` to start without seeding anything.
 
 **Declarative setup from Docker Compose.** To skip the post-start UI checklist
-completely, copy [.env.superagent.example](.env.superagent.example) to `.env`
-(or pass Docker secrets via `*_FILE` in a Compose override; see the header of
-[compose.superagent.yaml](compose.superagent.yaml)):
+completely, copy [.env.superagent.example](.env.superagent.example) to its own
+file, `.env.superagent` (git-ignored), and pass it with `--env-file` (or pass
+Docker secrets via `*_FILE` in a Compose override; see the header of
+[compose.superagent.yaml](compose.superagent.yaml)). Do not copy it to `.env`:
+that file is read by the personal Harness (and the Pocket ID overlay) in the
+same directory, which would then move to the Superagent's ports.
 
 ```bash
-cp .env.superagent.example .env && $EDITOR .env
-docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+cp .env.superagent.example .env.superagent && $EDITOR .env.superagent
+docker compose --env-file .env.superagent \
+  -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
 ```
 
 Four settings cover a complete zero-UI GitHub deployment:
@@ -335,21 +339,37 @@ Four settings cover a complete zero-UI GitHub deployment:
 - `DSH_SUPERAGENT_GH_TOKEN_FILE` (Docker secret, recommended) or
   `DSH_SUPERAGENT_GH_TOKEN`: authenticates `gh` into `$GH_CONFIG_DIR` via
   `gh auth login --with-token` and is unset before `dsh` starts (because
-  dsh-superagent strips `GH_TOKEN`/`GITHUB_TOKEN` from worker shells). A
-  rotated secret re-authenticates automatically; a manual `gh auth login` is
-  left untouched.
+  dsh-superagent strips `GH_TOKEN`/`GITHUB_TOKEN` from worker shells). Use a
+  **classic** personal access token of the agent account with the `repo`,
+  `read:org` and `notifications` scopes: gh refuses a classic token without
+  `read:org`, and the GitHub Source polls notifications, which fine-grained
+  tokens cannot read. If gh cannot log in with it, the container stops with a
+  message. A rotated secret re-authenticates automatically; a manual
+  `gh auth login` is left untouched.
 - `DSH_SUPERAGENT_GITHUB_REPOSITORY`: `owner/name` of the repository to watch.
   When no checkout exists yet, the entrypoint atomically clones it into
   `/workspace/<repo>` (or reuses `/workspace` if it already has `.git`) using a
   transient `gh` credential helper so `.git/config` stays clean, wires the
   per-ticket worktree `prepare` command automatically, and registers the repo
   directory once in dsh's workspace sidebar (`DSH_SUPERAGENT_DEFAULT_WORKSPACE`).
+  The directory may be an empty mount point, such as `/workspace` itself
+  (`DSH_SUPERAGENT_REPO_DIR=/workspace`), but upstream sets `HOME=/workspace`,
+  so tools' dotfiles (`.local`, `.cache`, …) then land in the checkout as
+  untracked files; the default `/workspace/<repo>` keeps them out of it.
 - `DSH_SUPERAGENT_GITHUB_ALLOWED`: comma-separated GitHub logins allowed to
   request work. When **both** `REPOSITORY` and `ALLOWED` are set on a fresh
   volume, the GitHub Source starts **enabled** and processing starts
   **unpaused** (proactive `eval.mode` still defaults to `off`; set
   `DSH_SUPERAGENT_PAUSED=true` to stay paused, or `DSH_SUPERAGENT_EVAL_MODE=observe|auto`
   to opt into evaluation).
+
+These settings only seed a fresh volume, and there they **fail closed**: until
+`state/superagent` exists, an invalid setting or a clone that fails (a private repository without a token, a network error) stops the
+container before anything is seeded, so the Superagent never starts unpaused
+on a Source whose checkout is missing. The next start tries again, so with
+`restart: unless-stopped` a transient error heals by itself. Once the state
+exists, the panel owns the settings: the same problems (a seed file removed
+later, a missing checkout that cannot be cloned again) only log a warning.
 
 Optional env vars in [compose.superagent.yaml](compose.superagent.yaml) cover
 `DSH_SUPERAGENT_COMMIT_AUTHOR` (appended to **Prompts → Delivery requirements**),

@@ -3,4 +3,5 @@ node_modules/
 __pycache__/
 *.traj.json
 .env
+.env.superagent
 tsdproxy/authkey

@@ -198,12 +198,19 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
     if [ "${need_gh_login}" = 1 ]; then
       mkdir -p "${gh_dir}"
       chmod 0700 "${gh_dir}" 2>/dev/null || true
+      gh_login_ok=1
       if [ "${gh_token_mode}" = file ]; then
         tr -d '\r\n' < "${DSH_SUPERAGENT_GH_TOKEN_FILE}" \
-          | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --hostname github.com --git-protocol https --with-token
+          | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --hostname github.com --git-protocol https --with-token \
+          || gh_login_ok=0
       else
         printf '%s' "${DSH_SUPERAGENT_GH_TOKEN}" | tr -d '\r\n' \
-          | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --hostname github.com --git-protocol https --with-token
+          | GH_TOKEN='' GITHUB_TOKEN='' gh auth login --hostname github.com --git-protocol https --with-token \
+          || gh_login_ok=0
+      fi
+      if [ "${gh_login_ok}" != 1 ]; then
+        echo "augmented: gh could not log in with the Superagent's GitHub token (its error is above); not starting. Check the network, or use a classic personal access token with the repo, read:org and notifications scopes (gh requires read:org; the GitHub Source reads notifications, which fine-grained tokens cannot). The next start retries." >&2
+        exit 1
       fi
       (umask 077 && printf '%s\n' "${gh_token_hash}" > "${gh_marker}")
       echo "augmented: authenticated gh in ${gh_dir}" >&2
@@ -211,63 +218,138 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
   fi
   unset DSH_SUPERAGENT_GH_TOKEN DSH_SUPERAGENT_GH_TOKEN_FILE
 
-  # 2. Resolve declarative seed plan (optional YAML/JSON seed file + env vars).
-  seed_json_arg=""
-  if [ -n "${DSH_SUPERAGENT_SEED_FILE:-}" ]; then
-    if [ ! -f "${DSH_SUPERAGENT_SEED_FILE}" ] || [ ! -r "${DSH_SUPERAGENT_SEED_FILE}" ]; then
-      echo "augmented: DSH_SUPERAGENT_SEED_FILE (${DSH_SUPERAGENT_SEED_FILE}) is missing or unreadable" >&2
+  # The declarative settings (DSH_SUPERAGENT_* and DSH_SUPERAGENT_SEED_FILE)
+  # seed a home whose state/superagent does not exist yet, once. There they
+  # fail closed: an invalid setting or a failed clone stops the container
+  # before anything is seeded, and the next start tries again (with
+  # `restart: unless-stopped`, a network blip heals by itself). Once the state
+  # exists the panel owns the settings, so the same problems only warn: a seed
+  # file removed later, or a stricter schema in a plugin bump, never keeps an
+  # existing deployment from starting.
+  superagent_state="${home}/state/superagent"
+  sa_fresh=0
+  [ -e "${superagent_state}" ] || sa_fresh=1
+  sa_problem() {  # sa_problem <reason>: stop on a fresh home, warn otherwise
+    if [ "${sa_fresh}" = 1 ]; then
+      echo "augmented: $1; not starting (nothing was seeded; the next start tries again)" >&2
       exit 1
     fi
-    case "${DSH_SUPERAGENT_SEED_FILE}" in
-      *.json)
-        seed_json_arg="${DSH_SUPERAGENT_SEED_FILE}"
-        ;;
-      *)
-        seed_json_tmp="/tmp/dsh-superagent-seed.$$.json"
-        if ! yq -o=json '.' "${DSH_SUPERAGENT_SEED_FILE}" > "${seed_json_tmp}"; then
-          echo "augmented: failed to parse DSH_SUPERAGENT_SEED_FILE (${DSH_SUPERAGENT_SEED_FILE})" >&2
-          exit 1
-        fi
-        seed_json_arg="${seed_json_tmp}"
-        ;;
-    esac
-  fi
+    echo "augmented: $1; continuing, since ${superagent_state} already exists and the declarative settings only seed a fresh one" >&2
+  }
 
-  if [ -n "${seed_json_arg}" ]; then
-    resolved_json="$(node --no-warnings "${superagent_seed_cli}" --resolve --seed-json "${seed_json_arg}")"
-  else
-    resolved_json="$(node --no-warnings "${superagent_seed_cli}" --resolve)"
+  # 2. Resolve the declarative plan (optional YAML/JSON seed file + env vars).
+  # On a problem, sa_resolve sets sa_reason and returns 1.
+  seed_json_arg=""
+  sa_repository=""
+  sa_repo_dir=""
+  sa_auto_clone=0
+  sa_has_config=0
+  sa_reason=""
+  sa_resolve() {
+    if [ -n "${DSH_SUPERAGENT_SEED_FILE:-}" ]; then
+      if [ ! -f "${DSH_SUPERAGENT_SEED_FILE}" ] || [ ! -r "${DSH_SUPERAGENT_SEED_FILE}" ]; then
+        sa_reason="DSH_SUPERAGENT_SEED_FILE (${DSH_SUPERAGENT_SEED_FILE}) is missing or unreadable"
+        return 1
+      fi
+      case "${DSH_SUPERAGENT_SEED_FILE}" in
+        *.json)
+          seed_json_arg="${DSH_SUPERAGENT_SEED_FILE}"
+          ;;
+        *)
+          seed_json_tmp="/tmp/dsh-superagent-seed.$$.json"
+          if ! yq -o=json '.' "${DSH_SUPERAGENT_SEED_FILE}" > "${seed_json_tmp}"; then
+            sa_reason="failed to parse DSH_SUPERAGENT_SEED_FILE (${DSH_SUPERAGENT_SEED_FILE})"
+            return 1
+          fi
+          seed_json_arg="${seed_json_tmp}"
+          ;;
+      esac
+    fi
+    resolved_json=""
+    if [ -n "${seed_json_arg}" ]; then
+      resolved_json="$(node --no-warnings "${superagent_seed_cli}" --resolve --seed-json "${seed_json_arg}")" || resolved_json=""
+    else
+      resolved_json="$(node --no-warnings "${superagent_seed_cli}" --resolve)" || resolved_json=""
+    fi
+    if [ -z "${resolved_json}" ]; then
+      sa_reason="invalid declarative Superagent configuration (DSH_SUPERAGENT_* or DSH_SUPERAGENT_SEED_FILE; the error is above)"
+      return 1
+    fi
+    sa_fields="$(printf '%s' "${resolved_json}" | node -e '
+      const d = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+      process.stdout.write([d.repository || "", d.repoDir || "", d.autoClone ? 1 : 0, d.hasConfig ? 1 : 0].join("\n") + "\n")
+    ')" || { sa_reason="could not read the resolved Superagent configuration"; return 1; }
+    sa_repository="$(printf '%s\n' "${sa_fields}" | sed -n 1p)"
+    sa_repo_dir="$(printf '%s\n' "${sa_fields}" | sed -n 2p)"
+    sa_auto_clone="$(printf '%s\n' "${sa_fields}" | sed -n 3p)"
+    sa_has_config="$(printf '%s\n' "${sa_fields}" | sed -n 4p)"
+  }
+  if ! sa_resolve; then
+    sa_problem "${sa_reason}"
+    sa_repository=""
+    sa_repo_dir=""
+    sa_has_config=0
   fi
-  sa_repository="$(printf '%s' "${resolved_json}" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(d.repository || "")')"
-  sa_repo_dir="$(printf '%s' "${resolved_json}" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(d.repoDir || "")')"
-  sa_auto_clone="$(printf '%s' "${resolved_json}" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(d.autoClone ? "1" : "0")')"
-  sa_has_config="$(printf '%s' "${resolved_json}" | node -e 'const d = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(d.hasConfig ? "1" : "0")')"
 
   # 3. Auto-clone the configured GitHub repository when no checkout exists yet.
   # Uses a transient `-c credential.https://github.com.helper=...` so .git/config
   # stays free of credential.* keys (required by dsh-superagent verifyDirectory).
-  if [ -n "${sa_repository}" ] && [ -n "${sa_repo_dir}" ] && [ "${sa_auto_clone}" = 1 ] && [ ! -e "${sa_repo_dir}/.git" ]; then
-    if [ -e "${sa_repo_dir}" ] && { [ ! -d "${sa_repo_dir}" ] || [ -n "$(ls -A "${sa_repo_dir}" 2>/dev/null)" ]; }; then
-      echo "augmented: ${sa_repo_dir} already exists and is not a git repository; set DSH_SUPERAGENT_AUTO_CLONE=0 or choose another DSH_SUPERAGENT_REPO_DIR" >&2
-      exit 1
+  # The clone goes to a temporary path on the same filesystem, then moves into
+  # place, so an interrupted clone never leaves a half checkout behind: next to
+  # the repository directory when that does not exist yet, inside it when it is
+  # an existing empty directory (it may be a mount point, such as /workspace
+  # itself, whose parent is the read-only root filesystem).
+  sa_clone() {
+    if [ -d "${sa_repo_dir}" ]; then
+      rm -rf "${sa_repo_dir}"/.augmented-clone.* 2>/dev/null || true  # left by an interrupted clone
+      if [ -n "$(ls -A "${sa_repo_dir}" 2>/dev/null)" ]; then
+        sa_reason="${sa_repo_dir} is not empty and is not a git repository; set DSH_SUPERAGENT_AUTO_CLONE=0 or choose another DSH_SUPERAGENT_REPO_DIR"
+        return 1
+      fi
+      clone_tmp="${sa_repo_dir}/.augmented-clone.$$"
+    elif [ -e "${sa_repo_dir}" ] || [ -L "${sa_repo_dir}" ]; then
+      sa_reason="${sa_repo_dir} exists and is not a directory; choose another DSH_SUPERAGENT_REPO_DIR"
+      return 1
+    else
+      if ! mkdir -p "$(dirname "${sa_repo_dir}")"; then
+        sa_reason="could not create the parent directory of ${sa_repo_dir} for the clone"
+        return 1
+      fi
+      clone_tmp="${sa_repo_dir}.augmented-clone.$$"
     fi
-    clone_parent="$(dirname "${sa_repo_dir}")"
-    clone_tmp="${sa_repo_dir}.augmented-clone.$$"
-    mkdir -p "${clone_parent}"
-    if GIT_TERMINAL_PROMPT=0 git \
+    if ! GIT_TERMINAL_PROMPT=0 git \
         -c 'credential.https://github.com.helper=' \
         -c 'credential.https://github.com.helper=!/usr/local/bin/gh auth git-credential' \
         clone -- "https://github.com/${sa_repository}.git" "${clone_tmp}"; then
-      [ ! -d "${sa_repo_dir}" ] || rmdir "${sa_repo_dir}"
-      mv -T "${clone_tmp}" "${sa_repo_dir}"
-      echo "augmented: cloned ${sa_repository} into ${sa_repo_dir}" >&2
-    else
       rm -rf "${clone_tmp}"
       if [ -e "${gh_dir}/hosts.yml" ]; then
-        echo "augmented: could not clone ${sa_repository} into ${sa_repo_dir}; check repository access and network" >&2
-        exit 1
+        sa_reason="could not clone ${sa_repository} into ${sa_repo_dir}; check the agent account's access to the repository, and the network"
+      else
+        sa_reason="could not clone ${sa_repository} into ${sa_repo_dir}; gh is not logged in, so a private repository needs DSH_SUPERAGENT_GH_TOKEN_FILE (or DSH_SUPERAGENT_GH_TOKEN); otherwise check the network"
       fi
-      echo "augmented: could not clone ${sa_repository} into ${sa_repo_dir} (private repositories need DSH_SUPERAGENT_GH_TOKEN_FILE or 'gh auth login'); continuing without a clone" >&2
+      return 1
+    fi
+    sa_reason="could not move the clone of ${sa_repository} into ${sa_repo_dir}"
+    if [ "${clone_tmp}" = "${sa_repo_dir}.augmented-clone.$$" ]; then
+      mv -T "${clone_tmp}" "${sa_repo_dir}" || { rm -rf "${clone_tmp}"; return 1; }
+    else
+      # Within one filesystem: the work tree first, .git last, so that an
+      # interruption never leaves a .git over a partial work tree (the next
+      # start reports a non-empty directory instead of using it).
+      for entry in "${clone_tmp}"/* "${clone_tmp}"/.[!.]* "${clone_tmp}"/..?*; do
+        { [ -e "${entry}" ] || [ -L "${entry}" ]; } || continue
+        [ "${entry}" != "${clone_tmp}/.git" ] || continue
+        mv "${entry}" "${sa_repo_dir}/" || return 1
+      done
+      mv "${clone_tmp}/.git" "${sa_repo_dir}/.git" && rmdir "${clone_tmp}" || return 1
+    fi
+    echo "augmented: cloned ${sa_repository} into ${sa_repo_dir}" >&2
+  }
+  if [ -n "${sa_repository}" ] && [ -n "${sa_repo_dir}" ] && [ ! -e "${sa_repo_dir}/.git" ]; then
+    if [ "${sa_auto_clone}" = 1 ]; then
+      sa_clone || sa_problem "${sa_reason}"
+    elif [ "${sa_fresh}" = 1 ]; then
+      echo "augmented: warning: ${sa_repo_dir} is not a git checkout of ${sa_repository} and DSH_SUPERAGENT_AUTO_CLONE is off; the Superagent cannot prepare tickets until it is" >&2
     fi
   fi
 
@@ -276,7 +358,6 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
   # process as soon as setup succeeds, so a failed seed stops the container
   # instead (DSH_AUGMENTED_SEED=0 skips it). mv -T fails rather than moving the
   # seed *into* a state directory that appeared meanwhile.
-  superagent_state="${home}/state/superagent"
   if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ ! -e "${superagent_state}" ]; then
     seed_stage="${superagent_state}.augmented-seed.$$"
     seed_ok=0
