@@ -10,7 +10,8 @@ services:
   deepseek-harness:
     image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-bwrap}
     security_opt:
-      - no-new-privileges:true
+      # no-new-privileges:true is inherited from compose.yaml (repeating it
+      # here causes Docker Compose to reject duplicate security_opt entries).
       - seccomp=unconfined      # Docker's default profile refuses bwrap's namespace syscalls
       - systempaths=unconfined  # Docker masks /proc; bwrap mounts a fresh one in its namespace
       # AppArmor hosts only (Ubuntu, Debian with AppArmor); a no-op elsewhere.

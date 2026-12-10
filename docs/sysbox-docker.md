@@ -182,12 +182,13 @@ DSH_WORKSPACE=/abs/path/to/project docker compose up -d
 ```
 
 Superagent stack: **both** dind files, `compose.dind-sysbox.superagent.yaml`
-last. Without it, `dind` mounts `DSH_WORKSPACE` (your personal workspace, if
-it is set in your shell) instead of the Superagent's:
+last (on a host without Landlock, insert `compose.bwrap.yaml` after
+`compose.yaml`). Without it, `dind` mounts `DSH_WORKSPACE` (your personal
+workspace, if it is set in your shell) instead of the Superagent's:
 
 ```bash
-export COMPOSE_FILE=compose.yaml:compose.bwrap.yaml:compose.superagent.yaml:compose.dind-sysbox.yaml:compose.dind-sysbox.superagent.yaml
-DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+export COMPOSE_FILE=compose.yaml:compose.superagent.yaml:compose.dind-sysbox.yaml:compose.dind-sysbox.superagent.yaml
+DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
   docker compose up -d
 ```
 

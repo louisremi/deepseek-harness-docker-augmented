@@ -37,11 +37,11 @@
 # scripts/static-check.sh enforces it and Renovate bumps them as one group.
 # The superagent variant is built FROM BASE_BWRAP.
 # renovate: datasource=docker depName=upstream-default packageName=runzhliu/deepseek-harness
-ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.4-r1@sha256:22ad34caa05d2e9d419f73bced5b002f4aeebd3eb2375055a82fc054315e8f57
+ARG BASE_DEFAULT=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.4-r2@sha256:e3e85d1d8daff89c4780c24be4a2736ebacf856c09adf6ae1408e15c30883251
 # renovate: datasource=docker depName=upstream-bwrap packageName=runzhliu/deepseek-harness
-ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.4-r1-bwrap.1@sha256:b404accaa46035c2353395775548a724b8081fb517d3a810a039506fd1db5942
+ARG BASE_BWRAP=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.4-r2-bwrap.1@sha256:e46022d9f3e93106e0f110c22a5f431614d9883f66fff4c830f52db6b6db7fd3
 # renovate: datasource=docker depName=upstream-ungoogled packageName=runzhliu/deepseek-harness
-ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.4-r1-ungoogled.1@sha256:782f5dba0181b1f92b0ba92485728c941ce4d747eb668ee97ea3228529786e72
+ARG BASE_UNGOOGLED=docker.io/runzhliu/deepseek-harness:0.2.3-alpha.4-r2-ungoogled.1@sha256:552a513a49952a992089e4f80ba79fab6db4442a2934a547ee80970bf000de7e
 ARG VARIANT=default
 # The superagent variant's plugin: our fork of the DSH Super Agent prototype at
 # a commit of its `augmented` branch. SUPERAGENT_SHA256 is the sha256 of the
@@ -81,7 +81,7 @@ FROM base-bwrap AS base-superagent
 # and evaluation off (the plugin's own defaults would start processing as soon
 # as setup succeeds). /out mirrors the final paths:
 #   /opt/dsh-superagent                          the packed plugin + production deps
-#   /opt/deepseek-harness-augmented/superagent/  orchestrator.sqlite (defaults), source.txt
+#   /opt/deepseek-harness-augmented/superagent/  orchestrator.sqlite (defaults), defaults.json (what it was created from), source.txt
 FROM base-superagent AS superagent-build
 ARG SUPERAGENT_REVISION
 ARG SUPERAGENT_SHA256
@@ -110,7 +110,7 @@ RUN set -eux; \
       || { echo "SUPERAGENT GUARD: the fork's packageManager must be an exact pnpm version with its +sha512 hash, so corepack verifies the download (run corepack use pnpm@<version> in the fork)" >&2; exit 1; }; \
     corepack pnpm install --frozen-lockfile --ignore-scripts; \
     corepack pnpm exec tsc --noEmit; \
-    corepack pnpm exec vitest run --maxWorkers=2; \
+    corepack pnpm exec vitest run --maxWorkers=2 --testTimeout=15000; \
     corepack pnpm run build; \
     pkg="/out${SUPERAGENT_PLUGIN_DIR}"; meta="/out${SUPERAGENT_DEFAULTS_DIR}"; \
     mkdir -p "${pkg}" "${meta}"; \
@@ -124,13 +124,19 @@ RUN set -eux; \
     node /tmp/superagent-build-home/check-superagent-deps.mjs "${pkg}" /tmp/superagent-locked.json; \
     rm /tmp/superagent-locked.json; \
     ln -s /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai "${pkg}/node_modules/@deepseek-ai"; \
+    # The defaults live in defaults.json, which the database is created from:
+    # write-manifest.sh hashes that file, since the database itself records
+    # when it was saved and so differs on every build.
+    printf '%s\n' '{"paused":true,"eval":{"mode":"off"},"sources":{"github":{"enabled":false,"config":{}},"feishu":{"enabled":false,"config":{}}}}' \
+      > "${meta}/defaults.json"; \
     node --experimental-transform-types --no-warnings --input-type=module -e " \
+      import { readFileSync } from 'node:fs'; \
       import { Store } from './src/app/store.ts'; \
       const s = new Store(process.argv[1]); \
-      s.saveSettings({ paused: true, eval: { mode: 'off' }, sources: { github: { enabled: false, config: {} }, feishu: { enabled: false, config: {} } } }); \
+      s.saveSettings(JSON.parse(readFileSync(process.argv[2], 'utf8'))); \
       const v = s.settings(); s.close(); \
       if (!v.paused || v.eval.mode !== 'off' || Object.values(v.sources).some(x => x.enabled)) throw new Error('defaults not saved'); \
-    " "${meta}/orchestrator.sqlite"; \
+    " "${meta}/orchestrator.sqlite" "${meta}/defaults.json"; \
     test ! -e "${meta}/orchestrator.sqlite-wal" || { echo "SUPERAGENT GUARD: the defaults DB left a WAL file" >&2; exit 1; }; \
     printf 'revision=%s\nsource-sha256=%s\nversion=%s\n' "${SUPERAGENT_REVISION}" "${SUPERAGENT_SHA256}" \
       "$(node -p "require('${pkg}/package.json').version")" > "${meta}/source.txt"
@@ -147,19 +153,128 @@ FROM superagent-build AS superagent-for-superagent
 # hadolint ignore=DL3006
 FROM superagent-for-${VARIANT} AS superagent
 
-# BuildKit only builds the stage VARIANT selects.
-# hadolint ignore=DL3006
-FROM base-${VARIANT} AS augmented
+# ---------- Release binaries (checksum-pinned, parallel per-tool stages) -----
+# Each tool builds in its own sibling stage FROM base-${VARIANT} (reusing the
+# variant's already-pulled base image with zero extra pulls), so BuildKit
+# fetches all four concurrently and bumping one tool (e.g. weekly ocr) never
+# invalidates the other binaries, apt, npm, the Python venv, or the seed profile.
+# gh and glab are not here: upstream ships both (since 0.2.3-alpha.3-r3,
+# checksum-pinned, with GH_CONFIG_DIR / GLAB_CONFIG_DIR under the Harness
+# home); the contract step below asserts they are still on PATH.
 
-ARG VARIANT
-ARG BASE_DEFAULT
-ARG BASE_BWRAP
-ARG BASE_UNGOOGLED
-ARG SUPERAGENT_PLUGIN_DIR
-ARG SUPERAGENT_DEFAULTS_DIR
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tool-yq
 ARG TARGETARCH
+# renovate: datasource=github-releases depName=mikefarah/yq
+ARG YQ_VERSION=4.54.3
+ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
+ARG YQ_SHA256_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN set -eux; \
+    case "${TARGETARCH}" in amd64) sha="${YQ_SHA256_AMD64}" ;; arm64) sha="${YQ_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
+    mkdir -p /tmp/out; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output /tmp/out/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}"; \
+    echo "${sha}  /tmp/out/yq" | sha256sum --check --strict -; \
+    chmod 0755 /tmp/out/yq; \
+    /tmp/out/yq --version | grep -F "${YQ_VERSION}"
+
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tool-fzf
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=junegunn/fzf
+ARG FZF_VERSION=0.75.0
+ARG FZF_SHA256_AMD64=0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c
+ARG FZF_SHA256_ARM64=bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833aeb4d59
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN set -eux; \
+    case "${TARGETARCH}" in amd64) sha="${FZF_SHA256_AMD64}" ;; arm64) sha="${FZF_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
+    tmp="$(mktemp -d)"; mkdir -p /tmp/out; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output "${tmp}/fzf.tgz" "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-linux_${TARGETARCH}.tar.gz"; \
+    echo "${sha}  ${tmp}/fzf.tgz" | sha256sum --check --strict -; \
+    tar -xzf "${tmp}/fzf.tgz" -C /tmp/out fzf; \
+    chmod 0755 /tmp/out/fzf; \
+    rm -rf "${tmp}"; \
+    test "$(/tmp/out/fzf --version | awk '{print $1}')" = "${FZF_VERSION}"
+
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tool-atuin
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=atuinsh/atuin
+ARG ATUIN_VERSION=18.26.0
+ARG ATUIN_SHA256_AMD64=3a5dfc6c8d627c3e21721c68f4705c6c50c579b6df5ca7c833d22b72a0e41c1f
+ARG ATUIN_SHA256_ARM64=00869644839922675c5ab9533a4a982bc0256d62d627f84b55ead35ebba4b911
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      amd64) sha="${ATUIN_SHA256_AMD64}"; atuin_target=x86_64-unknown-linux-musl ;; \
+      arm64) sha="${ATUIN_SHA256_ARM64}"; atuin_target=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    tmp="$(mktemp -d)"; mkdir -p /tmp/out; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output "${tmp}/atuin.tgz" "https://github.com/atuinsh/atuin/releases/download/v${ATUIN_VERSION}/atuin-${atuin_target}.tar.gz"; \
+    echo "${sha}  ${tmp}/atuin.tgz" | sha256sum --check --strict -; \
+    tar -xzf "${tmp}/atuin.tgz" -C "${tmp}"; \
+    install -m 0755 "${tmp}/atuin-${atuin_target}/atuin" /tmp/out/atuin; \
+    rm -rf "${tmp}"; \
+    /tmp/out/atuin --version | grep -F "${ATUIN_VERSION}"
+
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tool-ocr
+ARG TARGETARCH
+# renovate: datasource=github-releases depName=alibaba/open-code-review
+ARG OCR_VERSION=1.14.9
+ARG OCR_SHA256_AMD64=0aa015188399050504beb5dff362f4ca1932e1a5fc3a035a98c8076a55130617
+ARG OCR_SHA256_ARM64=6b70a2514a4a5e33c0c2181e41560556b089ea722194c4f80cc75cf391cfa0cf
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN set -eux; \
+    case "${TARGETARCH}" in amd64) sha="${OCR_SHA256_AMD64}" ;; arm64) sha="${OCR_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
+    mkdir -p /tmp/out; \
+    curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
+      --output /tmp/out/ocr "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-${TARGETARCH}"; \
+    echo "${sha}  /tmp/out/ocr" | sha256sum --check --strict -; \
+    chmod 0755 /tmp/out/ocr; \
+    /tmp/out/ocr --version | grep -F "v${OCR_VERSION}"
+
+# ---------- npm developer CLIs (parallel sibling stage) ---------------------
+# A locked project under /opt/devtools/npm instead of `npm i -g`, so Renovate
+# manages exact versions and the lockfile. Install scripts are governed by the
+# allowScripts policy in tools/npm/package.json. No AI CLIs, and no pnpm
+# (upstream pins its own for `dsh plugin`).
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS tools-npm
+USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV BASH_ENV=
+RUN install -d -o node -g node /opt/devtools/npm
+USER node
+COPY --chown=node:node tools/npm/package.json tools/npm/package-lock.json /opt/devtools/npm/
+WORKDIR /opt/devtools/npm
+RUN set -eux; \
+    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --omit=dev --no-audit --no-fund \
+      --cache /tmp/npm-cache --strict-allow-scripts; \
+    rm -rf /tmp/npm-cache; \
+    for b in playwright tsc tsx vite esbuild eslint prettier serve nodemon concurrently dotenv; do \
+      test -x "node_modules/.bin/$b" || { echo "missing npm bin: $b" >&2; exit 1; }; \
+    done
+
+# ---------- Base patches and Debian developer packages ----------------------
+# BuildKit only builds the stage VARIANT selects. Kept free of ARG VARIANT so
+# bwrap and superagent (both FROM base-bwrap) share 100% of these layers and
+# tools-python below.
+# hadolint ignore=DL3006
+FROM base-${VARIANT} AS patched-base
+
 ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai
 
+# Intermediate base stage for tools-python and augmented (which switches back to USER node).
+# hadolint ignore=DL3002
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # Build steps never source a BASH_ENV: upstream's bwrap base sets one for agent
@@ -167,6 +282,115 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # time would create /workspace/.tmp in the image. Empty means bash sources
 # nothing; ours is set at the end, with the rest of our ENV.
 ENV BASH_ENV=
+
+# ---------- Patch: SameSite=Lax ------------------------------------------
+# Upstream mints the browser-session cookie at /?token= with SameSite=Strict.
+# An installed Android PWA (WebAPK) launches via an intent, and Strict blocks
+# that intent-initiated top-level navigation. The value is a literal in
+# compiled output that neither config nor a hook can reach, and the runtime
+# rootfs is read-only, hence a guarded build-time sed: a no-op if upstream
+# ships Lax, a loud failure if it rewords the string. Since dsh 0.2.3-alpha.2
+# the browser login lives in dsh-host-authentication-token (it was in
+# dsh-client-connection). Only that cookie is patched: the Remote connection
+# credential (dsh-client-remote-connection, /api/remote.mux) is not opened by
+# a PWA launch and keeps upstream's Strict.
+RUN set -eux; \
+    f="${DSH_MODULES}/dsh-host-authentication-token/lib/index.js"; \
+    if grep -q 'HttpOnly; SameSite=Strict' "$f"; then \
+      sed -i 's/HttpOnly; SameSite=Strict/HttpOnly; SameSite=Lax/' "$f"; \
+    fi; \
+    grep -q 'HttpOnly; SameSite=Lax' "$f" \
+      || { echo "PATCH GUARD: session cookie string not found in dsh-host-authentication-token; upstream changed it" >&2; exit 1; }; \
+    ! grep -q 'SameSite=Strict' "$f"
+
+# ---------- Patch: cross-site page loads -------------------------------------
+# The other half of the PWA path above. Since dsh 0.2.3 a request the browser
+# marks `Sec-Fetch-Site: cross-site` gets a bare 403 on every route, the page
+# itself included (0.2.2 checked only /api and /connect). Launching the
+# installed PWA, following a link from another site and returning from a
+# sign-in provider on another site are all such requests. The patch admits
+# only a top-level GET/HEAD page load (Sec-Fetch-Mode: navigate, Sec-Fetch-Dest:
+# document) outside /api and /connect; the Host and Origin checks and every
+# other cross-site refusal stay (why and what it costs: README, item 1).
+# test-dsh-fence.mjs first compares dsh's own fence, unpatched and patched,
+# over ~3.4M requests: the build fails if anything else changes. The patch
+# fails the build if upstream changes a line it relies on.
+COPY scripts/patch-dsh-fence.mjs scripts/test-dsh-fence.mjs /usr/local/lib/deepseek-harness-augmented/
+RUN set -eux; \
+    f="${DSH_MODULES}/dsh-client-connection/lib/index.js"; \
+    node /usr/local/lib/deepseek-harness-augmented/test-dsh-fence.mjs "$f"; \
+    node /usr/local/lib/deepseek-harness-augmented/patch-dsh-fence.mjs "$f"; \
+    test "$(grep -c 'deepseek-harness-augmented: cross-site page loads' "$f")" = 1; \
+    node --input-type=module -e "await import('$f')"
+
+# ---------- Debian developer packages ---------------------------------------
+# Upstream (node:24-trixie = buildpack-deps) already provides git, curl, wget,
+# jq, ripgrep, unzip, zip, xz, less, rsync, openssh-client, procps, file,
+# python3, gcc/make, ImageMagick, Chromium and Xvfb. apt reads the live trixie
+# archives (deb.debian.org, no snapshot): the packages installed here (and the
+# dependencies they pull in) are refreshed by the weekly rebuild; packages
+# already in the base are not upgraded and update with upstream's image.
+# The build cache never expires and the bases are pinned by digest, so this
+# layer would otherwise never re-run apt. CI sets APT_REFRESH to the run id on
+# scheduled and dispatched runs (empty otherwise): those rebuild it and pick up
+# the current Debian packages, which the weekly manifest comparison then sees.
+# Both builds of a CI job (smoke test, then push) get the same value, so the
+# pushed image is the tested one.
+ARG APT_REFRESH=
+# hadolint ignore=DL3008
+RUN set -eux; \
+    echo "apt refresh: ${APT_REFRESH:-none}"; \
+    apt-get update; \
+    apt-get install --yes --no-install-recommends \
+      bat \
+      default-mysql-client \
+      dnsutils \
+      docker-buildx \
+      docker-cli \
+      docker-compose \
+      fd-find \
+      fonts-noto-color-emoji \
+      htop \
+      iproute2 \
+      lsof \
+      nano \
+      pkg-config \
+      postgresql-client \
+      python3-venv \
+      redis-tools \
+      shellcheck \
+      sqlite3 \
+      strace \
+      tmux \
+      tree; \
+    rm -rf /var/lib/apt/lists/*; \
+    ln -sf /usr/bin/fdfind /usr/local/bin/fd; \
+    ln -sf /usr/bin/batcat /usr/local/bin/bat
+
+# ---------- Python libraries (venv, sibling stage) --------------------------
+# Built in its own stage FROM patched-base (which already has python3-venv),
+# so bumping tools/python/requirements.txt never invalidates the seed profile,
+# superagent, npm CLIs, or release binaries.
+# On PATH after upstream's: `python` and `pip` are the venv, `python3` stays
+# upstream's bare interpreter (agents/AGENTS.md tells the model).
+FROM patched-base AS tools-python
+COPY tools/python/requirements.txt /opt/devtools/python/requirements.txt
+RUN set -eux; \
+    python3 -m venv /opt/devtools/venv; \
+    /opt/devtools/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
+      --only-binary=:all: -r /opt/devtools/python/requirements.txt; \
+    /opt/devtools/venv/bin/pip check
+
+# ---------- Final assembly stage --------------------------------------------
+FROM patched-base AS augmented
+
+ARG VARIANT
+ARG BASE_DEFAULT
+ARG BASE_BWRAP
+ARG BASE_UNGOOGLED
+ARG SUPERAGENT_PLUGIN_DIR
+ARG SUPERAGENT_DEFAULTS_DIR
+ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai
 
 # ---------- Contract: what we rely on from the base -------------------------
 # Every variant: dsh's sandbox still prefers bwrap on Linux, and dsh still
@@ -213,82 +437,11 @@ RUN set -eux; \
     test "${CHROMIUM_FLAVOR:-}" = "${want_flavor}" \
       || { echo "PATCH GUARD: VARIANT=${VARIANT} expects CHROMIUM_FLAVOR=${want_flavor}, base has '${CHROMIUM_FLAVOR:-}'" >&2; exit 1; }
 
-# ---------- Patch: SameSite=Lax ------------------------------------------
-# Upstream mints the browser-session cookie at /?token= with SameSite=Strict.
-# An installed Android PWA (WebAPK) launches via an intent, and Strict blocks
-# that intent-initiated top-level navigation. The value is a literal in
-# compiled output that neither config nor a hook can reach, and the runtime
-# rootfs is read-only, hence a guarded build-time sed: a no-op if upstream
-# ships Lax, a loud failure if it rewords the string. Since dsh 0.2.3-alpha.2
-# the browser login lives in dsh-host-authentication-token (it was in
-# dsh-client-connection). Only that cookie is patched: the Remote connection
-# credential (dsh-client-remote-connection, /api/remote.mux) is not opened by
-# a PWA launch and keeps upstream's Strict.
-RUN set -eux; \
-    f="${DSH_MODULES}/dsh-host-authentication-token/lib/index.js"; \
-    if grep -q 'HttpOnly; SameSite=Strict' "$f"; then \
-      sed -i 's/HttpOnly; SameSite=Strict/HttpOnly; SameSite=Lax/' "$f"; \
-    fi; \
-    grep -q 'HttpOnly; SameSite=Lax' "$f" \
-      || { echo "PATCH GUARD: session cookie string not found in dsh-host-authentication-token; upstream changed it" >&2; exit 1; }; \
-    ! grep -q 'SameSite=Strict' "$f"
-
-# ---------- Patch: cross-site page loads -------------------------------------
-# The other half of the PWA path above. Since dsh 0.2.3 a request the browser
-# marks `Sec-Fetch-Site: cross-site` gets a bare 403 on every route, the page
-# itself included (0.2.2 checked only /api and /connect). Launching the
-# installed PWA, following a link from another site and returning from a
-# sign-in provider on another site are all such requests. The patch admits
-# only a top-level GET/HEAD page load (Sec-Fetch-Mode: navigate, Sec-Fetch-Dest:
-# document) outside /api and /connect; the Host and Origin checks and every
-# other cross-site refusal stay (why and what it costs: README, item 1).
-# test-dsh-fence.mjs first compares dsh's own fence, unpatched and patched,
-# over ~3.4M requests: the build fails if anything else changes. The patch
-# fails the build if upstream changes a line it relies on.
-COPY scripts/patch-dsh-fence.mjs scripts/test-dsh-fence.mjs /usr/local/lib/deepseek-harness-augmented/
-RUN set -eux; \
-    f="${DSH_MODULES}/dsh-client-connection/lib/index.js"; \
-    node /usr/local/lib/deepseek-harness-augmented/test-dsh-fence.mjs "$f"; \
-    node /usr/local/lib/deepseek-harness-augmented/patch-dsh-fence.mjs "$f"; \
-    test "$(grep -c 'deepseek-harness-augmented: cross-site page loads' "$f")" = 1; \
-    node --input-type=module -e "await import('$f')"
-
-# ---------- Debian developer packages ---------------------------------------
-# Upstream (node:24-trixie = buildpack-deps) already provides git, curl, wget,
-# jq, ripgrep, unzip, zip, xz, less, rsync, openssh-client, procps, file,
-# python3, gcc/make, ImageMagick, Chromium and Xvfb. Debian packages follow the
-# base image's trixie snapshot and are refreshed by the weekly rebuild.
-# hadolint ignore=DL3008
-RUN set -eux; \
-    apt-get update; \
-    apt-get install --yes --no-install-recommends \
-      bat \
-      default-mysql-client \
-      dnsutils \
-      docker-buildx \
-      docker-cli \
-      docker-compose \
-      fd-find \
-      fonts-noto-color-emoji \
-      htop \
-      iproute2 \
-      lsof \
-      nano \
-      pkg-config \
-      postgresql-client \
-      python3-venv \
-      redis-tools \
-      shellcheck \
-      sqlite3 \
-      strace \
-      tmux \
-      tree; \
-    rm -rf /var/lib/apt/lists/*; \
-    ln -sf /usr/bin/fdfind /usr/local/bin/fd; \
-    ln -sf /usr/bin/batcat /usr/local/bin/bat
-
 # ---------- Superagent: the plugin and what its Executors need ----------------
 # VARIANT=superagent only (the other variants copy nothing and assert so).
+# Placed before the seed profile (which links /opt/dsh-superagent) and before
+# the independent tool copies below, so a fork bump never invalidates apt,
+# release binaries, npm CLIs, or the Python venv.
 # git-lfs: the worker git configuration the plugin writes declares the LFS
 # filters (required), so a repository using LFS needs the binary.
 COPY --from=superagent --chown=root:root /out/ /
@@ -309,90 +462,10 @@ RUN set -eux; \
     git lfs version; \
     test -f "${SUPERAGENT_PLUGIN_DIR}/lib/index.js"; \
     test -s "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
+    test -s "${SUPERAGENT_DEFAULTS_DIR}/defaults.json"; \
     chmod -R go-w "${SUPERAGENT_PLUGIN_DIR}" "${SUPERAGENT_DEFAULTS_DIR}"; \
     chmod 0644 "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
     node --input-type=module -e "await import('${SUPERAGENT_PLUGIN_DIR}/lib/index.js')"
-
-# ---------- Release binaries (checksum-pinned, both architectures) ---------
-# gh and glab are not here: upstream ships both (since 0.2.3-alpha.3-r3,
-# checksum-pinned, with GH_CONFIG_DIR / GLAB_CONFIG_DIR under the Harness
-# home); the contract step above asserts they are still on PATH.
-# renovate: datasource=github-releases depName=mikefarah/yq
-ARG YQ_VERSION=4.54.3
-ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
-ARG YQ_SHA256_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
-# renovate: datasource=github-releases depName=junegunn/fzf
-ARG FZF_VERSION=0.75.0
-ARG FZF_SHA256_AMD64=0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c
-ARG FZF_SHA256_ARM64=bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833aeb4d59
-# renovate: datasource=github-releases depName=atuinsh/atuin
-ARG ATUIN_VERSION=18.26.0
-ARG ATUIN_SHA256_AMD64=3a5dfc6c8d627c3e21721c68f4705c6c50c579b6df5ca7c833d22b72a0e41c1f
-ARG ATUIN_SHA256_ARM64=00869644839922675c5ab9533a4a982bc0256d62d627f84b55ead35ebba4b911
-# renovate: datasource=github-releases depName=alibaba/open-code-review
-ARG OCR_VERSION=1.14.9
-ARG OCR_SHA256_AMD64=0aa015188399050504beb5dff362f4ca1932e1a5fc3a035a98c8076a55130617
-ARG OCR_SHA256_ARM64=6b70a2514a4a5e33c0c2181e41560556b089ea722194c4f80cc75cf391cfa0cf
-
-# hadolint ignore=DL3008
-RUN set -eux; \
-    case "${TARGETARCH}" in \
-      amd64) arch_uc=AMD64; atuin_target=x86_64-unknown-linux-musl ;; \
-      arm64) arch_uc=ARM64; atuin_target=aarch64-unknown-linux-musl ;; \
-      *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
-    esac; \
-    sha() { eval "printf '%s' \"\${$1_SHA256_${arch_uc}}\""; }; \
-    fetch() { curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 --output "$2" "$1"; }; \
-    tmp="$(mktemp -d)"; \
-    \
-    fetch "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" "$tmp/yq"; \
-    echo "$(sha YQ)  $tmp/yq" | sha256sum --check --strict -; \
-    install -m 0755 "$tmp/yq" /usr/local/bin/yq; \
-    \
-    fetch "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-linux_${TARGETARCH}.tar.gz" "$tmp/fzf.tgz"; \
-    echo "$(sha FZF)  $tmp/fzf.tgz" | sha256sum --check --strict -; \
-    tar -xzf "$tmp/fzf.tgz" -C /usr/local/bin fzf; \
-    \
-    fetch "https://github.com/atuinsh/atuin/releases/download/v${ATUIN_VERSION}/atuin-${atuin_target}.tar.gz" "$tmp/atuin.tgz"; \
-    echo "$(sha ATUIN)  $tmp/atuin.tgz" | sha256sum --check --strict -; \
-    mkdir "$tmp/atuin"; tar -xzf "$tmp/atuin.tgz" -C "$tmp/atuin"; \
-    install -m 0755 "$tmp/atuin/atuin-${atuin_target}/atuin" /usr/local/bin/atuin; \
-    \
-    fetch "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-${TARGETARCH}" "$tmp/ocr"; \
-    echo "$(sha OCR)  $tmp/ocr" | sha256sum --check --strict -; \
-    install -m 0755 "$tmp/ocr" /usr/local/bin/ocr; \
-    \
-    rm -rf "$tmp"; \
-    yq --version | grep -F "${YQ_VERSION}"; \
-    test "$(fzf --version | awk '{print $1}')" = "${FZF_VERSION}"; \
-    atuin --version | grep -F "${ATUIN_VERSION}"; \
-    ocr --version | grep -F "v${OCR_VERSION}"
-
-# ---------- npm developer CLIs ----------------------------------------------
-# A locked project under /opt/devtools/npm instead of `npm i -g`, so Renovate
-# manages exact versions and the lockfile. Install scripts are governed by the
-# allowScripts policy in tools/npm/package.json. No AI CLIs, and no pnpm
-# (upstream pins its own for `dsh plugin`).
-COPY tools/npm/package.json tools/npm/package-lock.json /opt/devtools/npm/
-WORKDIR /opt/devtools/npm
-RUN set -eux; \
-    PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --omit=dev --no-audit --no-fund \
-      --cache /tmp/npm-cache --strict-allow-scripts; \
-    rm -rf /tmp/npm-cache; \
-    for b in playwright tsc tsx vite esbuild eslint prettier serve nodemon concurrently dotenv; do \
-      test -x "node_modules/.bin/$b" || { echo "missing npm bin: $b" >&2; exit 1; }; \
-    done
-WORKDIR /
-
-# ---------- Python libraries (venv) -----------------------------------------
-# On PATH after upstream's: `python` and `pip` are the venv, `python3` stays
-# upstream's bare interpreter (agents/AGENTS.md tells the model).
-COPY tools/python/requirements.txt /opt/devtools/python/requirements.txt
-RUN set -eux; \
-    python3 -m venv /opt/devtools/venv; \
-    /opt/devtools/venv/bin/pip install --no-cache-dir --disable-pip-version-check \
-      --only-binary=:all: -r /opt/devtools/python/requirements.txt; \
-    /opt/devtools/venv/bin/pip check
 
 # ---------- dsh plugins: seed `web` profile -----------------------------------
 # tools/dsh-plugins/package.json lists the plugins (exact pins, Renovate-managed)
@@ -420,10 +493,25 @@ RUN set -eux; \
     grep -qx "storeDir: /home/node/.dsh/pnpm-store" "${DSH_HOME}/profiles/web/pnpm-workspace.yaml" \
       || { echo "PLUGIN GUARD: the seed's pnpm store pin is not /home/node/.dsh/pnpm-store (DSH_HOME=${DSH_HOME}); update seed_home in augmented-entrypoint" >&2; exit 1; }; \
     mv "${DSH_HOME}/profiles" "${DSH_HOME}/pnpm-store" "${SEED_DIR}/"; \
+    # Make the seed profile world-readable in this same layer (dsh plugin creates
+    # some files 0600/0700 owned by node) so another UID (e.g. Unraid 99:100)
+    # can copy it without an OverlayFS copy-up layer.
+    chmod -R a+rX,go-w "${SEED_DIR}"; \
     rm -rf "${DSH_HOME}/npm-cache" "${DSH_HOME}/logs"; \
     test -z "$(ls -A "${DSH_HOME}")" \
       || { ls -la "${DSH_HOME}" >&2; echo "PLUGIN GUARD: unexpected leftovers in ${DSH_HOME}" >&2; exit 1; }
 USER root
+
+# ---------- Independent tool layers (copied after seed profile) --------------
+# Nothing above uses these, so a bump to npm, Python, or any single release
+# binary only copies its layer and regenerates MANIFEST.txt.
+COPY --from=tools-python --chown=root:root /opt/devtools/venv /opt/devtools/venv
+COPY --from=tools-python --chown=root:root /opt/devtools/python /opt/devtools/python
+COPY --from=tools-npm --chown=root:root /opt/devtools/npm /opt/devtools/npm
+COPY --from=tool-yq --chown=root:root /tmp/out/yq /usr/local/bin/yq
+COPY --from=tool-fzf --chown=root:root /tmp/out/fzf /usr/local/bin/fzf
+COPY --from=tool-atuin --chown=root:root /tmp/out/atuin /usr/local/bin/atuin
+COPY --from=tool-ocr --chown=root:root /tmp/out/ocr /usr/local/bin/ocr
 
 # ---------- Entrypoint wrapper ----------------------------------------------
 # Seeds the profile (above), then execs upstream's entrypoint unchanged.

@@ -23,16 +23,23 @@ base_variant="${VARIANT_BASE[${variant}]}"
 suffix="${RANDOM}-$$"
 containers=()
 volumes=()
-cookie_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie.XXXXXX")"
-headers="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-headers.XXXXXX")"
-stock_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-stock.XXXXXX")"
+tmpfiles=()
+make_tmp() {
+  local f
+  f="$(mktemp "${TMPDIR:-/tmp}/${1}.XXXXXX")"
+  tmpfiles+=("${f}")
+  printf '%s' "${f}"
+}
+cookie_jar="$(make_tmp dsh-augmented-smoke-cookie)"
+headers="$(make_tmp dsh-augmented-smoke-headers)"
+stock_jar="$(make_tmp dsh-augmented-smoke-cookie-stock)"
 
 # shellcheck disable=SC2317  # invoked by the trap (shellcheck < 0.10 misses it)
 cleanup() {
   local c v
   for c in "${containers[@]}"; do docker container rm --force "${c}" >/dev/null 2>&1 || true; done
   for v in "${volumes[@]}"; do docker volume rm "${v}" >/dev/null 2>&1 || true; done
-  rm -f "${cookie_jar}" "${headers}" "${stock_jar}"
+  (( ${#tmpfiles[@]} == 0 )) || rm -f "${tmpfiles[@]}"
 }
 trap cleanup EXIT INT TERM
 
@@ -84,10 +91,57 @@ if [[ "${variant}" == superagent ]]; then
 else
   [[ -z "$(image_label superagent.revision)" ]] || fail "the ${variant} variant carries superagent labels"
 fi
-docker pull --quiet "${base_ref}" >/dev/null
-want_cmd="$(docker image inspect --format '{{ json .Config.Cmd }}' "${base_ref}")"
+# Read upstream's Config.Cmd from the local daemon or directly from the
+# registry OCI config (~5 KB), avoiding a multi-GB `docker pull` on every leg.
+remote_image_cmd() {  # remote_image_cmd <ref> <arch>
+  local ref="$1" arch="$2" repo digest token manifest platform_digest cfg_digest cmd
+  if cmd="$(docker image inspect --format '{{ json .Config.Cmd }}' "${ref}" 2>/dev/null)" && [[ -n "${cmd}" ]]; then
+    printf '%s\n' "${cmd}"; return 0
+  fi
+  if [[ "${ref}" == docker.io/*@sha256:* ]]; then
+    repo="${ref#docker.io/}"; repo="${repo%%:*}"
+    digest="${ref##*@}"
+    token="$(curl --silent --fail --max-time 15 \
+      "https://auth.docker.io/token?service=registry.docker.io&scope=repository:${repo}:pull" \
+      | jq -r '.token // empty' 2>/dev/null || true)"
+    if [[ -n "${token}" ]]; then
+      manifest="$(curl --silent --fail --max-time 15 \
+        --header "Authorization: Bearer ${token}" \
+        --header 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+        "https://registry-1.docker.io/v2/${repo}/manifests/${digest}" 2>/dev/null || true)"
+      platform_digest="$(jq -r --arg a "${arch}" \
+        'if .manifests then (.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a) | .digest) else empty end' \
+        <<<"${manifest}" | head -n1)"
+      if [[ -n "${platform_digest}" ]]; then
+        manifest="$(curl --silent --fail --max-time 15 \
+          --header "Authorization: Bearer ${token}" \
+          --header 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+          "https://registry-1.docker.io/v2/${repo}/manifests/${platform_digest}" 2>/dev/null || true)"
+      fi
+      cfg_digest="$(jq -r '.config.digest // empty' <<<"${manifest}")"
+      if [[ -n "${cfg_digest}" ]] && cmd="$(curl --silent --fail --location --max-time 15 \
+          --header "Authorization: Bearer ${token}" \
+          "https://registry-1.docker.io/v2/${repo}/blobs/${cfg_digest}" \
+          | jq -c '.config.Cmd' 2>/dev/null)" && [[ -n "${cmd}" && "${cmd}" != null ]]; then
+        printf '%s\n' "${cmd}"; return 0
+      fi
+    fi
+  fi
+  docker pull --quiet "${ref}" >/dev/null
+  docker image inspect --format '{{ json .Config.Cmd }}' "${ref}"
+}
+image_arch="$(docker image inspect --format '{{ .Architecture }}' "${image}")"
+want_cmd="$(remote_image_cmd "${base_ref}" "${image_arch}")"
 got_cmd="$(docker image inspect --format '{{ json .Config.Cmd }}' "${image}")"
 [[ "${got_cmd}" == "${want_cmd}" ]] || fail "CMD ${got_cmd} differs from upstream's ${want_cmd} (update the Dockerfile CMD)"
+mapfile -t base_cmd < <(jq -r '.[]' <<<"${got_cmd}")
+base_patches=()
+for (( i = 0; i < ${#base_cmd[@]}; i++ )); do
+  if [[ "${base_cmd[i]}" == --patch && $((i + 1)) -lt ${#base_cmd[@]} ]]; then
+    base_patches+=(--patch "${base_cmd[i+1]}")
+    i=$((i + 1))
+  fi
+done
 pass "variant label and CMD match upstream (${got_cmd})"
 
 run 'test "$(command -v pnpm)" = /usr/local/bin/pnpm' || fail "upstream pnpm no longer first on PATH"
@@ -342,6 +396,21 @@ in_scratch / sh -c "test -L ${gi_proj}/.tmp/.gitignore && test ! -e ${gi_proj}/r
 [[ "$(in_scratch / sh -c "ls -A ${gi_proj}/.tmp | grep -c '^\.dsh-probe\.'")" == 0 ]] || fail "BASH_ENV probe files were left in ${gi_proj}/.tmp"
 pass "BASH_ENV: .tmp ignores itself (.gitignore '*', git status clean), an existing .gitignore or symlink there is kept and not followed"
 
+# A symlinked .tmp (e.g. committed in an untrusted repository) must never be
+# followed as TMPDIR or given a .gitignore. Also verify walking past a read-only
+# parent directory to find the writable project directory below it.
+sym_proj=/workspace/symlink-tmp-proj
+sym_target=/workspace/symlink-tmp-target
+in_scratch / sh -c "mkdir -p ${sym_proj} ${sym_target} && ln -s ${sym_target} ${sym_proj}/.tmp"
+got="$(in_scratch "${sym_proj}" env -u TMPDIR bash -c 'echo "[${TMPDIR-}]"')"
+[[ "${got}" == "[]" ]] || fail "a symlinked .tmp was followed as TMPDIR: '${got}'"
+in_scratch / sh -c "test ! -e ${sym_target}/.gitignore" || fail "BASH_ENV wrote .gitignore through a symlinked .tmp"
+in_scratch / sh -c "mkdir -p /workspace/ro-parent/child && chmod 0555 /workspace/ro-parent"
+got="$(in_scratch /workspace/ro-parent/child env -u TMPDIR bash -c 'echo "$TMPDIR"')"
+[[ "${got}" == /workspace/ro-parent/child/.tmp ]] || fail "read-only parent walk gave '${got}', expected /workspace/ro-parent/child/.tmp"
+in_scratch / sh -c "chmod 0755 /workspace/ro-parent"
+pass "BASH_ENV: symlinked .tmp is refused (not followed), read-only parent directory is skipped"
+
 # The README's recipe for users with their own BASH_ENV ("source ours from it",
 # "make your file safe under set -u"), exercised as written: an own file that
 # reads an unset variable with ${VAR:-} and then sources ours must still give
@@ -437,18 +506,26 @@ start() {  # start <name> <docker run args...> [-- <extra dsh web args>]; prints
   done
   containers+=("${name}")
   if (( ${#dsh_args[@]} )); then
-    # Our ENTRYPOINT runs the image CMD; restate it to append dsh web arguments.
+    # Our ENTRYPOINT runs the image CMD; restate it from the image's own CMD to append dsh web arguments.
     docker run --detach --name "${name}" --publish 127.0.0.1::3080 "${hardening[@]}" --shm-size 1g "${run_args[@]}" "${image}" \
-      web --patch /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml --patch /opt/deepseek-harness/web.cordis.patch.yml --no-open "${dsh_args[@]}" >/dev/null
+      "${base_cmd[@]}" "${dsh_args[@]}" >/dev/null
   else
     docker run --detach --name "${name}" --publish 127.0.0.1::3080 "${hardening[@]}" --shm-size 1g "${run_args[@]}" "${image}" >/dev/null
   fi
   docker port "${name}" 3080/tcp | awk -F: 'NR == 1 { print $NF }'
 }
+free_port() {  # a loopback port nothing listens on, in bash alone (no node or python on the host)
+  local p
+  for _ in $(seq 1 100); do
+    p=$(( 20000 + RANDOM % 40000 ))
+    (exec 3<>"/dev/tcp/127.0.0.1/${p}") 2>/dev/null || { printf '%s\n' "${p}"; return 0; }
+  done
+  fail "no free loopback port found"
+}
 wait_ready() {  # wait_ready <name> <port>; sets token
   local status
   for _ in $(seq 1 90); do
-    status="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$2/" || true)"
+    status="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$2/" || true)"
     token="$(docker logs "$1" 2>&1 | sed -n 's#^dsh web: http://127\.0\.0\.1:[0-9][0-9]*/?token=\([^ ]*\).*#\1#p' | tail -n1)"
     [[ "${status}" == 401 && -n "${token}" ]] && return 0
     [[ "$(docker container inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]] || { docker logs "$1" >&2 || true; fail "container $1 exited"; }
@@ -465,12 +542,12 @@ superagent_ready() {  # superagent_ready <name> <port>: dsh-superagent registere
   local code i
   if logged "$1" -q 'did not activate'; then docker logs "$1" >&2; fail "superagent ($1): an entry did not activate"; fi
   for i in $(seq 1 30); do
-    code="$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'x-orchestrator-request: 1' "http://127.0.0.1:$2/orchestrator/api/state")"
+    code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header 'x-orchestrator-request: 1' "http://127.0.0.1:$2/orchestrator/api/state")"
     [[ "${code}" == 404 ]] || break
     sleep 1
   done
   [[ "${code}" != 404 ]] || { docker logs "$1" >&2; fail "superagent ($1): /orchestrator is not registered (404 after ${i} s): the plugin did not activate"; }
-  code="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$2/augmented-smoke-unregistered")"
+  code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$2/augmented-smoke-unregistered")"
   [[ "${code}" == 404 ]] || fail "superagent ($1): an unregistered path answered ${code}, not 404; the activation check proves nothing"
 }
 # Read logs into a string first: `docker logs | grep -q` under pipefail fails
@@ -484,21 +561,42 @@ main="dsh-augmented-smoke-${suffix}"
 port="$(start "${main}" --volume "${volume}:/home/node/.dsh")"
 wait_ready "${main}" "${port}"
 
-curl --silent --output /dev/null --dump-header "${headers}" --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
+curl --silent --max-time 15 --output /dev/null --dump-header "${headers}" --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
 set_cookie="$(grep -i '^set-cookie:' "${headers}" | sed -E 's/=[^;]*;/=<redacted>;/' || true)"
 [[ -n "${set_cookie}" ]] || fail "no Set-Cookie on /?token="
 [[ "${set_cookie}" == *"SameSite=Lax"* ]] || fail "Set-Cookie is not SameSite=Lax: ${set_cookie}"
 pass "dsh web: unauthenticated 401, token exchange sets ${set_cookie#*: }"
-code="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${cookie_jar}" "http://127.0.0.1:${port}/")"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --cookie "${cookie_jar}" "http://127.0.0.1:${port}/")"
 [[ "${code}" == 200 ]] || fail "authenticated GET / returned ${code}"
 pass "dsh web: authenticated GET / returns 200"
+
+# Desktop stack (compose.yaml healthcheck: noVNC :6080 and Chromium CDP :9222)
+# and Playwright connectOverCDP under production hardening (read-only rootfs,
+# noexec /tmp).
+desktop_ok=0
+for _ in $(seq 1 30); do
+  if in_container "${main}" 'node -e "Promise.all([fetch(\"http://127.0.0.1:6080/vnc.html\"), fetch(\"http://127.0.0.1:9222/json/version\")]).then(([d, c]) => process.exit(d.ok && c.ok ? 0 : 1)).catch(() => process.exit(1))"' 2>/dev/null; then
+    desktop_ok=1; break
+  fi
+  sleep 1
+done
+(( desktop_ok == 1 )) || fail "desktop stack (noVNC :6080 / Chromium CDP :9222) did not become ready within 30s"
+in_container "${main}" 'NODE_PATH=/opt/devtools/npm/node_modules node -e "
+  (async () => {
+    const { chromium } = require(\"playwright\");
+    const browser = await chromium.connectOverCDP(\"http://127.0.0.1:9222\");
+    if (!browser.version()) process.exit(1);
+    await browser.close();
+  })().catch((e) => { console.error(e); process.exit(1); });
+"' || fail "Playwright connectOverCDP to http://127.0.0.1:9222 failed under production hardening"
+pass "desktop stack (noVNC :6080, Chromium CDP :9222) ready and Playwright connectOverCDP works"
 
 # The cross-site page-load patch (Dockerfile; README, item 1). A top-level page
 # load from another site (PWA launch, link from another site) reaches the app;
 # every other cross-site request keeps dsh's 403.
 fence() {  # fence <path> [curl args...]; prints the status code
   local path="$1"; shift
-  curl --silent --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}${path}"
+  curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}${path}"
 }
 page_load=(--header 'Sec-Fetch-Site: cross-site' --header 'Sec-Fetch-Mode: navigate' --header 'Sec-Fetch-Dest: document')
 fence_expect() {  # fence_expect <want> <label> <path> [curl args...]
@@ -527,12 +625,14 @@ logged "${main}" -q 'augmented: seeded' || fail "entrypoint did not seed the fre
 # every Source and evaluation off. Restarting keeps what was saved.
 if [[ "${variant}" == superagent ]]; then
   logged "${main}" -q "augmented: seeded /home/node/.dsh/state/superagent" || fail "superagent defaults were not seeded"
+  in_container "${main}" 'test "$(stat -c %a "$DSH_HOME/state/superagent")" = 700 && test "$(stat -c %a "$DSH_HOME/state/superagent/orchestrator.sqlite")" = 600' \
+    || fail "superagent state directory/DB permissions are not 0700/0600"
   panel_status() {  # panel_status <path> [curl args...]; prints the HTTP status of a Superagent panel API call
     local path="$1"; shift
-    curl --silent --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}/orchestrator/api/${path}"
+    curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}/orchestrator/api/${path}"
   }
   panel_json() {  # panel_json [curl args...] <url>: a signed-in panel API call, its JSON body
-    curl --silent --fail --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' "$@"; }
+    curl --silent --fail --max-time 15 --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1' "$@"; }
   superagent_ready "${main}" "${port}"
   code="$(panel_status state --header 'x-orchestrator-request: 1')"
   [[ "${code}" == 401 ]] || fail "superagent: unauthenticated GET state returned ${code}, expected 401"
@@ -542,20 +642,19 @@ if [[ "${variant}" == superagent ]]; then
   # DSH_SUPERAGENT_PUBLIC_PORT is not set: the panel's same-origin check refuses.
   code="$(panel_status state --cookie "${cookie_jar}" --header 'x-orchestrator-request: 1')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state on an undeclared published port returned ${code}, expected 403"
-  pass "superagent API: 401 without sign-in, 403 on a published port that DSH_SUPERAGENT_PUBLIC_PORT does not declare"
+  pass "superagent API: 401 without sign-in, 403 on a published port that DSH_SUPERAGENT_PUBLIC_PORT does not declare, state perms 0700/0600"
   # Stop gracefully: the plugin holds a lock on its state directory, which a
   # killed container leaves behind (stale only after 30 s), so the next start
   # on the same volume would not activate the plugin.
   docker stop --time 60 "${main}" >/dev/null
   docker rm "${main}" >/dev/null
   # Again with the published port declared, as compose.superagent.yaml does.
-  panel_host_port="$(( 20000 + RANDOM % 20000 ))"
-  containers+=("${main}")
+  panel_host_port="$(free_port)"
   docker run --detach --name "${main}" --publish "127.0.0.1:${panel_host_port}:3080" "${hardening[@]}" --shm-size 1g \
     --volume "${volume}:/home/node/.dsh" --env DSH_SUPERAGENT_PUBLIC_PORT="${panel_host_port}" "${image}" >/dev/null
   port="${panel_host_port}"
   wait_ready "${main}" "${port}"
-  curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
+  curl --silent --max-time 15 --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
   ! logged "${main}" -q "augmented: seeded /home/node/.dsh/state/superagent" || fail "superagent defaults were seeded over existing state"
   superagent_ready "${main}" "${port}"
   api_base="http://127.0.0.1:${port}/orchestrator/api"
@@ -563,6 +662,11 @@ if [[ "${variant}" == superagent ]]; then
   [[ "${code}" == 403 ]] || fail "superagent: GET state with a foreign Origin returned ${code}, expected 403"
   code="$(panel_status state --cookie "${cookie_jar}")"
   [[ "${code}" == 403 ]] || fail "superagent: GET state without x-orchestrator-request returned ${code}, expected 403"
+  # A cross-site top-level navigation to /orchestrator/api/state passes dsh's
+  # page-load fence (outside /api and /connect) and must still be refused (403)
+  # by the panel's x-orchestrator-request / same-origin guard.
+  code="$(panel_status state --cookie "${cookie_jar}" "${page_load[@]}")"
+  [[ "${code}" == 403 ]] || fail "superagent: cross-site top-level navigation to /orchestrator/api/state returned ${code}, expected 403"
   state="$(panel_json --header "Origin: http://127.0.0.1:${port}" "${api_base}/state")" || fail "superagent: signed-in GET state failed"
   [[ "$(jq -r '.paused' <<<"${state}")" == true ]] || fail "superagent: a fresh volume is not paused"
   [[ "$(jq -r '.setup.machine.stateDir' <<<"${state}")" == /home/node/.dsh/state/superagent ]] || fail "superagent: stateDir is not in the Harness home"
@@ -572,10 +676,10 @@ if [[ "${variant}" == superagent ]]; then
   rev="$(jq '.blocks.eval.revision' <<<"${settings}")"
   panel_json --request PUT --header 'content-type: application/json' --data "{\"value\":{\"mode\":\"observe\",\"timeoutSeconds\":120,\"model\":null},\"revision\":${rev}}" \
     "${api_base}/settings/eval" >/dev/null || fail "superagent: saving the eval block failed"
-  pass "superagent API: owner-only, same-origin on the declared published port; fresh volume paused, Sources and evaluation off"
+  pass "superagent API: owner-only, same-origin on the declared published port, cross-site nav 403; fresh volume paused, Sources and evaluation off"
   docker restart --time 60 "${main}" >/dev/null
   wait_ready "${main}" "${port}"
-  curl --silent --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
+  curl --silent --max-time 15 --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
   superagent_ready "${main}" "${port}"
   settings="$(panel_json "${api_base}/settings")" || fail "superagent: GET settings after restart failed"
   [[ "$(jq -r '.blocks.eval.value.mode' <<<"${settings}")" == observe ]] || fail "superagent: saved settings were reset by a restart"
@@ -587,21 +691,22 @@ if [[ "${variant}" == superagent ]]; then
   # below; only one is trusted by the panel), never a bad Host or Origin.
   proxied="dsh-augmented-smoke-sa-proxy-${suffix}"
   proxy_port="$(start "${proxied}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_DESKTOP_ENABLED=0 \
     --env DSH_SUPERAGENT_TRUSTED_HOSTS=superagent.smoke.test \
     -- --trusted-host superagent.smoke.test --trusted-host other.smoke.test)"
   wait_ready "${proxied}" "${proxy_port}"
   superagent_ready "${proxied}" "${proxy_port}"
   # One session per name: dsh binds its cookie to the authority, and curl's
   # jar keys cookies by the URL (127.0.0.1 here), not the Host header.
-  proxy_trusted="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-proxy.XXXXXX")"
-  proxy_other="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-proxy.XXXXXX")"
+  proxy_trusted="$(make_tmp dsh-augmented-smoke-cookie-proxy)"
+  proxy_other="$(make_tmp dsh-augmented-smoke-cookie-proxy)"
   proxied_status() {  # proxied_status <Host> [curl args...]: GET state through that Host
     local host="$1"; shift
-    curl --silent --output /dev/null --write-out '%{http_code}' --header "Host: ${host}" --header 'x-orchestrator-request: 1' \
+    curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header "Host: ${host}" --header 'x-orchestrator-request: 1' \
       "$@" "http://127.0.0.1:${proxy_port}/orchestrator/api/state"
   }
-  curl --silent --output /dev/null --cookie-jar "${proxy_trusted}" --header 'Host: superagent.smoke.test' "http://127.0.0.1:${proxy_port}/?token=${token}"
-  curl --silent --output /dev/null --cookie-jar "${proxy_other}" --header 'Host: other.smoke.test' "http://127.0.0.1:${proxy_port}/?token=${token}"
+  curl --silent --max-time 15 --output /dev/null --cookie-jar "${proxy_trusted}" --header 'Host: superagent.smoke.test' "http://127.0.0.1:${proxy_port}/?token=${token}"
+  curl --silent --max-time 15 --output /dev/null --cookie-jar "${proxy_other}" --header 'Host: other.smoke.test' "http://127.0.0.1:${proxy_port}/?token=${token}"
   code="$(proxied_status superagent.smoke.test --cookie "${proxy_trusted}" --header 'Origin: https://superagent.smoke.test')"
   [[ "${code}" == 200 ]] || fail "superagent: signed-in GET state through a DSH_SUPERAGENT_TRUSTED_HOSTS name returned ${code}, expected 200"
   code="$(proxied_status superagent.smoke.test)"
@@ -612,7 +717,6 @@ if [[ "${variant}" == superagent ]]; then
   [[ "${code}" == 403 ]] || fail "superagent: GET state through a name dsh admits but the panel does not trust returned ${code}, expected 403"
   code="$(proxied_status evil.example --cookie "${proxy_trusted}")"
   [[ "${code}" == 403 ]] || fail "superagent: GET state with an undeclared Host returned ${code}, expected 403"
-  rm -f "${proxy_trusted}" "${proxy_other}"
   docker stop --time 60 "${proxied}" >/dev/null
   pass "superagent API behind a proxy: 200 on a DSH_SUPERAGENT_TRUSTED_HOSTS name, 401 without a session; 403 for a foreign Origin, an untrusted or an undeclared Host"
 
@@ -621,11 +725,64 @@ if [[ "${variant}" == superagent ]]; then
   readonly_state="dsh-augmented-smoke-sa-readonly-${suffix}"; containers+=("${readonly_state}")
   docker run --name "${readonly_state}" "${hardening[@]}" --shm-size 1g \
     --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --entrypoint sh "${image}" \
-    -c 'mkdir -m 0555 "$DSH_HOME/state" && exec /usr/local/bin/augmented-entrypoint true' >/dev/null 2>&1 \
+    -c 'mkdir -m 0555 "$DSH_HOME/state" && exec /usr/local/bin/augmented-entrypoint --version' >/dev/null 2>&1 \
     && fail "superagent: the container started although its defaults could not be seeded"
   logged "${readonly_state}" -q 'augmented: could not seed /home/node/.dsh/state/superagent' \
     || { logs "${readonly_state}" >&2; fail "superagent: no 'could not seed' message when the defaults cannot be written"; }
   pass "superagent: a home where the defaults cannot be written stops the container (fail closed)"
+
+  # Fail closed: a foreign home with credentials (even without profiles/web/package.json)
+  # must also be refused and left untouched.
+  foreign_vol="dsh-augmented-smoke-sa-foreign-${suffix}"; volumes+=("${foreign_vol}")
+  docker volume create "${foreign_vol}" >/dev/null
+  docker run --rm --volume "${foreign_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
+    'printf "secret: true\n" > /home/node/.dsh/.credentials.yaml'
+  foreign_c="dsh-augmented-smoke-sa-foreign-c-${suffix}"; containers+=("${foreign_c}")
+  # `dsh --version` instead of dsh web (upstream's entrypoint hands its
+  # arguments to dsh): were the refusal to regress, the container would exit 0
+  # here and fail the test, instead of serving until the job times out.
+  docker run --name "${foreign_c}" "${hardening[@]}" --shm-size 1g --volume "${foreign_vol}:/home/node/.dsh" \
+    --entrypoint sh "${image}" -c 'exec /usr/local/bin/augmented-entrypoint --version' >/dev/null 2>&1 \
+    && fail "superagent: started on a foreign home containing .credentials.yaml without profiles/web"
+  logged "${foreign_c}" -q 'augmented: refusing to start: this is the superagent image' \
+    || { logs "${foreign_c}" >&2; fail "superagent: no refusal message for a foreign home without profiles/web"; }
+  docker run --rm --volume "${foreign_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
+    '! test -e "$DSH_HOME/profiles" && ! test -e "$DSH_HOME/state" && ! test -e "$DSH_HOME/pnpm-store"' \
+    || fail "superagent: the refused foreign home was modified"
+  pass "superagent: refuses a foreign home with .credentials.yaml (no profiles/web) and leaves it untouched"
+
+  # DSH_AUGMENTED_SEED=0 on the superagent's own volume: the data the Harness
+  # writes there (credentials, sessions) must not lock it out on restart, and
+  # nothing gets seeded.
+  noseed_vol="dsh-augmented-smoke-sa-noseed-${suffix}"; volumes+=("${noseed_vol}")
+  docker volume create "${noseed_vol}" >/dev/null
+  for start in first restart; do
+    noseed_c="dsh-augmented-smoke-sa-noseed-${start}-${suffix}"; containers+=("${noseed_c}")
+    docker run --name "${noseed_c}" "${hardening[@]}" --shm-size 1g --volume "${noseed_vol}:/home/node/.dsh" \
+      --env DSH_AUGMENTED_SEED=0 --entrypoint sh "${image}" \
+      -c '/usr/local/bin/augmented-entrypoint --version && mkdir -p "$DSH_HOME/sessions" && printf "secret: true\n" > "$DSH_HOME/.credentials.yaml"' >/dev/null 2>&1 \
+      || { logs "${noseed_c}" >&2; fail "superagent: DSH_AUGMENTED_SEED=0 refused its own volume (${start} start)"; }
+  done
+  docker run --rm --volume "${noseed_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
+    '! test -e "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/state" && ! test -e "$DSH_HOME/pnpm-store"' \
+    || fail "superagent: DSH_AUGMENTED_SEED=0 seeded the home"
+  pass "superagent: DSH_AUGMENTED_SEED=0 restarts on its own volume (credentials, sessions) and seeds nothing"
+
+  # What a seed killed half-way leaves (*.augmented-seed.<pid>) is ours, not
+  # another Harness's: the next start seeds the profile and the defaults.
+  leftover_vol="dsh-augmented-smoke-sa-leftover-${suffix}"; volumes+=("${leftover_vol}")
+  docker volume create "${leftover_vol}" >/dev/null
+  docker run --rm --volume "${leftover_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
+    'mkdir -p "$DSH_HOME/profiles/web.augmented-seed.42/node_modules" "$DSH_HOME/pnpm-store.augmented-seed.42/v10"'
+  leftover_c="dsh-augmented-smoke-sa-leftover-c-${suffix}"; containers+=("${leftover_c}")
+  docker run --name "${leftover_c}" "${hardening[@]}" --shm-size 1g --volume "${leftover_vol}:/home/node/.dsh" \
+    --entrypoint sh "${image}" -c 'exec /usr/local/bin/augmented-entrypoint --version' >/dev/null 2>&1 \
+    || { logs "${leftover_c}" >&2; fail "superagent: refused a home holding only an interrupted seed's leftovers"; }
+  for seeded in profiles/web state/superagent; do
+    logged "${leftover_c}" -q "augmented: seeded /home/node/.dsh/${seeded}" \
+      || { logs "${leftover_c}" >&2; fail "superagent: did not seed ${seeded} after an interrupted seed"; }
+  done
+  pass "superagent: an interrupted seed's leftovers (*.augmented-seed.<pid>) block nothing; the next start seeds"
 fi
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with
@@ -640,9 +797,9 @@ in_container "${main}" "test \"\$(readlink -f \"\$DSH_HOME/profiles/web/node_mod
   || fail "upstream's entrypoint found a dsh-always-on already in the seeded profile"
 # Runtime proof that dsh-always-on loaded: its route answers 400 (missing
 # path) once authenticated; without the plugin dsh answers 404.
-code="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${cookie_jar}" "http://127.0.0.1:${port}/api/download.file")"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --cookie "${cookie_jar}" "http://127.0.0.1:${port}/api/download.file")"
 [[ "${code}" == 400 ]] || fail "GET /api/download.file returned ${code}, expected 400 (dsh-always-on not loaded?)"
-code="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/api/download.file")"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/api/download.file")"
 [[ "${code}" == 401 ]] || fail "unauthenticated GET /api/download.file returned ${code}, expected 401"
 pass "fresh volume seeded; upstream's dsh-always-on on by default (DSH_ALWAYS_ON=1, linked from ${always_on_dir}; /api/download.file: 401 unauthenticated, 400 authenticated)"
 
@@ -660,7 +817,7 @@ always_on_reads=(download.file folder.summary download.folder)
 always_on_uploads=(upload.file)
 api() {  # api <path> [curl args...]; prints the status code
   local path="$1"; shift
-  curl --silent --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}/api/${path}"
+  curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "$@" "http://127.0.0.1:${port}/api/${path}"
 }
 for route in "${always_on_routes[@]}"; do
   post=(--request POST --header 'content-type: application/json' --data '{}')
@@ -705,7 +862,7 @@ docker exec -i --env ALWAYS_ON_DIR="${always_on_dir}" "${main}" node --input-typ
   || fail "dsh-always-on's file operations failed on the image's own stack, or wrote where the session's sandbox mode forbids it"
 pass "dsh-always-on file operations work on the image's stack and follow the session sandbox (see the ok lines above)"
 
-dump="$(in_container "${main}" 'dsh --profile web --dump-config --patch /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml --patch /opt/deepseek-harness/web.cordis.patch.yml')"
+dump="$(docker exec "${main}" dsh --profile web --dump-config "${base_patches[@]}")"
 while read -r name; do
   if plugin_enabled "${name}"; then
     grep -qE "^# == ${name//./\\.}(,|\$)" <<<"${dump}" || fail "enabled plugin ${name} contributes no rows"
@@ -728,14 +885,14 @@ pass "composition: enabled plugins composed, disabled plugins not; dsh-always-on
 # again.
 remote() {  # remote <port> <method> <JSON args>; prints the Remote call's value
   local response
-  response="$(curl --fail --silent --cookie "${cookie_jar}" --header 'Content-Type: application/json' \
+  response="$(curl --fail --silent --max-time 15 --cookie "${cookie_jar}" --header 'Content-Type: application/json' \
     --header "Origin: http://127.0.0.1:$1" \
     --data "{\"type\":\"client-request\",\"rpcId\":\"smoke\",\"method\":\"$2\",\"payload\":{\"args\":$3}}" \
     "http://127.0.0.1:$1/api/$2")" || return 1
   jq -c 'if .result.ok then .result.value else error("\(.result)") end' <<<"${response}"
 }
 open_in_app() {  # open_in_app <port> [cookie jar]; prints the status code of the open-in-app catalog
-  curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${2:-${cookie_jar}}" "http://127.0.0.1:$1/open-in-app/apps"
+  curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --cookie "${2:-${cookie_jar}}" "http://127.0.0.1:$1/open-in-app/apps"
 }
 got="$(remote "${port}" desktopFiles/canOpen '{}')" || got="(call failed)"
 [[ "${got}" == false ]] || fail "dsh-always-on: desktopFiles/canOpen returned ${got}, expected false (nativeOpen not off?)"
@@ -743,12 +900,12 @@ got="$(open_in_app "${port}")"
 [[ "${got}" == 404 ]] || fail "dsh-always-on: GET /open-in-app/apps returned ${got}, expected 404 (open-in-app not disabled?)"
 pass "dsh-always-on turns desktop opening off (desktopFiles/canOpen false, /open-in-app/apps 404)"
 stock="dsh-augmented-smoke-stock-${suffix}"
-stock_port="$(start "${stock}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_ALWAYS_ON=0)"
+stock_port="$(start "${stock}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_DESKTOP_ENABLED=0 --env DSH_ALWAYS_ON=0)"
 wait_ready "${stock}" "${stock_port}"
 # Its own cookie jar: cookies ignore the port, so this sign-in must not
 # replace the main container's session.
-curl --silent --output /dev/null --cookie-jar "${stock_jar}" "http://127.0.0.1:${stock_port}/?token=${token}"
-got="$(curl --silent --output /dev/null --write-out '%{http_code}' --cookie "${stock_jar}" "http://127.0.0.1:${stock_port}/api/download.file")"
+curl --silent --max-time 15 --output /dev/null --cookie-jar "${stock_jar}" "http://127.0.0.1:${stock_port}/?token=${token}"
+got="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --cookie "${stock_jar}" "http://127.0.0.1:${stock_port}/api/download.file")"
 [[ "${got}" == 404 ]] || fail "DSH_ALWAYS_ON=0: GET /api/download.file returned ${got}, expected 404 (plugin still loaded?)"
 got="$(open_in_app "${stock_port}" "${stock_jar}")"
 [[ "${got}" == 200 ]] || fail "DSH_ALWAYS_ON=0: GET /open-in-app/apps returned ${got}, expected 200 (stock catalog not restored?)"
@@ -770,16 +927,17 @@ pass "no sandbox / plugin errors in dsh logs"
 # Enabling the disabled plugins (what the Plugins page does) must not break
 # the host. Their failures are warnings (they ship off on purpose), the host
 # staying up is not.
-docker stop "${main}" >/dev/null
+docker stop --time 60 "${main}" >/dev/null
 docker run --rm --volume "${volume}:/home/node/.dsh" --entrypoint node "${image}" -e '
   const fs = require("node:fs"), f = "/home/node/.dsh/profiles/web/package.json"
   const m = JSON.parse(fs.readFileSync(f, "utf8"))
   for (const n of Object.keys(m.dependencies)) if (!m.dsh.profile.bundles.includes(n)) m.dsh.profile.bundles.push(n)
   fs.writeFileSync(f, JSON.stringify(m, null, 2) + "\n")'
+restart_since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 docker start "${main}" >/dev/null
 port="$(docker port "${main}" 3080/tcp | awk -F: 'NR == 1 { print $NF }')"
 wait_ready "${main}" "${port}"
-recent="$(logs --since 2m "${main}")"
+recent="$(logs --since "${restart_since}" "${main}")"
 if grep -Eqi 'failed to load plugin|plugin tree failed|incompatible|error' <<<"${recent}"; then
   warn "with all plugins enabled, dsh logged errors (disabled-by-default plugins may be incompatible with dsh ${actual_dsh}):"
   grep -Ei 'failed|incompatible|error' <<<"${recent}" | head -n 20 >&2 || true
@@ -788,9 +946,9 @@ pass "dsh web still boots with every bundled plugin enabled"
 
 # dsh-oidc-login ships enabled but is inert without DSH_OIDC_ISSUER: no
 # sign-in route, and / keeps dsh's own 401 sign-in page.
-code="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/auth/login")"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/auth/login")"
 [[ "${code}" == 404 ]] || fail "unconfigured dsh-oidc-login: GET /auth/login returned ${code}, expected 404"
-code="$(curl --silent --output /dev/null --write-out '%{http_code}' --header 'Accept: text/html' --header 'Sec-Fetch-Mode: navigate' "http://127.0.0.1:${port}/")"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header 'Accept: text/html' --header 'Sec-Fetch-Mode: navigate' "http://127.0.0.1:${port}/")"
 [[ "${code}" == 401 ]] || fail "unconfigured dsh-oidc-login: browser GET / returned ${code}, expected 401"
 pass "dsh-oidc-login without configuration: no /auth routes, dsh's own sign-in only"
 
@@ -804,17 +962,18 @@ pass "dsh-oidc-login without configuration: no /auth routes, dsh's own sign-in o
 # deployment behind a name needs it (compose.yaml documents it).
 oidc="dsh-augmented-smoke-oidc-${suffix}"
 port="$(start "${oidc}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_DESKTOP_ENABLED=0 \
   --env DSH_OIDC_ISSUER=https://127.0.0.1:9 --env DSH_OIDC_CLIENT_ID=dsh \
   --env DSH_OIDC_CLIENT_SECRET=smoke-secret --env DSH_OIDC_PUBLIC_URL=http://dsh.smoke.test \
   --env DSH_OIDC_ALLOWED_EMAILS=owner@example.com -- --trusted-host dsh.smoke.test)"
 wait_ready "${oidc}" "${port}"
-logs="$(docker logs "${oidc}" 2>&1)"
-if grep -Eq 'did not activate|duplicate exact route' <<<"${logs}"; then
-  grep -E -A2 'did not activate|duplicate exact route' <<<"${logs}" | head -n 10 >&2
+oidc_logs="$(docker logs "${oidc}" 2>&1)"
+if grep -Eq 'did not activate|duplicate exact route' <<<"${oidc_logs}"; then
+  grep -E -A2 'did not activate|duplicate exact route' <<<"${oidc_logs}" | head -n 10 >&2
   fail "dsh-oidc-login configured: an entry did not activate (route collision with dsh?)"
 fi
-oidc_get() { curl --silent --output /dev/null --write-out '%{http_code}' --header 'Host: dsh.smoke.test' "$@"; }
-page="$(curl --silent --header 'Host: dsh.smoke.test' --header 'Accept: text/html' --header 'Sec-Fetch-Mode: navigate' --write-out '\n%{http_code}' "http://127.0.0.1:${port}/")"
+oidc_get() { curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header 'Host: dsh.smoke.test' "$@"; }
+page="$(curl --silent --max-time 15 --header 'Host: dsh.smoke.test' --header 'Accept: text/html' --header 'Sec-Fetch-Mode: navigate' --write-out '\n%{http_code}' "http://127.0.0.1:${port}/")"
 code="${page##*$'\n'}"
 [[ "${code}" == 401 && "${page}" == *dsh-device-pairing* ]] || fail "dsh-oidc-login: browser GET / gave ${code}, expected 401 with dsh's own sign-in page"
 code="$(oidc_get "http://127.0.0.1:${port}/")"
@@ -825,22 +984,29 @@ code="$(oidc_get "http://127.0.0.1:${port}/auth/login")"
 [[ "${code}" == 503 ]] || fail "dsh-oidc-login: /auth/login with the issuer down gave '${code}', expected 503"
 code="$(oidc_get "http://127.0.0.1:${port}/auth/callback?state=forged&code=x")"
 [[ "${code}" == 403 ]] || fail "dsh-oidc-login: forged callback gave '${code}', expected 403"
-token="$(sed -n 's#^dsh web: http://[^/]*/?token=\([^ ]*\).*#\1#p' <<<"${logs}" | tail -n1)"
+token="$(sed -n 's#^dsh web: http://[^/]*/?token=\([^ ]*\).*#\1#p' <<<"${oidc_logs}" | tail -n1)"
 code="$(oidc_get "http://127.0.0.1:${port}/?token=${token}")"
 [[ "${code}" == 303 ]] || fail "dsh-oidc-login: token link gave '${code}', expected 303"
 pass "dsh-oidc-login configured: all entries active, / is dsh's sign-in (401), pairing 200, provider-down 503, forged callback 403, token link 303"
 
 # A real OIDC sign-in, end to end: scripts/smoke-oidc.mjs runs a mock OpenID
 # Provider on the container's loopback (dsh-oidc-login accepts an http: issuer
-# only there) and walks the browser flow against dsh under its public name.
+# only there) and walks the browser flow against dsh under its public name,
+# reading the client secret from a Docker-secret-style file
+# (DSH_OIDC_CLIENT_SECRET_FILE, as compose.pocket-id.yaml does).
 # Superagent variant: the OIDC session must also be an owner for the panel API
 # on a reverse-proxy name (DSH_SUPERAGENT_TRUSTED_HOSTS), with a bad Origin or
 # Host refused. Pocket ID itself is passkey-only (WebAuthn) and is not driven.
 oidc_live="dsh-augmented-smoke-oidc-live-${suffix}"
 oidc_provider_port=39999
+oidc_secret_file="$(make_tmp dsh-augmented-smoke-oidc-secret)"
+printf '%s\n' 'smoke-secret' > "${oidc_secret_file}"
+chmod 0644 "${oidc_secret_file}"
 port="$(start "${oidc_live}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_DESKTOP_ENABLED=0 \
+  --volume "${oidc_secret_file}:/run/secrets/dsh_oidc_client_secret:ro" \
   --env DSH_OIDC_ISSUER="http://127.0.0.1:${oidc_provider_port}" --env DSH_OIDC_CLIENT_ID=dsh \
-  --env DSH_OIDC_CLIENT_SECRET=smoke-secret --env DSH_OIDC_PUBLIC_URL=http://dsh.smoke.test \
+  --env DSH_OIDC_CLIENT_SECRET_FILE=/run/secrets/dsh_oidc_client_secret --env DSH_OIDC_PUBLIC_URL=http://dsh.smoke.test \
   --env DSH_OIDC_ALLOWED_EMAILS=owner@example.com --env DSH_SUPERAGENT_TRUSTED_HOSTS=dsh.smoke.test \
   -- --trusted-host dsh.smoke.test)"
 wait_ready "${oidc_live}" "${port}"
@@ -850,11 +1016,11 @@ docker exec -i --env OIDC_PROVIDER_PORT="${oidc_provider_port}" --env OIDC_PUBLI
   --env SUPERAGENT="$([[ "${variant}" == superagent ]] && echo 1 || echo 0)" \
   "${oidc_live}" node --input-type=module - <"${root}/scripts/smoke-oidc.mjs" \
   || { logs "${oidc_live}" | grep -E 'oidc-login|superagent|orchestrator' | tail -n 20 >&2; fail "OIDC sign-in end to end failed (see the ok lines above)"; }
-pass "dsh-oidc-login: a real OIDC sign-in gives a dsh session under the public name$([[ "${variant}" != superagent ]] || echo ", an owner for the Superagent panel")"
+pass "dsh-oidc-login: real OIDC sign-in via CLIENT_SECRET_FILE, cross-site callback, unverified refusal, logout$([[ "${variant}" != superagent ]] || echo ", Superagent owner")"
 
 # --- 9. runtime: bind-mount-like empty home, and an existing profile --------
 empty="dsh-augmented-smoke-empty-${suffix}"
-port="$(start "${empty}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000)"
+port="$(start "${empty}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_DESKTOP_ENABLED=0)"
 wait_ready "${empty}" "${port}"
 logged "${empty}" -q 'augmented: seeded' || fail "entrypoint did not seed an empty (non-volume) Harness home"
 pass "empty bind-mount-like Harness home gets seeded"
@@ -864,7 +1030,7 @@ pass "empty bind-mount-like Harness home gets seeded"
 # operations work. That needs the seeded store pin moved to the new home,
 # and, superagent variant, the dsh-superagent link that holds at any depth.
 relocated="dsh-augmented-smoke-relocated-${suffix}"
-port="$(start "${relocated}" --tmpfs /data/a/dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_HOME=/data/a/dsh)"
+port="$(start "${relocated}" --tmpfs /data/a/dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_DESKTOP_ENABLED=0 --env DSH_HOME=/data/a/dsh)"
 wait_ready "${relocated}" "${port}"
 logged "${relocated}" -q 'augmented: seeded /data/a/dsh/profiles/web' || fail "a relocated DSH_HOME was not seeded"
 if logged "${relocated}" -Eq 'did not activate|cannot resolve profile bundle'; then
@@ -886,6 +1052,22 @@ if [[ "${variant}" == superagent ]]; then
 fi
 docker stop --time 60 "${relocated}" >/dev/null
 pass "relocated DSH_HOME: seeded, plugins load, dsh plugin install and add work$([[ "${variant}" != superagent ]] || echo ", dsh-superagent stays linked and served")"
+
+# Running as an unmapped UID (README: Unraid `user: "99:100"`): no /etc/passwd
+# entry, relocated DSH_HOME, SHELL=/bin/bash. Both entrypoint seeding and
+# BASH_ENV must work cleanly.
+unmapped="dsh-augmented-smoke-uid99-${suffix}"
+port="$(start "${unmapped}" --user 99:100 \
+  --tmpfs /data/u99/dsh:rw,nosuid,nodev,size=256m,uid=99,gid=100 \
+  --tmpfs /data/u99/ws:rw,nosuid,nodev,size=256m,uid=99,gid=100 \
+  --env DSH_DESKTOP_ENABLED=0 --env HOME=/data/u99/ws --env DSH_HOME=/data/u99/dsh \
+  --env NPM_CONFIG_CACHE=/data/u99/dsh/npm-cache --env SHELL=/bin/bash)"
+wait_ready "${unmapped}" "${port}"
+logged "${unmapped}" -q 'augmented: seeded /data/u99/dsh/profiles/web' || fail "unmapped UID 99:100 did not seed relocated DSH_HOME"
+in_container "${unmapped}" 'mkdir -p /data/u99/ws/u99-proj && cd /data/u99/ws/u99-proj && test "$(bash -c "echo \$TMPDIR")" = /data/u99/ws/u99-proj/.tmp' \
+  || fail "BASH_ENV failed under unmapped UID 99:100"
+docker stop --time 60 "${unmapped}" >/dev/null
+pass "unmapped UID 99:100 (Unraid recipe): relocated DSH_HOME seeded, dsh web boots, BASH_ENV sets TMPDIR"
 
 oldvol="dsh-augmented-smoke-old-${suffix}"; volumes+=("${oldvol}")
 docker volume create "${oldvol}" >/dev/null
@@ -912,7 +1094,7 @@ if [[ "${variant}" == superagent ]]; then
     || fail "superagent: the refused home was modified"
   pass "superagent: refuses to start on another Harness's home (a profile without the plugin), with or without seeding, and leaves it untouched"
 else
-  port="$(start "${old}" --volume "${oldvol}:/home/node/.dsh")"
+  port="$(start "${old}" --volume "${oldvol}:/home/node/.dsh" --env DSH_DESKTOP_ENABLED=0)"
   wait_ready "${old}" "${port}"
   logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-oidc-login' || fail "no hint for an existing profile without the plugins"
   logged "${old}" -q 'augmented: this image runs the @louisremi/dsh-always-on bundled by upstream' \

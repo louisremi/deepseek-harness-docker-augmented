@@ -2,8 +2,8 @@
 # the Superagent's workspace (the one its Harness has at /workspace), never
 # DSH_WORKSPACE, which belongs to your personal Harness. Always last:
 #
-#   DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
-#     docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml \
+#   DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+#     docker compose -f compose.yaml [-f compose.bwrap.yaml] -f compose.superagent.yaml \
 #       -f compose.dind-sysbox.yaml -f compose.dind-sysbox.superagent.yaml up -d
 services:
   dind:

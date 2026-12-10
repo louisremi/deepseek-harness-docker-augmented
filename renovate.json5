@@ -8,7 +8,7 @@
 // Global-only options (allowedCommands, ...) live in .github/renovate-global.json5.
 {
   $schema: 'https://docs.renovatebot.com/renovate-schema.json',
-  extends: ['config:recommended', ':dependencyDashboard', ':semanticCommitTypeAll(chore)'],
+  extends: ['config:recommended', ':dependencyDashboard', ':semanticCommitTypeAll(chore)', 'helpers:pinGitHubActionDigests'],
 
   dependencyDashboard: {
     title: 'Dependency Dashboard (Renovate)',
@@ -44,6 +44,7 @@
     managerFilePatterns: [
       '/(^|/)compose\\.pocket-id\\.yaml$/',
       '/(^|/)compose\\.tsdproxy\\.yaml$/',
+      '/(^|/)compose\\.superagent-egress\\.yaml$/',
       '/(^|/)compose\\.dind-sysbox\\.yaml$/',
     ],
   },
@@ -96,6 +97,14 @@
       allowedVersions: '<3',
       pinDigests: true,
       commitMessageTopic: 'tsdproxy image',
+    },
+    {
+      description: 'Squid (compose.superagent-egress.yaml, example egress allowlist proxy): stable releases, tag + digest',
+      matchManagers: ['docker-compose'],
+      matchPackageNames: ['ubuntu/squid'],
+      allowedVersions: '/_stable$/',
+      pinDigests: true,
+      commitMessageTopic: 'Squid egress proxy image',
     },
     {
       description: 'Docker-in-Docker sidecar (compose.dind-sysbox.yaml): 27.x only, tag + digest',

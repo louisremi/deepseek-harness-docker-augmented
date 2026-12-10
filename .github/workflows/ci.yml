@@ -68,7 +68,7 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       latest: ${{ steps.plan.outputs.latest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
 
@@ -89,7 +89,10 @@ jobs:
           fi
           files="$(git diff --name-only "${base}" HEAD)"
           echo "${files}"
-          if grep -Eq '^(Dockerfile|\.dockerignore|agents/|tools/|scripts/|\.github/workflows/ci\.yml)' <<<"${files}"; then
+          # Every file the build COPYs (static-check.sh keeps the scripts/ part
+          # in step with the Dockerfile) or the smoke tests run against: the
+          # egress test brings up these compose files and superagent/.
+          if grep -Eq '^(Dockerfile|\.dockerignore|agents/|tools/|scripts/(augmented-|patch-dsh-fence|test-dsh-fence|check-superagent-deps|install-dsh-plugins|write-manifest|smoke|base-pin|tag-scheme)|compose\.yaml|compose\.superagent(-egress)?\.yaml|superagent/|\.github/workflows/ci\.yml)' <<<"${files}"; then
             echo "image_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "image_changed=false" >> "$GITHUB_OUTPUT"
@@ -118,20 +121,23 @@ jobs:
           # Fails (instead of guessing) when the GitHub API is unavailable.
           scripts/release-plan.sh decide "${EVENT}" "${REF}" "${BEFORE}" | tee -a "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 24
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
       - name: Install hadolint
         run: |
-          sudo curl -fsSL -o /usr/local/bin/hadolint \
+          set -euo pipefail
+          curl -fsSL -o /tmp/hadolint \
             https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-linux-x86_64
-          sudo chmod +x /usr/local/bin/hadolint
+          echo "c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507  /tmp/hadolint" | sha256sum --check --strict -
+          sudo install -m 0755 /tmp/hadolint /usr/local/bin/hadolint
+          rm -f /tmp/hadolint
           hadolint --version
       - name: Static checks (online)
-        run: scripts/static-check.sh --online
+        run: scripts/static-check.sh --online --strict
 
   build:
     needs: validate
@@ -148,16 +154,21 @@ jobs:
     name: build (${{ matrix.variant }}, ${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write # GHCR build cache (skipped on fork PRs)
     env:
       ENABLED: ${{ needs.validate.outputs.image_changed == 'true' || needs.validate.outputs.publish == 'true' }}
       PUBLISH: ${{ needs.validate.outputs.publish == 'true' }}
       LOCAL_TAG: deepseek-harness-augmented:ci-${{ matrix.variant }}
+      CACHE_REF: ghcr.io/${{ github.repository }}:buildcache-${{ matrix.variant }}-${{ matrix.arch }}
+      BWRAP_CACHE_REF: ghcr.io/${{ github.repository }}:buildcache-bwrap-${{ matrix.arch }}
     steps:
       - name: Skip (no image inputs changed)
         if: env.ENABLED != 'true'
         run: echo "No Dockerfile/agents/tools/scripts change; image build skipped."
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         if: env.ENABLED == 'true'
 
       # Ubuntu 24.04 runners restrict unprivileged user namespaces through
@@ -168,21 +179,32 @@ jobs:
         if: env.ENABLED == 'true' && (matrix.variant == 'bwrap' || matrix.variant == 'superagent')
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
-      - uses: docker/setup-buildx-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
         if: env.ENABLED == 'true'
 
       # Authenticated pulls avoid Docker Hub rate limits. Secrets are not
       # available to fork PRs; the build still works anonymously there.
       - name: Log in to Docker Hub
         if: env.ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
+      # GHCR hosts the BuildKit registry cache (no 10 GB GHA quota limit, and
+      # OCI layer deduplication across variants). PRs read only; main/schedule/
+      # release builds refresh the shared cache.
+      - name: Log in to GHCR (build cache)
+        if: env.ENABLED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
       - name: Build (load for smoke test)
         if: env.ENABLED == 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
@@ -192,12 +214,21 @@ jobs:
           build-args: |
             VARIANT=${{ matrix.variant }}
             IMAGE_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
-          cache-to: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }},mode=max
+            APT_REFRESH=${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || '' }}
+          cache-from: |
+            type=registry,ref=${{ env.CACHE_REF }}
+            ${{ matrix.variant == 'superagent' && format('type=registry,ref={0}', env.BWRAP_CACHE_REF) || '' }}
+          cache-to: ${{ github.event_name != 'pull_request' && format('type=registry,ref={0},mode=max,image-manifest=true,oci-mediatypes=true', env.CACHE_REF) || '' }}
 
       - name: Smoke test
         if: env.ENABLED == 'true'
         run: scripts/smoke.sh "${LOCAL_TAG}" "${{ matrix.variant }}"
+
+      # The egress-allowlist overlay as the README runs it: panel reachable
+      # through its ingress forwarder, no way out but the allowlisting proxy.
+      - name: Smoke test (superagent egress overlay)
+        if: env.ENABLED == 'true' && matrix.variant == 'superagent'
+        run: scripts/smoke-egress.sh "${LOCAL_TAG}"
 
       - name: Extract image manifest
         if: env.ENABLED == 'true'
@@ -209,21 +240,26 @@ jobs:
       - name: Push by digest
         id: push
         if: env.PUBLISH == 'true'
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with:
           context: .
           platforms: linux/${{ matrix.arch }}
           build-args: |
             VARIANT=${{ matrix.variant }}
             IMAGE_REVISION=${{ github.sha }}
-          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+            APT_REFRESH=${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id || '' }}
+          cache-from: |
+            type=registry,ref=${{ env.CACHE_REF }}
+            ${{ matrix.variant == 'superagent' && format('type=registry,ref={0}', env.BWRAP_CACHE_REF) || '' }}
+          provenance: mode=min
+          sbom: true
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
 
       - name: Record digest
         if: env.PUBLISH == 'true'
         run: echo "${{ steps.push.outputs.digest }}" > "out/digest-${{ matrix.variant }}-${{ matrix.arch }}"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: env.ENABLED == 'true'
         with:
           name: build-${{ matrix.variant }}-${{ matrix.arch }}
@@ -257,14 +293,14 @@ jobs:
       group: publish
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: build-*
           path: artifacts
           merge-multiple: true
-      - uses: docker/setup-buildx-action@v4
-      - uses: docker/login-action@v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -286,11 +322,21 @@ jobs:
             moving="${MOVING_TAGS[${variant}]}"
             for arch in amd64 arm64; do
               key="${variant}-${arch}"
-              if ! docker run --rm --platform "linux/${arch}" --entrypoint cat "${IMAGE}:${moving}" \
-                  /opt/devtools/MANIFEST.txt > "current-${key}.txt" 2>/dev/null; then
+              # Extract via `docker create` + `docker cp` instead of running
+              # `cat` inside the image: executing an arm64 binary on an amd64
+              # runner without QEMU fails and would force a publish every week.
+              # Remove each pulled image immediately to keep runner disk bounded.
+              cid=""
+              if ! docker pull --quiet --platform "linux/${arch}" "${IMAGE}:${moving}" >/dev/null 2>&1 \
+                  || ! cid="$(docker create --platform "linux/${arch}" "${IMAGE}:${moving}" 2>/dev/null)" \
+                  || ! docker cp "${cid}:/opt/devtools/MANIFEST.txt" "current-${key}.txt" 2>/dev/null; then
+                [[ -z "${cid}" ]] || docker rm -f "${cid}" >/dev/null 2>&1 || true
+                docker rmi -f "${IMAGE}:${moving}" >/dev/null 2>&1 || true
                 echo "No published ${IMAGE}:${moving} (${arch}) to compare with."
                 changed=true; continue
               fi
+              docker rm -f "${cid}" >/dev/null 2>&1 || true
+              docker rmi -f "${IMAGE}:${moving}" >/dev/null 2>&1 || true
               if ! diff -u "current-${key}.txt" "artifacts/manifest-${key}.txt" > "diff-${key}.txt"; then
                 changed=true
                 echo "::group::manifest diff (${key})"; cat "diff-${key}.txt"; echo "::endgroup::"

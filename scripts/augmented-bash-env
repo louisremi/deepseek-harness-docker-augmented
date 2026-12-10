@@ -10,13 +10,15 @@
 # - Projects live under $HOME (upstream sets HOME=/workspace, the mount point).
 #   Nothing happens when HOME is unset or /, outside $HOME, or at $HOME itself;
 #   $HOME/.tmp is never created.
-# - Walking from $HOME down to $PWD, the first directory whose .tmp can really
-#   be written wins. Writability is proven by creating (mktemp, atomically),
-#   then removing, a fresh probe file, because Landlock does not answer
-#   access(2): `test -w` alone can say yes when the sandbox would refuse the
-#   write. The probe never opens anything that already exists, so a named pipe
-#   or symlink in .tmp cannot block or redirect it. A concurrent first call may
-#   create .tmp first; only its existence matters.
+# - Walking from $HOME down to $PWD, the first directory whose real (non-symlink)
+#   .tmp can really be written wins. Symlinked .tmp entries are refused so a
+#   repository cannot redirect TMPDIR (or .gitignore creation) outside the
+#   project (e.g. into $DSH_HOME or .git/hooks). Writability is proven by
+#   creating (mktemp, atomically), then removing, a fresh probe file, because
+#   Landlock does not answer access(2): `test -w` alone can say yes when the
+#   sandbox would refuse the write. The probe never opens anything that already
+#   exists, so a named pipe or symlink in .tmp cannot block or redirect it. A
+#   concurrent first call may create .tmp first; only its existence matters.
 # - The chosen .tmp gets a `.gitignore` of `*` when it has none (no file and
 #   no symlink there), written through a fresh mktemp file hard-linked into
 #   place, so git and dsh's change snapshots skip it without editing the
@@ -55,8 +57,12 @@ if ! { [ -d "${TMPDIR:-}" ] && [ -w "${TMPDIR:-}" ]; }; then
             # The probe is a fresh file that mktemp creates atomically (O_EXCL),
             # so it never opens anything that already exists: a FIFO there
             # would block every call, a symlink would redirect the write.
+            # Refuse a symlinked .tmp so an untrusted repository cannot
+            # redirect TMPDIR (or .gitignore) into $DSH_HOME or .git/hooks.
             if [ -w "$__dsh_tmp_dir" ] \
-              && { [ -d "$__dsh_tmp_dir/.tmp" ] || mkdir -m 0700 "$__dsh_tmp_dir/.tmp" 2>/dev/null || [ -d "$__dsh_tmp_dir/.tmp" ]; } \
+              && ! [ -L "$__dsh_tmp_dir/.tmp" ] \
+              && { [ -d "$__dsh_tmp_dir/.tmp" ] || mkdir -m 0700 "$__dsh_tmp_dir/.tmp" 2>/dev/null || { ! [ -L "$__dsh_tmp_dir/.tmp" ] && [ -d "$__dsh_tmp_dir/.tmp" ]; }; } \
+              && ! [ -L "$__dsh_tmp_dir/.tmp" ] \
               && [ -w "$__dsh_tmp_dir/.tmp" ] \
               && __dsh_tmp_probe=$(command mktemp -- "$__dsh_tmp_dir/.tmp/.dsh-probe.XXXXXXXXXX" 2>/dev/null) \
               && command rm -f -- "$__dsh_tmp_probe" 2>/dev/null; then
