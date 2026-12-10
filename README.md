@@ -258,6 +258,27 @@ matches the image). Your own `~/.dsh/AGENTS.md` still loads first, and project
 override `DSH_AGENTS_HOME`, e.g. `/workspace/.agents`. CI checks that every
 command the file lists exists in the image.
 
+**5. `DEEPSEEK_API_KEY_FILE`** (all variants): the DeepSeek API key from a
+file, such as a Docker secret, instead of an environment variable. The
+entrypoint reads it, passes it to dsh as `DEEPSEEK_API_KEY` (which upstream
+already reads from the environment) and drops `DEEPSEEK_API_KEY_FILE`, so the
+key stays out of compose files and `docker inspect`. A key saved later in
+**Settings → Models** still takes precedence, and a rotated secret applies on
+restart. Setting both variables, or a missing, unreadable or empty file,
+stops the container with a message. For the personal Harness, in a
+`compose.override.yaml` (the superagent overlay uses
+[a file of its own](#superagent-variant)):
+
+```yaml
+services:
+  deepseek-harness:
+    secrets: [deepseek_api_key]
+    environment:
+      DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
+secrets:
+  deepseek_api_key: { file: ./secrets/deepseek_api_key }
+```
+
 ## Superagent variant
 
 `superagent` is the **bwrap** variant (all of the above, plus everything that
@@ -279,6 +300,8 @@ commits rather than a patch file, plus ours:
 | Panel API only for the **signed-in owner** | Stock checks Host, Origin and a header, which any client reaching the port can forge |
 | `DSH_SUPERAGENT_PUBLIC_PORT` | Docker publishes the Web server on another host port; the panel API refused every call |
 | `DSH_SUPERAGENT_TRUSTED_HOSTS` | The panel API behind a reverse proxy name (e.g. tsdproxy) |
+| Model catalog on dsh 0.2.3+ | Reads `ctx.modelController.catalog()` with fallback to `sessionController.modelCatalog()` so model suggestions work on 0.2.3+ |
+| Declarative first-start seeding (`./seed`) & default workspace | Seeds `orchestrator.sqlite` from env vars and/or a YAML/JSON seed file, and registers the repo directory once in `workspaceRegistry` |
 | `Closes #<issue>` on the agent's PRs | A PR made for an Issue closes it on merge |
 | A seeded `pr-review` Policy rule | Reviews new PRs with `ocr` in delegation mode (in this image) |
 | A race-free Feishu consumer test | The fork's tests run in the image build |
@@ -298,8 +321,9 @@ the LFS filters.
 
 **First start.** Seeding works as for the other plugins (above): a Harness
 home without a `web` profile gets one with dsh-superagent enabled and its
-`stateDir` at `$DSH_HOME/state/superagent`, and a home without that directory
-gets a database that is **paused, with every Source and evaluation off**.
+`stateDir` at `$DSH_HOME/state/superagent`. Without declarative settings, a home
+without that directory gets a database that is **paused, with every Source and
+evaluation off** (with the GitHub CLI pre-filled to `/usr/local/bin/gh`).
 Nothing is processed and no repository is touched until you set it up in the
 **Superagent** sidebar entry (the prototype's
 [deployment guide](https://github.com/louisremi/dsh-superagent-prototype/blob/augmented/docs/006-deployment.md)
@@ -313,10 +337,91 @@ also refuses to seed its profile into a home that has no `web` profile and
 no Superagent state but already holds another Harness's data (credentials,
 `gh`/`glab` tokens, sessions, other profiles or a pnpm store); with
 `DSH_AUGMENTED_SEED=0` it seeds nothing, so that check is skipped. If
-the defaults cannot be written (a read-only or foreign-owned volume), the
-container **stops** rather than start the Superagent with its own defaults,
-which process as soon as setup succeeds; fix the volume, or set
-`DSH_AUGMENTED_SEED=0` to start without seeding anything.
+the defaults or declarative settings cannot be written or validated (a
+read-only volume or invalid variable), the container **stops** rather than
+start the Superagent with its own defaults; fix the volume or configuration,
+or set `DSH_AUGMENTED_SEED=0` to start without seeding anything (it also
+skips the declarative settings and the auto-clone below; a configured gh
+token still logs in).
+
+**Declarative setup from Docker Compose.** To skip the post-start UI checklist
+completely, copy [.env.superagent.example](.env.superagent.example) to its own
+file, `.env.superagent` (git-ignored), and pass it with `--env-file`. Do not
+copy it to `.env`: that file is read by the personal Harness (and the Pocket
+ID overlay) in the same directory, which would then move to the Superagent's
+ports. For Docker secrets (`*_FILE`), add a `compose.superagent.secrets.yaml`
+(git-ignored; the example is in the header of
+[compose.superagent.yaml](compose.superagent.yaml)) with one more `-f`, not a
+`compose.override.yaml`: Compose ignores that one whenever `-f` is given, and
+loads it into the personal Harness.
+
+```bash
+cp .env.superagent.example .env.superagent && $EDITOR .env.superagent
+# Hosts WITH Landlock (add -f compose.bwrap.yaml before compose.superagent.yaml on hosts without Landlock):
+docker compose --env-file .env.superagent \
+  -f compose.yaml -f compose.superagent.yaml up -d
+```
+
+Four settings cover a complete zero-UI GitHub deployment:
+
+- `DEEPSEEK_API_KEY_FILE` (Docker secret, recommended; all variants, see
+  [above](#whats-added-on-top-of-upstream))
+  or `DEEPSEEK_API_KEY`: supplies the DeepSeek API key to dsh's credential
+  resolver (a key saved later in **Settings → Models** still takes precedence,
+  and rotating the secret takes effect on restart).
+- `DSH_SUPERAGENT_GH_TOKEN_FILE` (Docker secret, recommended) or
+  `DSH_SUPERAGENT_GH_TOKEN`: authenticates `gh` into `$GH_CONFIG_DIR` via
+  `gh auth login --with-token` and is unset before `dsh` starts (because
+  dsh-superagent strips `GH_TOKEN`/`GITHUB_TOKEN` from worker shells). Use a
+  **classic** personal access token of the agent account with the `repo`,
+  `read:org` and `notifications` scopes: gh refuses a classic token without
+  `read:org`, and the GitHub Source polls notifications, which fine-grained
+  tokens cannot read. If gh cannot log in with it, the container stops with a
+  message. A rotated secret re-authenticates automatically; a manual
+  `gh auth login` is left untouched.
+- `DSH_SUPERAGENT_GITHUB_REPOSITORY`: `owner/name` of the repository to watch.
+  When no checkout exists yet, the entrypoint atomically clones it into
+  `/workspace/<repo>` (or reuses `/workspace` if it already has `.git`) using a
+  transient `gh` credential helper so `.git/config` stays clean, wires the
+  per-ticket worktree `prepare` command automatically, and registers the repo
+  directory once in dsh's workspace sidebar (`DSH_SUPERAGENT_DEFAULT_WORKSPACE`).
+  The directory may be an empty mount point, such as `/workspace` itself
+  (`DSH_SUPERAGENT_REPO_DIR=/workspace`), but upstream sets `HOME=/workspace`,
+  so tools' dotfiles (`.local`, `.cache`, …) then land in the checkout as
+  untracked files; the default `/workspace/<repo>` keeps them out of it.
+- `DSH_SUPERAGENT_GITHUB_ALLOWED`: comma-separated GitHub logins allowed to
+  request work. When **both** `REPOSITORY` and `ALLOWED` are set on a fresh
+  volume, the GitHub Source starts **enabled** and processing starts
+  **unpaused** (proactive `eval.mode` still defaults to `off`; set
+  `DSH_SUPERAGENT_PAUSED=true` to stay paused, or `DSH_SUPERAGENT_EVAL_MODE=observe|auto`
+  to opt into evaluation).
+
+These settings only seed a fresh volume, and there they **fail closed**: until
+`state/superagent` exists, an invalid setting or a clone that fails (a private repository without a token, a network error) stops the
+container before anything is seeded, so the Superagent never starts unpaused
+on a Source whose checkout is missing. The next start tries again, so with
+`restart: unless-stopped` a transient error heals by itself. Once the state
+exists, the panel owns the settings: the same problems (a seed file removed
+later, a missing checkout that cannot be cloned again) only log a warning.
+
+Optional env vars in [compose.superagent.yaml](compose.superagent.yaml) cover
+`DSH_SUPERAGENT_COMMIT_AUTHOR` (appended to **Prompts → Delivery requirements**),
+`DSH_SUPERAGENT_DISCLOSURE_LINE` (customizes the opening GitHub line in
+**Prompts → Communication**, or `none` to omit it), `DSH_SUPERAGENT_EVAL_MODEL`
+/ `DSH_SUPERAGENT_EXECUTOR_MODEL` (`provider/model` or `provider/model:effort`),
+`DSH_SUPERAGENT_GITHUB_BOTS`, observation switches
+(`DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES`/`PULLS`/`COMMENTS`/`CI`),
+`DSH_SUPERAGENT_MAX_WORKERS`, `DSH_SUPERAGENT_PREPARE_COMMAND`,
+`DSH_SUPERAGENT_REPO_DIR`, and `DSH_SUPERAGENT_AUTO_CLONE=0`.
+
+For custom Policy rules, admission tables, Feishu, or full prompt overrides,
+mount a YAML or JSON file and point `DSH_SUPERAGENT_SEED_FILE` at it (env vars
+override matching seed-file fields). For non-DeepSeek model providers
+(`@deepseek-ai/dsh-llm-pi-ai`), add a dsh `--patch` overlay defining the
+provider row and reference it in `DSH_SUPERAGENT_EVAL_MODEL` /
+`DSH_SUPERAGENT_EXECUTOR_MODEL`.
+
+If you prefer manual interactive setup instead of declarative env vars:
 
 ```bash
 # Hosts WITH Landlock (recommended: keeps Docker's default seccomp, AppArmor
@@ -519,8 +624,17 @@ to follow, all verified on Unraid with `user: "99:100"`:
     environment:
       DSH_HOME: /dsh
       NPM_CONFIG_CACHE: /dsh/npm-cache
+      GH_CONFIG_DIR: /dsh/gh
+      GLAB_CONFIG_DIR: /dsh/glab-cli
       SHELL: /bin/bash
   ```
+
+  `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR` keep the `gh` and `glab` logins in
+  the moved home: upstream's values stay under `/home/node/.dsh`, on the
+  read-only rootfs (reported as
+  [runzhliu/deepseek-harness-docker#58](https://github.com/runzhliu/deepseek-harness-docker/issues/58)).
+  The superagent variant moves `GH_CONFIG_DIR` by itself when it still holds
+  upstream's value.
 
 - **Set `SHELL`.** Your uid has no `/etc/passwd` entry in the image. With
   `SHELL` unset, dsh asks the system for the user's login shell, and every

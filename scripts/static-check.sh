@@ -142,9 +142,11 @@ superagent_paths_agree() {
   plugin="$(sed -n 's/^ARG SUPERAGENT_PLUGIN_DIR=//p' Dockerfile)"
   defaults="$(sed -n 's/^ARG SUPERAGENT_DEFAULTS_DIR=//p' Dockerfile)"
   if ! { grep -qxF "superagent_defaults=${defaults}/orchestrator.sqlite" scripts/augmented-entrypoint \
+    && grep -qxF "superagent_seed_cli=${plugin}/lib/seed.js" scripts/augmented-entrypoint \
     && grep -qF "link:${plugin}," scripts/augmented-entrypoint \
+    && grep -qF 'test -f "${SUPERAGENT_PLUGIN_DIR}/lib/seed.js";' Dockerfile \
     && grep -qF "[[ -f ${defaults}/source.txt ]]" scripts/write-manifest.sh; }; then
-    echo "  augmented-entrypoint or write-manifest.sh no longer name ${plugin} / ${defaults} (ARG SUPERAGENT_PLUGIN_DIR / SUPERAGENT_DEFAULTS_DIR)" >&2; return 1
+    echo "  augmented-entrypoint, Dockerfile or write-manifest.sh no longer name ${plugin} / ${defaults} (ARG SUPERAGENT_PLUGIN_DIR / SUPERAGENT_DEFAULTS_DIR)" >&2; return 1
   fi
 }
 check "superagent paths: entrypoint and write-manifest.sh match the Dockerfile ARGs" superagent_paths_agree
@@ -451,7 +453,14 @@ superagent_overlay() {
     && ! yq '.services.deepseek-harness.ports[]' "${o}" | grep -q ':6080' \
     && [[ -n "$(yq '.services.deepseek-harness.mem_limit // ""' "${o}")" ]] \
     && [[ -n "$(yq '.services.deepseek-harness.cpus // ""' "${o}")" ]] \
-    && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}"
+    && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}" \
+    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN):[[:space:]]+[^[:space:]$]' "${o}"
+}
+superagent_secret_hygiene() {
+  # Tokens passed to augmented-entrypoint must be unset before exec and never echoed.
+  grep -qF 'unset DSH_SUPERAGENT_GH_TOKEN DSH_SUPERAGENT_GH_TOKEN_FILE' scripts/augmented-entrypoint \
+    && grep -qF 'unset DEEPSEEK_API_KEY_FILE' scripts/augmented-entrypoint \
+    && ! grep -Eq 'echo .*\$\{?(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN)\b' scripts/augmented-entrypoint
 }
 superagent_egress_overlay() {
   # Optional egress-allowlist proxy: pinned Squid, hardened, internal-only
@@ -479,11 +488,12 @@ superagent_egress_overlay() {
          'http_access deny private_nets' 'http_access allow allowed_domains' 'http_access deny all')" ]]
 }
 if command -v yq >/dev/null 2>&1; then
-  check "superagent overlay: own project, own volumes, desktop off by default, bounded CPU/mem, no DSH_WORKSPACE or Docker socket" superagent_overlay
+  check "superagent overlay: own project, own volumes, desktop off by default, bounded CPU/mem, no DSH_WORKSPACE, Docker socket or literal tokens" superagent_overlay
   check "superagent egress overlay: pinned hardened non-root Squid on internal network, refuses names off the allowlist before any DNS lookup, then private/metadata IPs, defaults to deny all; NODE_USE_ENV_PROXY; only the hardened ingress forwarder publishes the port" superagent_egress_overlay
 else
   skip_or_strict "yq not installed (superagent overlay checks)"
 fi
+check "augmented-entrypoint unsets secret env vars before exec and never echoes them" superagent_secret_hygiene
 
 step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
 # The overlay is checked against an allow-list: every key of both services

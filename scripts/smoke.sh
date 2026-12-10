@@ -38,7 +38,13 @@ stock_jar="$(make_tmp dsh-augmented-smoke-cookie-stock)"
 cleanup() {
   local c v
   for c in "${containers[@]}"; do docker container rm --force "${c}" >/dev/null 2>&1 || true; done
+  # Also every container named with this run's suffix: `start` runs inside
+  # $(...), so its containers+= never reaches this shell. Left running, each
+  # holds dsh's inotify watchers, until a later run's dsh fails with EMFILE.
+  docker container ls --all --quiet --filter "name=-${suffix}\$" \
+    | xargs -r docker container rm --force >/dev/null 2>&1 || true
   for v in "${volumes[@]}"; do docker volume rm "${v}" >/dev/null 2>&1 || true; done
+  rm -f "${cookie_jar}" "${headers}" "${stock_jar}"
   (( ${#tmpfiles[@]} == 0 )) || rm -f "${tmpfiles[@]}"
 }
 trap cleanup EXIT INT TERM
@@ -523,10 +529,13 @@ free_port() {  # a loopback port nothing listens on, in bash alone (no node or p
   fail "no free loopback port found"
 }
 wait_ready() {  # wait_ready <name> <port>; sets token
-  local status
+  local status started
+  # Only this start's logs: after `docker restart` the previous token is still
+  # in them, and dsh can answer 401 before it prints the new one.
+  started="$(docker container inspect --format '{{.State.StartedAt}}' "$1")"
   for _ in $(seq 1 90); do
     status="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$2/" || true)"
-    token="$(docker logs "$1" 2>&1 | sed -n 's#^dsh web: http://127\.0\.0\.1:[0-9][0-9]*/?token=\([^ ]*\).*#\1#p' | tail -n1)"
+    token="$(docker logs --since "${started}" "$1" 2>&1 | sed -n 's#^dsh web: http://127\.0\.0\.1:[0-9][0-9]*/?token=\([^ ]*\).*#\1#p' | tail -n1)"
     [[ "${status}" == 401 && -n "${token}" ]] && return 0
     [[ "$(docker container inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]] || { docker logs "$1" >&2 || true; fail "container $1 exited"; }
     sleep 1
@@ -671,12 +680,15 @@ if [[ "${variant}" == superagent ]]; then
   [[ "$(jq -r '.paused' <<<"${state}")" == true ]] || fail "superagent: a fresh volume is not paused"
   [[ "$(jq -r '.setup.machine.stateDir' <<<"${state}")" == /home/node/.dsh/state/superagent ]] || fail "superagent: stateDir is not in the Harness home"
   settings="$(panel_json "${api_base}/settings")" || fail "superagent: signed-in GET settings failed"
-  jq -e '.blocks.eval.value.mode == "off" and ([.sources[] | .value.enabled] | any | not)' <<<"${settings}" >/dev/null \
-    || fail "superagent: a fresh volume has evaluation or a Source on"
+  jq -e '.blocks.eval.value.mode == "off" and ([.sources[] | .value.enabled] | any | not) and (.sources[] | select(.id == "github") | .value.config.cli == "/usr/local/bin/gh")' <<<"${settings}" >/dev/null \
+    || fail "superagent: a fresh volume has evaluation/Source on or GitHub CLI != /usr/local/bin/gh"
+  models_resp="$(panel_json "${api_base}/models")" || fail "superagent: GET models failed (modelCatalog incompatibility?)"
+  jq -e '(.groups | type == "array") and (.default.provider | length > 0)' <<<"${models_resp}" >/dev/null \
+    || fail "superagent: GET models returned unexpected payload: ${models_resp}"
   rev="$(jq '.blocks.eval.revision' <<<"${settings}")"
   panel_json --request PUT --header 'content-type: application/json' --data "{\"value\":{\"mode\":\"observe\",\"timeoutSeconds\":120,\"model\":null},\"revision\":${rev}}" \
     "${api_base}/settings/eval" >/dev/null || fail "superagent: saving the eval block failed"
-  pass "superagent API: owner-only, same-origin on the declared published port, cross-site nav 403; fresh volume paused, Sources and evaluation off"
+  pass "superagent API: owner-only, same-origin on the declared published port, cross-site nav 403; fresh volume paused, Sources and evaluation off, GitHub CLI defaulted, GET models works"
   docker restart --time 60 "${main}" >/dev/null
   wait_ready "${main}" "${port}"
   curl --silent --max-time 15 --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
@@ -721,11 +733,12 @@ if [[ "${variant}" == superagent ]]; then
   pass "superagent API behind a proxy: 200 on a DSH_SUPERAGENT_TRUSTED_HOSTS name, 401 without a session; 403 for a foreign Origin, an untrusted or an undeclared Host"
 
   # Fail closed: a home where the defaults cannot be written (here state/ is
-  # read-only) must stop the container, not start the plugin unpaused.
+  # read-only) must stop the container, not start the plugin unpaused. Uses a
+  # non-info command (`true`), since `--version` skips Superagent seeding.
   readonly_state="dsh-augmented-smoke-sa-readonly-${suffix}"; containers+=("${readonly_state}")
   docker run --name "${readonly_state}" "${hardening[@]}" --shm-size 1g \
     --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --entrypoint sh "${image}" \
-    -c 'mkdir -m 0555 "$DSH_HOME/state" && exec /usr/local/bin/augmented-entrypoint --version' >/dev/null 2>&1 \
+    -c 'mkdir -m 0555 "$DSH_HOME/state" && exec /usr/local/bin/augmented-entrypoint true' >/dev/null 2>&1 \
     && fail "superagent: the container started although its defaults could not be seeded"
   logged "${readonly_state}" -q 'augmented: could not seed /home/node/.dsh/state/superagent' \
     || { logs "${readonly_state}" >&2; fail "superagent: no 'could not seed' message when the defaults cannot be written"; }
@@ -754,36 +767,380 @@ if [[ "${variant}" == superagent ]]; then
   # DSH_AUGMENTED_SEED=0 on the superagent's own volume: the data the Harness
   # writes there (credentials, sessions) must not lock it out on restart, and
   # nothing gets seeded.
-  noseed_vol="dsh-augmented-smoke-sa-noseed-${suffix}"; volumes+=("${noseed_vol}")
-  docker volume create "${noseed_vol}" >/dev/null
+  noseed_restart_vol="dsh-augmented-smoke-sa-noseed-${suffix}"; volumes+=("${noseed_restart_vol}")
+  docker volume create "${noseed_restart_vol}" >/dev/null
   for start in first restart; do
     noseed_c="dsh-augmented-smoke-sa-noseed-${start}-${suffix}"; containers+=("${noseed_c}")
-    docker run --name "${noseed_c}" "${hardening[@]}" --shm-size 1g --volume "${noseed_vol}:/home/node/.dsh" \
+    docker run --name "${noseed_c}" "${hardening[@]}" --shm-size 1g --volume "${noseed_restart_vol}:/home/node/.dsh" \
       --env DSH_AUGMENTED_SEED=0 --entrypoint sh "${image}" \
       -c '/usr/local/bin/augmented-entrypoint --version && mkdir -p "$DSH_HOME/sessions" && printf "secret: true\n" > "$DSH_HOME/.credentials.yaml"' >/dev/null 2>&1 \
       || { logs "${noseed_c}" >&2; fail "superagent: DSH_AUGMENTED_SEED=0 refused its own volume (${start} start)"; }
   done
-  docker run --rm --volume "${noseed_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
+  docker run --rm --volume "${noseed_restart_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
     '! test -e "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/state" && ! test -e "$DSH_HOME/pnpm-store"' \
     || fail "superagent: DSH_AUGMENTED_SEED=0 seeded the home"
   pass "superagent: DSH_AUGMENTED_SEED=0 restarts on its own volume (credentials, sessions) and seeds nothing"
 
   # What a seed killed half-way leaves (*.augmented-seed.<pid>) is ours, not
-  # another Harness's: the next start seeds the profile and the defaults.
+  # another Harness's: the next start seeds the profile and the defaults. Uses
+  # `true` (not `--version`, which skips Superagent state seeding).
   leftover_vol="dsh-augmented-smoke-sa-leftover-${suffix}"; volumes+=("${leftover_vol}")
   docker volume create "${leftover_vol}" >/dev/null
   docker run --rm --volume "${leftover_vol}:/home/node/.dsh" --entrypoint sh "${image}" -ec \
     'mkdir -p "$DSH_HOME/profiles/web.augmented-seed.42/node_modules" "$DSH_HOME/pnpm-store.augmented-seed.42/v10"'
   leftover_c="dsh-augmented-smoke-sa-leftover-c-${suffix}"; containers+=("${leftover_c}")
   docker run --name "${leftover_c}" "${hardening[@]}" --shm-size 1g --volume "${leftover_vol}:/home/node/.dsh" \
-    --entrypoint sh "${image}" -c 'exec /usr/local/bin/augmented-entrypoint --version' >/dev/null 2>&1 \
+    --entrypoint sh "${image}" -c 'exec /usr/local/bin/augmented-entrypoint true' >/dev/null 2>&1 || true
+  ! logged "${leftover_c}" -q 'augmented: refusing to start' \
     || { logs "${leftover_c}" >&2; fail "superagent: refused a home holding only an interrupted seed's leftovers"; }
   for seeded in profiles/web state/superagent; do
     logged "${leftover_c}" -q "augmented: seeded /home/node/.dsh/${seeded}" \
       || { logs "${leftover_c}" >&2; fail "superagent: did not seed ${seeded} after an interrupted seed"; }
   done
   pass "superagent: an interrupted seed's leftovers (*.augmented-seed.<pid>) block nothing; the next start seeds"
+
+  # Declarative setup via env vars + default workspace. The repository
+  # directory has a trailing slash and the disclosure line replacement
+  # patterns: the seeded settings must hold the normalized path and the line
+  # as written.
+  # + restart persistence (existing state is never overwritten).
+  hardening_no_ws=()
+  for ((i = 0; i < ${#hardening[@]}; i++)); do
+    if [[ "${hardening[i]}" == --tmpfs && "${hardening[i+1]:-}" == /workspace:* ]]; then
+      ((i++))
+      continue
+    fi
+    hardening_no_ws+=("${hardening[i]}")
+  done
+  decl_vol="dsh-augmented-smoke-sa-decl-home-${suffix}"; volumes+=("${decl_vol}")
+  decl_ws_vol="dsh-augmented-smoke-sa-decl-ws-${suffix}"; volumes+=("${decl_ws_vol}")
+  docker volume create "${decl_vol}" >/dev/null
+  docker volume create "${decl_ws_vol}" >/dev/null
+  docker run --rm --volume "${decl_ws_vol}:/workspace" --entrypoint sh "${image}" -c 'mkdir -p /workspace/smoke-repo'
+  decl="dsh-augmented-smoke-sa-decl-${suffix}"; containers+=("${decl}")
+  decl_port="$(free_port)"
+  decl_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-decl.XXXXXX")"; tmpfiles+=("${decl_jar}")
+  docker run --detach --name "${decl}" --publish "127.0.0.1:${decl_port}:3080" "${hardening_no_ws[@]}" --shm-size 1g \
+    --volume "${decl_vol}:/home/node/.dsh" \
+    --volume "${decl_ws_vol}:/workspace" \
+    --env DSH_DESKTOP_ENABLED=0 \
+    --env DSH_SUPERAGENT_PUBLIC_PORT="${decl_port}" \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/smoke-repo \
+    --env DSH_SUPERAGENT_GITHUB_ALLOWED=alice,bob \
+    --env DSH_SUPERAGENT_GITHUB_BOTS='dependabot[bot]' \
+    --env DSH_SUPERAGENT_AUTO_CLONE=0 \
+    --env DSH_SUPERAGENT_REPO_DIR=/workspace/smoke-repo/ \
+    --env DSH_SUPERAGENT_COMMIT_AUTHOR='Smoke Bot <bot@example.invalid>' \
+    --env DSH_SUPERAGENT_DISCLOSURE_LINE='Automated smoke message ($$ and $&).' \
+    "${image}" >/dev/null
+  wait_ready "${decl}" "${decl_port}"
+  curl --silent --max-time 15 --output /dev/null --cookie-jar "${decl_jar}" "http://127.0.0.1:${decl_port}/?token=${token}"
+  superagent_ready "${decl}" "${decl_port}"
+  decl_api="http://127.0.0.1:${decl_port}/orchestrator/api"
+  decl_json() { curl --silent --fail --max-time 15 --cookie "${decl_jar}" --header 'x-orchestrator-request: 1' "$@"; }
+  [[ "$(decl_json "${decl_api}/state" | jq -r '.paused')" == false ]] \
+    || fail "superagent declarative: expected paused=false when repository and allowed accounts are set"
+  decl_settings="$(decl_json "${decl_api}/settings")" || fail "superagent declarative: GET settings failed"
+  jq -e '
+    .blocks.eval.value.mode == "off"
+    and (.sources[] | select(.id == "github") | .value.enabled == true and .value.config.repository == "smoke/smoke-repo" and .value.config.cli == "/usr/local/bin/gh")
+    and (.blocks.policy.value.sources.github.allowed | map(.id) == ["alice", "bob"])
+    and (.blocks.policy.value.sources.github.bots | map(.id) == ["dependabot[bot]"])
+    and (.blocks.executor.value.prepare | contains("git -C '\''/workspace/smoke-repo'\''"))
+    and (.blocks.executor.value.prepare | contains("/workspace/smoke-repo/") | not)
+  ' <<<"${decl_settings}" >/dev/null || fail "superagent declarative: unexpected settings: ${decl_settings}"
+  decl_prompts="$(decl_json "${decl_api}/prompts")" || fail "superagent declarative: GET prompts failed"
+  jq -e '
+    .current.revision == 1
+    and (.current.config.delivery | contains("Commit as author: Smoke Bot <bot@example.invalid>."))
+    and (.current.config.communication | contains("Automated smoke message ($$ and $&)."))
+  ' <<<"${decl_prompts}" >/dev/null || fail "superagent declarative: unexpected prompts: ${decl_prompts}"
+  in_container "${decl}" 'grep -rq "/workspace/smoke-repo" "$DSH_HOME/storages"' \
+    || fail "superagent declarative: default workspace /workspace/smoke-repo was not registered"
+  # Pause via UI API and restart: declarative env vars must NOT overwrite existing state.
+  decl_json --request POST --header 'content-type: application/json' --data '{"paused":true}' "${decl_api}/executor/pause" >/dev/null \
+    || fail "superagent declarative: pausing via API failed"
+  docker restart --time 60 "${decl}" >/dev/null
+  wait_ready "${decl}" "${decl_port}"
+  curl --silent --max-time 15 --output /dev/null --cookie-jar "${decl_jar}" "http://127.0.0.1:${decl_port}/?token=${token}"
+  superagent_ready "${decl}" "${decl_port}"
+  [[ "$(decl_json "${decl_api}/state" | jq -r '.paused')" == true ]] \
+    || fail "superagent declarative: restart overwrote saved pause state"
+  docker stop --time 60 "${decl}" >/dev/null
+  pass "superagent declarative: env vars seed settings, prepare, prompts and default workspace; restarts preserve UI edits"
+
+  # YAML seed file + env override (env wins over seed file).
+  yaml_seed="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-seed.XXXXXX.yaml")"; tmpfiles+=("${yaml_seed}")
+  cat > "${yaml_seed}" <<'YAML'
+eval:
+  mode: observe
+sources:
+  github:
+    config:
+      repository: smoke/from-yaml
+policy:
+  sources:
+    github:
+      allowed:
+        - alice
+YAML
+  chmod 0644 "${yaml_seed}"
+  yaml_c="dsh-augmented-smoke-sa-yaml-${suffix}"; containers+=("${yaml_c}")
+  yaml_port="$(free_port)"
+  yaml_jar="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-cookie-yaml.XXXXXX")"; tmpfiles+=("${yaml_jar}")
+  docker run --detach --name "${yaml_c}" --publish "127.0.0.1:${yaml_port}:3080" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --volume "${yaml_seed}:/run/smoke-seed.yaml:ro" \
+    --env DSH_DESKTOP_ENABLED=0 \
+    --env DSH_SUPERAGENT_PUBLIC_PORT="${yaml_port}" \
+    --env DSH_SUPERAGENT_SEED_FILE=/run/smoke-seed.yaml \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/from-env \
+    --env DSH_SUPERAGENT_AUTO_CLONE=0 \
+    "${image}" >/dev/null
+  wait_ready "${yaml_c}" "${yaml_port}"
+  curl --silent --max-time 15 --output /dev/null --cookie-jar "${yaml_jar}" "http://127.0.0.1:${yaml_port}/?token=${token}"
+  superagent_ready "${yaml_c}" "${yaml_port}"
+  yaml_settings="$(curl --silent --fail --max-time 15 --cookie "${yaml_jar}" --header 'x-orchestrator-request: 1' "http://127.0.0.1:${yaml_port}/orchestrator/api/settings")" \
+    || fail "superagent YAML seed: GET settings failed"
+  jq -e '
+    .blocks.eval.value.mode == "observe"
+    and (.sources[] | select(.id == "github") | .value.enabled == true and .value.config.repository == "smoke/from-env")
+  ' <<<"${yaml_settings}" >/dev/null || fail "superagent YAML seed: unexpected merged settings: ${yaml_settings}"
+  docker stop --time 60 "${yaml_c}" >/dev/null
+  pass "superagent YAML seed file: parsed via yq and overridden by env vars"
+
+  # Auto-clone into a repository directory that is itself a mount point
+  # (DSH_SUPERAGENT_REPO_DIR=/workspace on an empty volume, under a read-only
+  # root): the temporary clone must stay inside it. Hermetic: git's
+  # url.<base>.insteadOf sends https://github.com/ to a local bare repository.
+  clone_src_vol="dsh-augmented-smoke-sa-clone-src-${suffix}"; volumes+=("${clone_src_vol}")
+  clone_ws_vol="dsh-augmented-smoke-sa-clone-ws-${suffix}"; volumes+=("${clone_ws_vol}")
+  docker volume create "${clone_src_vol}" >/dev/null
+  docker volume create "${clone_ws_vol}" >/dev/null
+  # Prepared under /workspace, so the new volume is owned by node, as git's
+  # ownership check on a local clone source requires.
+  docker run --rm --volume "${clone_src_vol}:/workspace" --entrypoint sh "${image}" -ec '
+    git init -q /tmp/w
+    echo smoke > /tmp/w/README
+    git -C /tmp/w add README
+    git -C /tmp/w -c user.name=smoke -c user.email=smoke@example.invalid commit -qm init
+    mkdir -p /workspace/smoke
+    git clone -q --bare /tmp/w /workspace/smoke/clone-me.git
+  '
+  clone_c="dsh-augmented-smoke-sa-clone-${suffix}"; containers+=("${clone_c}")
+  clone_port="$(free_port)"
+  docker run --detach --name "${clone_c}" --publish "127.0.0.1:${clone_port}:3080" "${hardening_no_ws[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --volume "${clone_ws_vol}:/workspace" \
+    --volume "${clone_src_vol}:/srv/smoke-src:ro" \
+    --env DSH_DESKTOP_ENABLED=0 \
+    --env DSH_SUPERAGENT_PUBLIC_PORT="${clone_port}" \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/clone-me \
+    --env DSH_SUPERAGENT_GITHUB_ALLOWED=alice \
+    --env DSH_SUPERAGENT_PAUSED=true \
+    --env DSH_SUPERAGENT_REPO_DIR=/workspace \
+    --env GIT_CONFIG_COUNT=1 \
+    --env GIT_CONFIG_KEY_0=url./srv/smoke-src/.insteadOf \
+    --env GIT_CONFIG_VALUE_0=https://github.com/ \
+    "${image}" >/dev/null
+  wait_ready "${clone_c}" "${clone_port}"
+  logged "${clone_c}" -qF 'augmented: cloned smoke/clone-me into /workspace' \
+    || { logs "${clone_c}" >&2; fail "superagent: no 'cloned' message for a clone into the /workspace mount point"; }
+  in_container "${clone_c}" '
+    test -d /workspace/.git
+    test "$(cat /workspace/README)" = smoke
+    if ls -A /workspace | grep -q augmented-clone; then exit 1; fi
+  ' || fail "superagent: the clone into the /workspace mount point is incomplete or left its temporary directory behind"
+  docker stop --time 60 "${clone_c}" >/dev/null
+  pass "superagent: auto-clone into a repository directory that is a mount point (/workspace)"
+
+  # A fresh home whose clone fails (no network here) must stop before seeding,
+  # not start unpaused on a Source whose checkout does not exist.
+  clone_fail="dsh-augmented-smoke-sa-clonefail-${suffix}"; containers+=("${clone_fail}")
+  docker run --name "${clone_fail}" --network none "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/unreachable \
+    --env DSH_SUPERAGENT_GITHUB_ALLOWED=alice \
+    "${image}" true >/dev/null 2>&1 \
+    && fail "superagent: the container started although the repository could not be cloned"
+  logged "${clone_fail}" -qF 'augmented: could not clone smoke/unreachable into /workspace/unreachable' \
+    || { logs "${clone_fail}" >&2; fail "superagent: no 'could not clone' message when the clone fails"; }
+  logged "${clone_fail}" -qF 'not starting (nothing was seeded' \
+    || { logs "${clone_fail}" >&2; fail "superagent: a failed clone on a fresh home did not stop before seeding"; }
+  ! logged "${clone_fail}" -qF "augmented: seeded /home/node/.dsh/state/superagent" \
+    || fail "superagent: a failed clone still seeded the Superagent state"
+  pass "superagent: a clone that fails on a fresh home stops the container before seeding (fail closed)"
+
+  # A repository directory with a trailing slash, next to leftovers of an
+  # interrupted clone (the entrypoint runs as PID 7 under tini on every start,
+  # so a leftover of that PID would make `git clone` refuse): the directory is
+  # normalized, the clone lands, and the leftovers are gone. `"${image}" true`
+  # runs `dsh true`, which fails after the clone: only the logs and the
+  # volume count.
+  slash_ws_vol="dsh-augmented-smoke-sa-slash-ws-${suffix}"; volumes+=("${slash_ws_vol}")
+  docker volume create "${slash_ws_vol}" >/dev/null
+  docker run --rm --volume "${slash_ws_vol}:/workspace" --entrypoint sh "${image}" -ec '
+    for pid in 7 8; do mkdir -p "/workspace/r.augmented-clone.${pid}"; touch "/workspace/r.augmented-clone.${pid}/x"; done
+  '
+  slash_c="dsh-augmented-smoke-sa-slash-${suffix}"; containers+=("${slash_c}")
+  docker run --name "${slash_c}" "${hardening_no_ws[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --volume "${slash_ws_vol}:/workspace" \
+    --volume "${clone_src_vol}:/srv/smoke-src:ro" \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/clone-me \
+    --env DSH_SUPERAGENT_GITHUB_ALLOWED=alice \
+    --env DSH_SUPERAGENT_PAUSED=true \
+    --env DSH_SUPERAGENT_REPO_DIR=/workspace/r/ \
+    --env GIT_CONFIG_COUNT=1 \
+    --env GIT_CONFIG_KEY_0=url./srv/smoke-src/.insteadOf \
+    --env GIT_CONFIG_VALUE_0=https://github.com/ \
+    "${image}" true >/dev/null 2>&1 || true
+  logged "${slash_c}" -qx 'augmented: cloned smoke/clone-me into /workspace/r' \
+    || { logs "${slash_c}" >&2; fail "superagent: no clone into /workspace/r for DSH_SUPERAGENT_REPO_DIR=/workspace/r/"; }
+  docker run --rm --volume "${slash_ws_vol}:/workspace" --entrypoint sh "${image}" -ec '
+    test "$(cat /workspace/r/README)" = smoke
+    test -d /workspace/r/.git
+    if ls -A /workspace /workspace/r | grep -q augmented-clone; then exit 1; fi
+  ' || fail "superagent: the clone into a trailing-slash directory is incomplete, or leftovers of an interrupted clone remain"
+  pass "superagent: a trailing slash in DSH_SUPERAGENT_REPO_DIR is normalized, and leftovers of an interrupted clone are removed"
+
+  # DSH_AUGMENTED_SEED=0 seeds nothing, as README says to use it: after a
+  # first start that stopped on an invalid setting (and seeded the profile),
+  # it skips the declarative settings instead of stopping again.
+  noseed_vol="dsh-augmented-smoke-sa-noseed-home-${suffix}"; volumes+=("${noseed_vol}")
+  docker volume create "${noseed_vol}" >/dev/null
+  noseed_bad="dsh-augmented-smoke-sa-noseed-bad-${suffix}"; containers+=("${noseed_bad}")
+  docker run --name "${noseed_bad}" "${hardening[@]}" --shm-size 1g --volume "${noseed_vol}:/home/node/.dsh" \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=not-a-repo "${image}" true >/dev/null 2>&1 \
+    && fail "superagent: container started despite invalid DSH_SUPERAGENT_GITHUB_REPOSITORY"
+  logged "${noseed_bad}" -qF 'augmented: invalid declarative Superagent configuration' \
+    || { logs "${noseed_bad}" >&2; fail "superagent: no 'invalid declarative Superagent configuration' message (DSH_AUGMENTED_SEED test setup)"; }
+  noseed="dsh-augmented-smoke-sa-noseed-${suffix}"; containers+=("${noseed}")
+  docker run --name "${noseed}" "${hardening[@]}" --shm-size 1g --volume "${noseed_vol}:/home/node/.dsh" \
+    --env DSH_AUGMENTED_SEED=0 --env DSH_SUPERAGENT_GITHUB_REPOSITORY=not-a-repo "${image}" true >/dev/null 2>&1 || true
+  logged "${noseed}" -qF 'augmented: DSH_AUGMENTED_SEED=0: not seeding /home/node/.dsh/state/superagent' \
+    || { logs "${noseed}" >&2; fail "superagent: DSH_AUGMENTED_SEED=0 did not skip the declarative settings"; }
+  ! logged "${noseed}" -qF 'augmented: invalid declarative Superagent configuration' \
+    || fail "superagent: DSH_AUGMENTED_SEED=0 still validated the declarative settings"
+  pass "superagent: DSH_AUGMENTED_SEED=0 skips the declarative settings and the clone"
+
+  # The agent's gh token, without network: conflicting or broken settings
+  # refuse to start with their own message; a manual login is left alone, the
+  # token never reaches dsh, and GH_CONFIG_DIR follows a relocated DSH_HOME.
+  gh_token_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-ghtoken.XXXXXX")"; tmpfiles+=("${gh_token_file}")
+  printf 'ghp_smoke_not_a_token\n' > "${gh_token_file}"
+  gh_empty_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-ghempty.XXXXXX")"; tmpfiles+=("${gh_empty_file}")
+  chmod 0644 "${gh_token_file}" "${gh_empty_file}"
+  gh_case() {  # gh_case <name> <expected log text> <docker run args...>
+    local c="dsh-augmented-smoke-sa-gh-$1-${suffix}" expected="$2"; shift 2
+    containers+=("${c}")
+    docker run --name "${c}" "${hardening[@]}" --shm-size 1g \
+      --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 "$@" "${image}" true >/dev/null 2>&1 \
+      && fail "superagent: container started despite ${expected}"
+    logged "${c}" -qF "${expected}" || { logs "${c}" >&2; fail "superagent: no '${expected}' message"; }
+  }
+  gh_case both 'both DSH_SUPERAGENT_GH_TOKEN and DSH_SUPERAGENT_GH_TOKEN_FILE are set; set only one' \
+    --volume "${gh_token_file}:/run/smoke-gh-token:ro" \
+    --env DSH_SUPERAGENT_GH_TOKEN=ghp_smoke --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-token
+  gh_case missing 'DSH_SUPERAGENT_GH_TOKEN_FILE (/run/smoke-gh-missing) is missing or unreadable' \
+    --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-missing
+  gh_case empty 'DSH_SUPERAGENT_GH_TOKEN_FILE (/run/smoke-gh-empty) is empty' \
+    --volume "${gh_empty_file}:/run/smoke-gh-empty:ro" --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-empty
+  # A manual login on an already-seeded Superagent home in a relocated DSH_HOME
+  # (a volume on a path the image lacks is root-owned: chowned to node, seeded
+  # with the Superagent profile so it is not mistaken for another Harness's
+  # home, then given a manual gh login).
+  gh_vol="dsh-augmented-smoke-sa-gh-home-${suffix}"; volumes+=("${gh_vol}")
+  docker volume create "${gh_vol}" >/dev/null
+  docker run --rm --user 0 --volume "${gh_vol}:/dsh" --entrypoint sh "${image}" -ec 'chown 1000:1000 /dsh'
+  docker run --rm --volume "${gh_vol}:/dsh" --env DSH_HOME=/dsh --entrypoint sh "${image}" -ec '
+    /usr/local/bin/augmented-entrypoint --version >/dev/null
+    mkdir -p /dsh/gh
+    printf "github.com:\n    user: smoke-manual\n" > /dsh/gh/hosts.yml
+  '
+  gh_c="dsh-augmented-smoke-sa-gh-manual-${suffix}"
+  gh_port="$(start "${gh_c}" --volume "${gh_vol}:/dsh" --env DSH_DESKTOP_ENABLED=0 --env DSH_HOME=/dsh \
+    --volume "${gh_token_file}:/run/smoke-gh-token:ro" --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-token)"
+  wait_ready "${gh_c}" "${gh_port}"
+  logged "${gh_c}" -qF 'augmented: /dsh/gh/hosts.yml already exists from a manual login; leaving it unchanged' \
+    || { logs "${gh_c}" >&2; fail "superagent: a manual gh login in a relocated DSH_HOME was not recognized"; }
+  in_container "${gh_c}" '
+    grep -qx "    user: smoke-manual" /dsh/gh/hosts.yml
+    test ! -e /dsh/gh/.augmented-token-sha256
+    found=0
+    for f in /proc/[0-9]*/environ; do
+      [ -r "$f" ] || continue
+      # Only what the entrypoint started: the container environment itself
+      # (tini, this shell) still has the token variable and the upstream value.
+      tr "\0" "\n" < "$f" | grep -qx "GH_CONFIG_DIR=/dsh/gh" || continue
+      found=1
+      if tr "\0" "\n" < "$f" | grep -q "^DSH_SUPERAGENT_GH_TOKEN"; then exit 1; fi
+    done
+    test "$found" = 1
+  ' || fail "superagent: the manual gh login was changed, GH_CONFIG_DIR did not follow DSH_HOME, or the token reached dsh"
+  docker stop --time 60 "${gh_c}" >/dev/null
+  # An empty GH_CONFIG_DIR counts as unset: the login stays in the Harness home
+  # (profile seeded first so the manual gh dir is not treated as a foreign home).
+  gh_empty_c="dsh-augmented-smoke-sa-gh-emptydir-${suffix}"; containers+=("${gh_empty_c}")
+  docker run --name "${gh_empty_c}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env GH_CONFIG_DIR= --env DSH_SUPERAGENT_GH_TOKEN=ghp_smoke --entrypoint sh "${image}" \
+    -c '/usr/local/bin/augmented-entrypoint --version >/dev/null && mkdir -p "$DSH_HOME/gh" && echo "github.com: {}" > "$DSH_HOME/gh/hosts.yml" && exec /usr/local/bin/augmented-entrypoint true' >/dev/null 2>&1 || true
+  logged "${gh_empty_c}" -qF 'augmented: /home/node/.dsh/gh/hosts.yml already exists from a manual login' \
+    || { logs "${gh_empty_c}" >&2; fail "superagent: an empty GH_CONFIG_DIR did not resolve to the Harness home"; }
+  pass "superagent gh token: conflicting, missing or empty settings refuse to start; a manual login is kept, the token never reaches dsh, GH_CONFIG_DIR follows DSH_HOME (and an empty one)"
+
+  # Fail closed on invalid declarative config. Each case here and below checks
+  # its own message: `"${image}" true` runs `dsh true`, so
+  # a bare non-zero exit would also pass for an unrelated failure.
+  bad_cfg="dsh-augmented-smoke-sa-badcfg-${suffix}"; containers+=("${bad_cfg}")
+  docker run --name "${bad_cfg}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_SUPERAGENT_GITHUB_REPOSITORY=not-a-repo \
+    "${image}" true >/dev/null 2>&1 \
+    && fail "superagent: container started despite invalid DSH_SUPERAGENT_GITHUB_REPOSITORY"
+  logged "${bad_cfg}" -qF 'augmented: invalid declarative Superagent configuration' \
+    || { logs "${bad_cfg}" >&2; fail "superagent: no 'invalid declarative Superagent configuration' message for an invalid DSH_SUPERAGENT_GITHUB_REPOSITORY"; }
+  pass "superagent: invalid declarative config fails closed"
 fi
+
+# DEEPSEEK_API_KEY_FILE (all variants): the entrypoint exports the file's
+# contents to dsh as DEEPSEEK_API_KEY and drops the _FILE variable; both set
+# at once refuses to start.
+key_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-key.XXXXXX")"; tmpfiles+=("${key_file}")
+printf 'sk-smoke-deepseek-key\n' > "${key_file}"
+chmod 0644 "${key_file}"
+key_c="dsh-augmented-smoke-keyfile-${suffix}"
+key_port="$(start "${key_c}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_DESKTOP_ENABLED=0 \
+  --volume "${key_file}:/run/smoke-deepseek-key:ro" --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key)"
+wait_ready "${key_c}" "${key_port}"
+in_container "${key_c}" '
+  found=0
+  for f in /proc/[0-9]*/environ; do
+    [ -r "$f" ] || continue
+    if tr "\0" "\n" < "$f" | grep -qx "DEEPSEEK_API_KEY=sk-smoke-deepseek-key"; then
+      found=1
+      # Not `! pipeline`: sh -e ignores the status of a negated pipeline.
+      if tr "\0" "\n" < "$f" | grep -q "^DEEPSEEK_API_KEY_FILE="; then exit 1; fi
+    fi
+  done
+  test "$found" = 1
+' || fail "DEEPSEEK_API_KEY_FILE was not exported as DEEPSEEK_API_KEY (or _FILE lingered)"
+docker stop --time 60 "${key_c}" >/dev/null
+# A readable key file, so only the "set only one" check can refuse it.
+# `"${image}" true` runs `dsh true`: check the message, not just the exit.
+bad_key="dsh-augmented-smoke-badkey-${suffix}"; containers+=("${bad_key}")
+docker run --name "${bad_key}" "${hardening[@]}" --shm-size 1g \
+  --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --volume "${key_file}:/run/smoke-deepseek-key:ro" \
+  --env DEEPSEEK_API_KEY=sk-1 --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key \
+  "${image}" true >/dev/null 2>&1 \
+  && fail "container started despite both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE set"
+logged "${bad_key}" -qF 'both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one' \
+  || { logs "${bad_key}" >&2; fail "no 'set only one' message when both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set"; }
+pass "DEEPSEEK_API_KEY_FILE: exported to dsh as DEEPSEEK_API_KEY without the _FILE variable; both set at once refuses to start"
+
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with
 # no configuration, linked into the profile by upstream's entrypoint, without

@@ -49,7 +49,13 @@ below). On top of each base it adds only:
    into `/opt/dsh-superagent`, linked **enabled** into the seed profile
    (`install-dsh-plugins.mjs --superagent`), with a defaults database that
    starts paused with every Source and evaluation off, plus `git-lfs`
-   (README "Superagent variant", issue #276).
+   (README "Superagent variant", issue #276);
+7. **`DEEPSEEK_API_KEY_FILE`** (all variants, maintainer-approved, PR #290):
+   the entrypoint reads the file (a Docker secret), exports its contents to
+   dsh as `DEEPSEEK_API_KEY` and unsets the `_FILE` variable; setting both,
+   or a missing, unreadable or empty file, refuses to start. Upstream already
+   reads `DEEPSEEK_API_KEY` from the environment; this only keeps the key out
+   of compose files and `docker inspect`.
 
 Everything is pinned, and Renovate keeps every pin current. CI builds the 4
 variants for amd64 and arm64 on native runners, smoke-tests each, and
@@ -76,7 +82,7 @@ short; do not put repository instructions there.
 | `scripts/check-superagent-deps.mjs` | Build-time (superagent builder stage): fails with `SUPERAGENT GUARD:` unless the plugin's installed production dependencies are exactly the fork's locked ones (names, versions, nothing extra). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules, README the why. |
-| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, then execs upstream's entrypoint. Superagent variant: also seeds the defaults database where `state/superagent` does not exist yet (stops if it cannot), and refuses to start on a home whose existing profile does not enable the plugin (another Harness's home). |
+| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, reads optional `DEEPSEEK_API_KEY_FILE`, then execs upstream's entrypoint. Superagent variant: refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN[_FILE]` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state), and exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`. |
 | `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
@@ -87,7 +93,7 @@ short; do not put repository instructions there.
 | `scripts/tag-scheme.sh` | Image name, tag suffix, variants, moving tags, each variant's upstream base (`VARIANT_BASE`) and tag infix (`VARIANT_INFIX`), defined once (sourced by `next-tag.sh`, `release-plan.sh`, `smoke.sh` and `ci.yml`). The Dockerfile restates the superagent → bwrap base in one line that `static-check.sh` compares. |
 | `scripts/next-tag.sh` | Computes the next release tag `<X-rN>-augmented.<N>`. |
 | `scripts/release-plan.sh` | Publish decision, release-tag validation and per-variant tags, used by `ci.yml` (offline-tested by `static-check.sh`). |
-| `compose.yaml`, `compose.bwrap.yaml`, `compose.superagent.yaml`, `compose.superagent-egress.yaml`, `superagent/` | Example deployment (mirrors upstream's hardening), the overlay for the bwrap variant, the one for the superagent variant (its own project `dsh-superagent`, its own home and workspace volumes, `DSH_DESKTOP_ENABLED=0` by default with web-only healthcheck, CPU/memory bounds, `DSH_SUPERAGENT_WORKSPACE`, its tag, `DSH_SUPERAGENT_PUBLIC_PORT`, `DSH_SUPERAGENT_TRUSTED_HOSTS`; static-check keeps that isolation), and the optional Squid egress-allowlist overlay (`internal: true` network, blocks private/metadata/tailnet IPs; its `ingress` service, `superagent/ingress-forward.cjs`, publishes the panel port, since Docker publishes none for an internal-only container). |
+| `compose.yaml`, `compose.bwrap.yaml`, `compose.superagent.yaml`, `.env.superagent.example`, `compose.superagent-egress.yaml`, `superagent/` | Example deployment (mirrors upstream's hardening), the overlay for the bwrap variant, the one for the superagent variant (its own project `dsh-superagent`, its own home and workspace volumes, `DSH_DESKTOP_ENABLED=0` by default with web-only healthcheck, CPU/memory bounds, `DSH_SUPERAGENT_WORKSPACE`, its tag, `DSH_SUPERAGENT_PUBLIC_PORT`, `DSH_SUPERAGENT_TRUSTED_HOSTS`, and optional declarative setup env vars; static-check keeps that isolation), and the optional Squid egress-allowlist overlay (`internal: true` network, blocks private/metadata/tailnet IPs; its `ingress` service, `superagent/ingress-forward.cjs`, publishes the panel port, since Docker publishes none for an internal-only container). |
 | `compose.dind-sysbox.yaml`, `compose.dind-sysbox.superagent.yaml`, `dind/dind-guard.sh`, `docs/sysbox-docker.md` | Optional Docker daemon for the agents, any variant (not in the image): a pinned `docker:27.x-dind` sidecar (Renovate keeps it `<28`; #292) under `runtime: sysbox-runc`, unprivileged, on the stack's network. The Harness keeps its runtime, hardening and single interface (upstream's Web relay needs one) and reaches `dind:2376` with TLS client certificates. `dind-guard.sh` (its entrypoint) firewalls `dind` before `dockerd` starts, so inner containers cannot reach the Harness (noVNC has no auth). `dind` mounts the Harness's `/workspace` (the Superagent companion swaps in `DSH_SUPERAGENT_WORKSPACE`), never its home or a host socket. `static-check.sh` allow-lists every key of both files and checks the guard; `--online` verifies the digest. The guide covers the security model (Docker access = root over the workspace for every session), Sysbox setup, Unraid, verification, limits. Live Sysbox verification: #293. |
 | `compose.pocket-id.yaml`, `.env.pocket-id.example`, `scripts/pocket-id-setup.sh`, `scripts/pocket-id-bootstrap.sh` | Optional sign-in deployment (not in the image): a pinned, hardened Pocket ID (passkey-only OIDC provider, no SMTP) for dsh-oidc-login. `static-check.sh` asserts the overlay stays hardened, sign-up-free, telemetry-free and key-from-secret; `--online` re-resolves the image tag to confirm the pinned digest. `pocket-id-bootstrap.sh` is the one-shot, idempotent `setup`-profile service that registers the admin, the `dsh` client and its secret through Pocket ID's API (the API key is mounted only there and in `pocket-id`, which checks it; never in `deepseek-harness`), then prints a one-time login link. |
 | `compose.tsdproxy.yaml`, `tsdproxy/tsdproxy.yaml`, `docs/tailnet-pocket-id-tsdproxy.md` | Optional tailnet-only deployment (not in the image), on top of the Pocket ID overlay: tsdproxy 2.x (pinned by tag and digest, Renovate keeps it below 3) serves dsh and Pocket ID on their own tailnet names, with no published web port (noVNC stays on loopback). `tsdproxy/authkey` is git-ignored. The guide is the step-by-step setup, security model and troubleshooting. |
@@ -100,7 +106,7 @@ short; do not put repository instructions there.
 
 ## Invariants: never break these
 
-- **Stay close to upstream.** Add only the six things above. Do not change
+- **Stay close to upstream.** Add only the seven things above. Do not change
   upstream's entrypoint behaviour, CMD (restated verbatim because our
   `ENTRYPOINT` resets it; smoke-tested), users, ports or ENV beyond `PATH`
   (appended), `DSH_AGENTS_HOME`, the Playwright download switches,
@@ -109,6 +115,13 @@ short; do not put repository instructions there.
   a deliberate, maintainer-approved exception: the per-project `TMPDIR`
   must be computed inside the sandbox on every tool call (see
   `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.
+  `GH_CONFIG_DIR` is the other approved exception, superagent variant only:
+  when `DSH_HOME` is moved and `GH_CONFIG_DIR` still holds upstream's
+  `/home/node/.dsh/gh`, or when it is empty (gh would fall back to a tmpfs),
+  the entrypoint points it at `${DSH_HOME}/gh`, so the agent's gh login lands
+  in the persistent home (upstream's value does not follow `DSH_HOME`:
+  runzhliu/deepseek-harness-docker#58). Never override a non-empty value the
+  user set; drop the relocation once upstream derives it.
 - **Bases = upstream `default`, `-bwrap.N` and `-ungoogled.N` of one release,
   each pinned by tag and digest.** Never `-market.*`, never `latest`, never
   variants of different upstream releases (static-check enforces it). The
@@ -124,10 +137,13 @@ short; do not put repository instructions there.
   are reviewed in the fork, not here: no `tools/superagent`.
   Fix a failure in the fork, not with a patch file here. The plugin ships
   enabled, so dsh's compatibility check must pass without an exemption (widen
-  `engines.dsh` in the fork). A fresh deployment stays paused with every
-  Source and evaluation off; changing those defaults is a human decision.
-  Other variants never contain it (the build asserts so). pnpm exists only in
-  the builder stage.
+  `engines.dsh` in the fork). An unconfigured fresh deployment stays paused
+  with every Source and evaluation off; providing both `repository` and at
+  least one `allowed` GitHub account declaratively (via `DSH_SUPERAGENT_*` or
+  `DSH_SUPERAGENT_SEED_FILE`) enables the GitHub Source and starts unpaused
+  with `eval.mode` still `off` unless set (maintainer decision, issue #285).
+  An existing `state/superagent` is never modified. Other variants never
+  contain it (the build asserts so). pnpm exists only in the builder stage.
 - **The cross-site page-load patch stays narrow, tested and guarded.** It
   may only admit a cross-site request that is a top-level `GET`/`HEAD` page
   load (`Sec-Fetch-Mode: navigate`, `Sec-Fetch-Dest: document`, not an

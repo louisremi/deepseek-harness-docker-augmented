@@ -48,8 +48,8 @@ ARG VARIANT=default
 # codeload tarball of that commit: `python3 scripts/refresh-checksums.py
 # --tool dsh-superagent` recomputes it (Renovate runs it on every bump).
 # renovate-git-refs: depName=dsh-superagent packageName=https://github.com/louisremi/dsh-superagent-prototype branch=augmented
-ARG SUPERAGENT_REVISION=c4bad787e0b91984ecf06b578ec73263f4399e25
-ARG SUPERAGENT_SHA256=4f2729dc2ba403aa28eb7fdafe34d0949c063152c6306e361b35848333ba6af7
+ARG SUPERAGENT_REVISION=92688b68cad268ce683dde38f9105b32c1357fdd
+ARG SUPERAGENT_SHA256=9a4a4fd176541a358033411856350c8a9379c5309db0fea7246dd2890dbc0576
 # Where the superagent variant puts the plugin and its defaults (database,
 # source.txt); scripts/augmented-entrypoint, smoke.sh and write-manifest.sh
 # name the same paths.
@@ -124,18 +124,16 @@ RUN set -eux; \
     node /tmp/superagent-build-home/check-superagent-deps.mjs "${pkg}" /tmp/superagent-locked.json; \
     rm /tmp/superagent-locked.json; \
     ln -s /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai "${pkg}/node_modules/@deepseek-ai"; \
-    # The defaults live in defaults.json, which the database is created from:
-    # write-manifest.sh hashes that file, since the database itself records
+    env -i PATH="${PATH}" node --experimental-transform-types --no-warnings ./src/seed.ts --write "${meta}/orchestrator.sqlite"; \
+    # Record the deterministic defaults settings in defaults.json:
+    # write-manifest.sh hashes that file, since orchestrator.sqlite records
     # when it was saved and so differs on every build.
-    printf '%s\n' '{"paused":true,"eval":{"mode":"off"},"sources":{"github":{"enabled":false,"config":{}},"feishu":{"enabled":false,"config":{}}}}' \
-      > "${meta}/defaults.json"; \
     node --experimental-transform-types --no-warnings --input-type=module -e " \
-      import { readFileSync } from 'node:fs'; \
+      import { writeFileSync } from 'node:fs'; \
       import { Store } from './src/app/store.ts'; \
-      const s = new Store(process.argv[1]); \
-      s.saveSettings(JSON.parse(readFileSync(process.argv[2], 'utf8'))); \
-      const v = s.settings(); s.close(); \
-      if (!v.paused || v.eval.mode !== 'off' || Object.values(v.sources).some(x => x.enabled)) throw new Error('defaults not saved'); \
+      const s = new Store(process.argv[1]); const v = s.settings(); s.close(); \
+      if (!v.paused || v.eval.mode !== 'off' || Object.values(v.sources).some(x => x.enabled) || v.sources.github?.config?.cli !== '/usr/local/bin/gh') throw new Error('defaults not saved'); \
+      writeFileSync(process.argv[2], JSON.stringify(v) + '\n'); \
     " "${meta}/orchestrator.sqlite" "${meta}/defaults.json"; \
     test ! -e "${meta}/orchestrator.sqlite-wal" || { echo "SUPERAGENT GUARD: the defaults DB left a WAL file" >&2; exit 1; }; \
     printf 'revision=%s\nsource-sha256=%s\nversion=%s\n' "${SUPERAGENT_REVISION}" "${SUPERAGENT_SHA256}" \
@@ -461,11 +459,13 @@ RUN set -eux; \
     rm -rf /var/lib/apt/lists/*; \
     git lfs version; \
     test -f "${SUPERAGENT_PLUGIN_DIR}/lib/index.js"; \
+    test -f "${SUPERAGENT_PLUGIN_DIR}/lib/seed.js"; \
     test -s "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
     test -s "${SUPERAGENT_DEFAULTS_DIR}/defaults.json"; \
     chmod -R go-w "${SUPERAGENT_PLUGIN_DIR}" "${SUPERAGENT_DEFAULTS_DIR}"; \
     chmod 0644 "${SUPERAGENT_DEFAULTS_DIR}/orchestrator.sqlite"; \
-    node --input-type=module -e "await import('${SUPERAGENT_PLUGIN_DIR}/lib/index.js')"
+    node --input-type=module -e "await import('${SUPERAGENT_PLUGIN_DIR}/lib/index.js')"; \
+    node --no-warnings "${SUPERAGENT_PLUGIN_DIR}/lib/seed.js" --resolve >/dev/null
 
 # ---------- dsh plugins: seed `web` profile -----------------------------------
 # tools/dsh-plugins/package.json lists the plugins (exact pins, Renovate-managed)
@@ -499,7 +499,14 @@ RUN set -eux; \
     chmod -R a+rX,go-w "${SEED_DIR}"; \
     rm -rf "${DSH_HOME}/npm-cache" "${DSH_HOME}/logs"; \
     test -z "$(ls -A "${DSH_HOME}")" \
-      || { ls -la "${DSH_HOME}" >&2; echo "PLUGIN GUARD: unexpected leftovers in ${DSH_HOME}" >&2; exit 1; }
+      || { ls -la "${DSH_HOME}" >&2; echo "PLUGIN GUARD: unexpected leftovers in ${DSH_HOME}" >&2; exit 1; }; \
+    # pnpm writes its update-check state under $HOME, which upstream sets to
+    # /workspace. Keep /workspace empty like upstream's: Docker copies it into
+    # every fresh volume mounted there, and the superagent's auto-clone needs
+    # an empty DSH_SUPERAGENT_REPO_DIR=/workspace.
+    rm -rf /workspace/.local; \
+    test -z "$(ls -A /workspace)" \
+      || { ls -la /workspace >&2; echo "PLUGIN GUARD: unexpected leftovers in /workspace" >&2; exit 1; }
 USER root
 
 # ---------- Independent tool layers (copied after seed profile) --------------
