@@ -676,7 +676,7 @@ if [[ "${variant}" == superagent ]]; then
     and (.current.config.delivery | contains("Commit as author: Smoke Bot <bot@example.invalid>."))
     and (.current.config.communication | contains("Automated smoke message."))
   ' <<<"${decl_prompts}" >/dev/null || fail "superagent declarative: unexpected prompts: ${decl_prompts}"
-  in_container "${decl}" 'grep -rq "/workspace/smoke-repo" "$DSH_HOME/storages/workspace"' \
+  in_container "${decl}" 'grep -rq "/workspace/smoke-repo" "$DSH_HOME/storages"' \
     || fail "superagent declarative: default workspace /workspace/smoke-repo was not registered"
   in_container "${decl}" '
     found=0
