@@ -32,9 +32,10 @@ const ok = (message) => console.log(`ok   oidc: ${message}`);
 
 // ---- mock OpenID Provider (discovery, jwks, token, userinfo) ----------------
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const grants = new Map(); // code -> { nonce, challenge, redirectUri, email }
-const tokens = new Map(); // access token -> email
+const grants = new Map(); // code -> { nonce, challenge, redirectUri, email, emailVerified }
+const tokens = new Map(); // access token -> { email, emailVerified }
 let signInEmail = allowedEmail;
+let signInEmailVerified = true;
 
 const b64url = (value) => Buffer.from(JSON.stringify(value)).toString('base64url');
 function idToken(claims) {
@@ -71,7 +72,7 @@ const provider = createServer(async (req, res) => {
         if (challenge !== grant.challenge) return json(400, { error: 'invalid_grant', error_description: 'pkce' });
         const now = Math.floor(Date.now() / 1000);
         const access = randomBytes(16).toString('hex');
-        tokens.set(access, grant.email);
+        tokens.set(access, { email: grant.email, emailVerified: grant.emailVerified });
         return json(200, {
           access_token: access,
           token_type: 'Bearer',
@@ -79,9 +80,9 @@ const provider = createServer(async (req, res) => {
         });
       }
       case '/userinfo': {
-        const email = tokens.get((req.headers.authorization ?? '').replace(/^Bearer /u, ''));
-        if (email === undefined) return json(401, { error: 'invalid_token' });
-        return json(200, { sub: email, email, email_verified: true });
+        const user = tokens.get((req.headers.authorization ?? '').replace(/^Bearer /u, ''));
+        if (user === undefined) return json(401, { error: 'invalid_token' });
+        return json(200, { sub: user.email, email: user.email, email_verified: user.emailVerified });
       }
       default:
         return res.writeHead(404).end();
@@ -103,6 +104,7 @@ function approve(authorizeUrl) {
     challenge: url.searchParams.get('code_challenge') ?? '',
     redirectUri: url.searchParams.get('redirect_uri') ?? '',
     email: signInEmail,
+    emailVerified: signInEmailVerified,
   });
   const back = new URL(url.searchParams.get('redirect_uri') ?? '');
   back.searchParams.set('code', code);
@@ -136,7 +138,9 @@ async function signIn() {
   assert.ok(state, '/auth/login set no state cookie');
   const back = approve(String(login.headers.location ?? ''));
   assert.equal(back.host, publicHost, 'redirect_uri is under the public name');
-  return get(`${back.pathname}${back.search}`, { ...nav, cookie: state });
+  // Returning from an OIDC provider on another origin is a cross-site top-level
+  // navigation: exercises patch-dsh-fence.mjs together with dsh-oidc-login.
+  return get(`${back.pathname}${back.search}`, { ...nav, 'sec-fetch-site': 'cross-site', cookie: state });
 }
 
 await new Promise((resolve) => provider.listen(providerPort, '127.0.0.1', resolve));
@@ -170,6 +174,14 @@ try {
   assert.equal(cookie(refused, 'dsh-oidc-', 'dsh-oidc-state='), undefined, 'a non-allowed e-mail got a session');
   ok('an e-mail outside DSH_OIDC_ALLOWED_EMAILS is refused (403, no session)');
 
+  // An allowed e-mail whose provider marks email_verified=false is refused.
+  signInEmailVerified = false;
+  const unverified = await signIn();
+  signInEmailVerified = true;
+  assert.equal(unverified.status, 403, `an unverified e-mail gave ${unverified.status}`);
+  assert.equal(cookie(unverified, 'dsh-oidc-', 'dsh-oidc-state='), undefined, 'an unverified e-mail got a session');
+  ok('an e-mail with email_verified=false is refused (403, no session)');
+
   if (superagent) {
     // The panel API answers only an owner, same-origin, on a host it trusts:
     // here the public name, as behind a reverse proxy.
@@ -190,6 +202,19 @@ try {
     );
     ok('Superagent panel: the OIDC session is an owner on the trusted host (200, paused); no session 401, foreign Origin or Host 403');
   }
+
+  // /auth/logout clears the browser's OIDC session cookie: that very cookie
+  // (by name) set empty with Max-Age=0. Another cookie expiring, such as the
+  // state cookie or dsh's own, does not count.
+  const logout = await get('/auth/logout', { ...nav, cookie: session });
+  assert.ok(logout.status === 302 || logout.status === 303 || logout.status === 200, `/auth/logout gave ${logout.status}`);
+  const sessionName = session.slice(0, session.indexOf('='));
+  const cleared = [logout.headers['set-cookie'] ?? []].flat().some((c) => {
+    const [pair = '', ...attributes] = c.split(';').map((part) => part.trim());
+    return pair === `${sessionName}=` && attributes.some((a) => /^Max-Age=0$/iu.test(a));
+  });
+  assert.ok(cleared, `/auth/logout did not clear the session cookie ${sessionName}: ${JSON.stringify(logout.headers['set-cookie'])}`);
+  ok('/auth/logout clears the OIDC session cookie');
 } finally {
   provider.close();
 }

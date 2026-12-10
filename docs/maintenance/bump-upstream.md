@@ -54,7 +54,7 @@ assertions share this step, each with its own message: `bwrap` missing from
 `PATH`, `bwrap` setuid, or `bwrap` not executable by the runtime user `node`
 (e.g. a root-only mode).
 
-These only run for `VARIANT=bwrap`.
+These only run for `VARIANT=bwrap` and `VARIANT=superagent`.
 
 - Check the `BASE_BWRAP` tag really ends in `-bwrap.<M>`.
 - If upstream stopped publishing `-bwrap.N` tags (or folded bwrap into the

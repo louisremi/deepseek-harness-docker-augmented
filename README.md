@@ -176,6 +176,7 @@ _Debian packages_ (apt; the browser needs the emoji font):
 | `redis-cli` | Redis client |
 | `sqlite3` | SQLite client |
 | `mysql`, `mysqldump` | MySQL clients (Debian's MariaDB) |
+| `docker`, `docker-compose` | Docker CLI plus `docker compose` and `docker buildx` plugins (client only, no daemon; see [Running Docker containers from the Harness with Sysbox](docs/sysbox-docker.md)) |
 | `pkg-config` | Build-time library discovery |
 
 _Release binaries_, sha256-pinned per architecture:
@@ -331,7 +332,11 @@ modified. The superagent image **refuses to start** on a home whose existing
 `web` profile does not enable the plugin (even with `DSH_AUGMENTED_SEED=0`):
 that is another Harness's home, such as your personal one mounted by
 mistake, and the Superagent's Executors would run next to its credentials.
-The log says how to enable the plugin in that profile if you mean to. If
+The log says how to enable the plugin in that profile if you mean to. It
+also refuses to seed its profile into a home that has no `web` profile and
+no Superagent state but already holds another Harness's data (credentials,
+`gh`/`glab` tokens, sessions, other profiles or a pnpm store); with
+`DSH_AUGMENTED_SEED=0` it seeds nothing, so that check is skipped. If
 the defaults or declarative settings cannot be written or validated (a
 read-only volume or invalid variable), the container **stops** rather than
 start the Superagent with its own defaults; fix the volume or configuration,
@@ -352,8 +357,9 @@ loads it into the personal Harness.
 
 ```bash
 cp .env.superagent.example .env.superagent && $EDITOR .env.superagent
+# Hosts WITH Landlock (add -f compose.bwrap.yaml before compose.superagent.yaml on hosts without Landlock):
 docker compose --env-file .env.superagent \
-  -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+  -f compose.yaml -f compose.superagent.yaml up -d
 ```
 
 Four settings cover a complete zero-UI GitHub deployment:
@@ -418,24 +424,87 @@ provider row and reference it in `DSH_SUPERAGENT_EVAL_MODEL` /
 If you prefer manual interactive setup instead of declarative env vars:
 
 ```bash
-DSH_PORT=3082 DSH_DESKTOP_PORT=6082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
-  docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+# Hosts WITH Landlock (recommended: keeps Docker's default seccomp, AppArmor
+# and /proc masking active against prompt-injected Executors):
+DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+  docker compose -f compose.yaml -f compose.superagent.yaml up -d
 docker compose -p dsh-superagent exec deepseek-harness gh auth login   # as the agent's GitHub account
+
+# Hosts WITHOUT Landlock (e.g. Unraid): add compose.bwrap.yaml BEFORE compose.superagent.yaml:
+DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+  docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml up -d
+
+# Public repositories (optional): also restrict outbound traffic through an
+# allowlisting Squid proxy on an internal Docker network (the panel stays on
+# 127.0.0.1:${DSH_PORT}, published by a small forwarder, `ingress`):
+DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
+  docker compose -f compose.yaml -f compose.superagent.yaml \
+    -f compose.superagent-egress.yaml up -d
 ```
 
 [compose.superagent.yaml](compose.superagent.yaml) selects the `superagent`
-tag and sets `DSH_SUPERAGENT_PUBLIC_PORT` to `DSH_PORT`; set
-`DSH_SUPERAGENT_TRUSTED_HOSTS` (and `--trusted-host`, see
-[Behind a reverse proxy](#behind-a-reverse-proxy-or-with-the-desktop-off)) for
-a proxy name. It is a **separate project with its own volumes**: the overlay
+tag, switches off the desktop/noVNC/Chromium CDP stack by default
+(`DSH_DESKTOP_ENABLED=0`, web-only healthcheck, no port `6080`), bounds CPU and
+memory (`DSH_SUPERAGENT_CPUS=2`, `DSH_SUPERAGENT_MEM_LIMIT=4g`), and sets
+`DSH_SUPERAGENT_PUBLIC_PORT` to `DSH_PORT`; set `DSH_SUPERAGENT_TRUSTED_HOSTS`
+(and `--trusted-host`, see [Behind a reverse proxy](#behind-a-reverse-proxy-or-with-the-desktop-off))
+for a proxy name. It is a **separate project with its own volumes**: the overlay
 names the project `dsh-superagent` and mounts `dsh-superagent-home` and
 `DSH_SUPERAGENT_WORKSPACE` (default: the `dsh-superagent-workspace` volume)
 in place of `compose.yaml`'s home and `DSH_WORKSPACE`, so it can neither
-replace your personal Harness nor see its home or workspace. Its Executors
-work with `danger-full-access` inside the container on requests from other
-people's issues: point `DSH_SUPERAGENT_WORKSPACE` at the one project they
-work on, never at a Docker socket or your home. One instance serves one
-repository.
+replace your personal Harness nor see its home or workspace.
+
+**Prompt-injection threat model & hardening.** Anyone who can open an issue,
+comment, or submit a PR to the watched repository can inject prompts into the
+Router and Executor sessions. Because the prototype's Executors currently run
+with `danger-full-access` as the same `node` user that owns `$DSH_HOME`,
+**assume a prompt injection can read and write everything inside the container**:
+`$DSH_HOME/gh/hosts.yml` (the agent's GitHub token), `$DSH_HOME/.credentials.yaml`
+(model API keys and the dsh session secret), `$DSH_HOME/state/superagent/orchestrator.sqlite`
+(Policies, Sources, pause/eval state), `$DSH_HOME/profiles/web/`, and
+`$DSH_HOME/AGENTS.md`. Treat the entire Superagent container and its volumes as
+a single-repository, disposable blast radius:
+
+- **Omit `compose.bwrap.yaml` on Landlock-capable hosts.** The single
+  `superagent` image works without `compose.bwrap.yaml`; keeping Docker's
+  default seccomp, AppArmor and `/proc` masking closes the user-namespace
+  kernel attack surface.
+- **Keep `DSH_DESKTOP_ENABLED=0`.** Leaves unauthenticated Chromium CDP
+  (`:9222`) and noVNC (`:6080`) stopped.
+- **Use a dedicated, least-privilege GitHub account/token** scoped strictly to
+  the single target repository (no org/admin/workflow scopes), with branch
+  protection and required human review on `main`.
+- **Restrict outbound network egress** for public repositories using
+  [compose.superagent-egress.yaml](compose.superagent-egress.yaml) and
+  [superagent/egress-allowlist.txt](superagent/egress-allowlist.txt) (blocks
+  arbitrary internet exfiltration, LAN RFC1918, cloud metadata
+  `169.254.169.254`, and Tailscale CGNAT `100.64.0.0/10`; also direct DNS).
+  Docker publishes no port for a container that is only on an internal
+  network, so the overlay's `ingress` service (a TCP forwarder run by the same
+  image) publishes `127.0.0.1:${DSH_PORT}` and relays it to the Harness; the
+  desktop port is not forwarded. `scripts/smoke-egress.sh` tests the whole
+  overlay in CI. Never place a
+  container holding `/var/run/docker.sock` (such as `tsdproxy`) on the
+  Superagent's network without isolating its admin interface.
+- **Mount only the target project** (`DSH_SUPERAGENT_WORKSPACE`), never a
+  Docker socket, personal home directory, or unrelated repos. One instance
+  serves one repository. Deeper per-ticket privilege separation (e.g., running
+  `pr-review` or Workers under a restricted sandbox separate from
+  `orchestrator.sqlite` and `gh` tokens) is tracked in the
+  `dsh-superagent-prototype` fork.
+
+**Running Docker containers inside tests (Sysbox):** if the repository's test
+suite spins up disposable containers (for example `postgres:16-alpine`), add
+[compose.dind-sysbox.yaml](compose.dind-sysbox.yaml) and then
+[compose.dind-sysbox.superagent.yaml](compose.dind-sysbox.superagent.yaml) to
+the command above. This gives the agents an unprivileged `docker:27-dind`
+sidecar run by [Nestybox Sysbox](https://github.com/nestybox/sysbox) (no
+`--privileged`, no host `/var/run/docker.sock`; the Harness home is never
+mounted into it). It works with every variant, but read its security model
+first: every session that can run `docker` gets root over the workspace. The
+guide is [docs/sysbox-docker.md](docs/sysbox-docker.md): prerequisites (Sysbox
+CE ≥ v0.7.1, Linux ≥ 5.19, `ext4`/`xfs`), Unraid, verification, resource
+limits.
 
 ## Scratch files and `/tmp`
 

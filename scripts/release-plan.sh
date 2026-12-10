@@ -42,7 +42,15 @@ dockerfile_at() {
   if [[ -z "${rev}" ]]; then cat "${root}/Dockerfile"; else git -C "${root}" show "${rev}:Dockerfile"; fi
 }
 
-base_lines() { dockerfile_at "${1:-}" | grep -E '^ARG BASE_(DEFAULT|BWRAP|UNGOOGLED)=' | LC_ALL=C sort || true; }
+base_lines() {
+  local bases=() v b pat
+  for v in "${VARIANTS[@]}"; do
+    b="${VARIANT_BASE[${v}]^^}"
+    [[ " ${bases[*]} " == *" ${b} "* ]] || bases+=("${b}")
+  done
+  pat="$(IFS='|'; printf '%s' "${bases[*]}")"
+  dockerfile_at "${1:-}" | grep -E "^ARG BASE_(${pat})=" | LC_ALL=C sort || true
+}
 
 upstream_tag() {
   local rev="${1:-}" variant="${2:-default}" line tag base
@@ -134,7 +142,7 @@ tag_free() {
   local tag="${1:?tag}" repo="${2:-${IMAGE_REPO}}" rows _v t _m code
   rows="$(variant_tags "${tag}")" || exit 1
   while read -r _v t _m; do
-    code="$(curl --silent --retry 3 --output /dev/null --write-out '%{http_code}' \
+    code="$(curl --silent --retry 3 --retry-all-errors --max-time 30 --output /dev/null --write-out '%{http_code}' \
       "${hub}/v2/repositories/${repo}/tags/${t}" || true)"
     case "${code}" in
       404) ;;

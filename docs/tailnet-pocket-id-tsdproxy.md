@@ -38,9 +38,9 @@ names `dsh` and `auth` are the defaults; `TSDPROXY_DSH_NAME` and
 - **tsdproxy holds the Docker socket**, which is root-equivalent on the host:
   run this on a host you trust tsdproxy with, and keep its image pinned (the
   overlay pins `2.3.4` by digest; Renovate keeps it on 2.x). Its dashboard is
-  not published; note that tsdproxy enables unauthenticated local admin access
-  by itself when it runs in Docker, and that other containers on the same
-  compose network can reach port 8080 of the `tsdproxy` container.
+  not published and [tsdproxy/tsdproxy.yaml](../tsdproxy/tsdproxy.yaml) binds
+  port 8080 to `127.0.0.1` so other containers on the same compose network
+  cannot reach tsdproxy's unauthenticated local admin interface.
 
 ## Prerequisites
 
