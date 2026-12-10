@@ -663,6 +663,7 @@ if (( online )); then
   pocket_id_registry_pin() {
     local ref tag digest repo token remote
     ref="$(yq '.services.pocket-id.image' compose.pocket-id.yaml)"
+    [[ "${ref}" == *@sha256:* ]] || { echo "  invalid pocket-id image ref: '${ref}'" >&2; return 1; }
     tag="${ref%%@*}"; tag="${tag##*:}"
     digest="${ref##*@}"
     repo="pocket-id/pocket-id"
@@ -672,9 +673,13 @@ if (( online )); then
       -H 'Accept: application/vnd.oci.image.index.v1+json' \
       "https://ghcr.io/v2/${repo}/manifests/${tag}" \
       | tr -d '\r' | sed -n 's/^[Dd]ocker-[Cc]ontent-[Dd]igest: //p')"
-    [[ "${remote}" == "${digest}" ]] || { echo "  ${tag} is ${remote:-unknown}, pinned ${digest}" >&2; return 1; }
+    [[ -n "${digest}" && "${remote}" == "${digest}" ]] || { echo "  ${tag} is ${remote:-unknown}, pinned ${digest:-missing}" >&2; return 1; }
   }
-  check "pocket-id:<tag> still resolves to the pinned digest" pocket_id_registry_pin
+  if command -v yq >/dev/null 2>&1; then
+    check "pocket-id:<tag> still resolves to the pinned digest" pocket_id_registry_pin
+  else
+    skip_or_strict "yq not installed (Pocket ID registry pin check)"
+  fi
 
   step "cross-site page-load patch against the pinned dsh"
   # The build runs the same test on the base image's file; this catches an

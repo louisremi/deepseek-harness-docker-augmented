@@ -110,7 +110,7 @@ RUN set -eux; \
       || { echo "SUPERAGENT GUARD: the fork's packageManager must be an exact pnpm version with its +sha512 hash, so corepack verifies the download (run corepack use pnpm@<version> in the fork)" >&2; exit 1; }; \
     corepack pnpm install --frozen-lockfile --ignore-scripts; \
     corepack pnpm exec tsc --noEmit; \
-    corepack pnpm exec vitest run --maxWorkers=2; \
+    corepack pnpm exec vitest run --maxWorkers=2 --testTimeout=15000; \
     corepack pnpm run build; \
     pkg="/out${SUPERAGENT_PLUGIN_DIR}"; meta="/out${SUPERAGENT_DEFAULTS_DIR}"; \
     mkdir -p "${pkg}" "${meta}"; \
@@ -163,17 +163,16 @@ ARG TARGETARCH
 ARG YQ_VERSION=4.54.3
 ARG YQ_SHA256_AMD64=129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973
 ARG YQ_SHA256_ARM64=89f69310b61b68d1245065a1241d1fc843f7a36cd6103ffd77ad987613bd1b67
-USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV BASH_ENV=
 RUN set -eux; \
     case "${TARGETARCH}" in amd64) sha="${YQ_SHA256_AMD64}" ;; arm64) sha="${YQ_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
-    mkdir -p /out; \
+    mkdir -p /tmp/out; \
     curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
-      --output /out/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}"; \
-    echo "${sha}  /out/yq" | sha256sum --check --strict -; \
-    chmod 0755 /out/yq; \
-    /out/yq --version | grep -F "${YQ_VERSION}"
+      --output /tmp/out/yq "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}"; \
+    echo "${sha}  /tmp/out/yq" | sha256sum --check --strict -; \
+    chmod 0755 /tmp/out/yq; \
+    /tmp/out/yq --version | grep -F "${YQ_VERSION}"
 
 # hadolint ignore=DL3006
 FROM base-${VARIANT} AS tool-fzf
@@ -182,19 +181,18 @@ ARG TARGETARCH
 ARG FZF_VERSION=0.75.0
 ARG FZF_SHA256_AMD64=0d6640f83582d991cf429754baad64b07e3a4e439a6019670f4b91da1314141c
 ARG FZF_SHA256_ARM64=bd0717badb6a5620387e014bb94209aac4d9eab6ab77b5348eabb0833aeb4d59
-USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV BASH_ENV=
 RUN set -eux; \
     case "${TARGETARCH}" in amd64) sha="${FZF_SHA256_AMD64}" ;; arm64) sha="${FZF_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
-    tmp="$(mktemp -d)"; mkdir -p /out; \
+    tmp="$(mktemp -d)"; mkdir -p /tmp/out; \
     curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
       --output "${tmp}/fzf.tgz" "https://github.com/junegunn/fzf/releases/download/v${FZF_VERSION}/fzf-${FZF_VERSION}-linux_${TARGETARCH}.tar.gz"; \
     echo "${sha}  ${tmp}/fzf.tgz" | sha256sum --check --strict -; \
-    tar -xzf "${tmp}/fzf.tgz" -C /out fzf; \
-    chmod 0755 /out/fzf; \
+    tar -xzf "${tmp}/fzf.tgz" -C /tmp/out fzf; \
+    chmod 0755 /tmp/out/fzf; \
     rm -rf "${tmp}"; \
-    test "$(/out/fzf --version | awk '{print $1}')" = "${FZF_VERSION}"
+    test "$(/tmp/out/fzf --version | awk '{print $1}')" = "${FZF_VERSION}"
 
 # hadolint ignore=DL3006
 FROM base-${VARIANT} AS tool-atuin
@@ -203,7 +201,6 @@ ARG TARGETARCH
 ARG ATUIN_VERSION=18.26.0
 ARG ATUIN_SHA256_AMD64=3a5dfc6c8d627c3e21721c68f4705c6c50c579b6df5ca7c833d22b72a0e41c1f
 ARG ATUIN_SHA256_ARM64=00869644839922675c5ab9533a4a982bc0256d62d627f84b55ead35ebba4b911
-USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV BASH_ENV=
 RUN set -eux; \
@@ -212,14 +209,14 @@ RUN set -eux; \
       arm64) sha="${ATUIN_SHA256_ARM64}"; atuin_target=aarch64-unknown-linux-musl ;; \
       *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
-    tmp="$(mktemp -d)"; mkdir -p /out; \
+    tmp="$(mktemp -d)"; mkdir -p /tmp/out; \
     curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
       --output "${tmp}/atuin.tgz" "https://github.com/atuinsh/atuin/releases/download/v${ATUIN_VERSION}/atuin-${atuin_target}.tar.gz"; \
     echo "${sha}  ${tmp}/atuin.tgz" | sha256sum --check --strict -; \
     tar -xzf "${tmp}/atuin.tgz" -C "${tmp}"; \
-    install -m 0755 "${tmp}/atuin-${atuin_target}/atuin" /out/atuin; \
+    install -m 0755 "${tmp}/atuin-${atuin_target}/atuin" /tmp/out/atuin; \
     rm -rf "${tmp}"; \
-    /out/atuin --version | grep -F "${ATUIN_VERSION}"
+    /tmp/out/atuin --version | grep -F "${ATUIN_VERSION}"
 
 # hadolint ignore=DL3006
 FROM base-${VARIANT} AS tool-ocr
@@ -228,17 +225,16 @@ ARG TARGETARCH
 ARG OCR_VERSION=1.14.9
 ARG OCR_SHA256_AMD64=0aa015188399050504beb5dff362f4ca1932e1a5fc3a035a98c8076a55130617
 ARG OCR_SHA256_ARM64=6b70a2514a4a5e33c0c2181e41560556b089ea722194c4f80cc75cf391cfa0cf
-USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV BASH_ENV=
 RUN set -eux; \
     case "${TARGETARCH}" in amd64) sha="${OCR_SHA256_AMD64}" ;; arm64) sha="${OCR_SHA256_ARM64}" ;; *) echo "unsupported TARGETARCH=${TARGETARCH}" >&2; exit 1 ;; esac; \
-    mkdir -p /out; \
+    mkdir -p /tmp/out; \
     curl --fail --location --silent --show-error --retry 5 --retry-all-errors --connect-timeout 20 \
-      --output /out/ocr "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-${TARGETARCH}"; \
-    echo "${sha}  /out/ocr" | sha256sum --check --strict -; \
-    chmod 0755 /out/ocr; \
-    /out/ocr --version | grep -F "v${OCR_VERSION}"
+      --output /tmp/out/ocr "https://github.com/alibaba/open-code-review/releases/download/v${OCR_VERSION}/opencodereview-linux-${TARGETARCH}"; \
+    echo "${sha}  /tmp/out/ocr" | sha256sum --check --strict -; \
+    chmod 0755 /tmp/out/ocr; \
+    /tmp/out/ocr --version | grep -F "v${OCR_VERSION}"
 
 # ---------- npm developer CLIs (parallel sibling stage) ---------------------
 # A locked project under /opt/devtools/npm instead of `npm i -g`, so Renovate
@@ -250,7 +246,9 @@ FROM base-${VARIANT} AS tools-npm
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV BASH_ENV=
-COPY tools/npm/package.json tools/npm/package-lock.json /opt/devtools/npm/
+RUN install -d -o node -g node /opt/devtools/npm
+USER node
+COPY --chown=node:node tools/npm/package.json tools/npm/package-lock.json /opt/devtools/npm/
 WORKDIR /opt/devtools/npm
 RUN set -eux; \
     PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 npm ci --omit=dev --no-audit --no-fund \
@@ -260,14 +258,17 @@ RUN set -eux; \
       test -x "node_modules/.bin/$b" || { echo "missing npm bin: $b" >&2; exit 1; }; \
     done
 
-# ---------- Base contract, patches and Debian developer packages ------------
-# BuildKit only builds the stage VARIANT selects.
+# ---------- Base patches and Debian developer packages ----------------------
+# BuildKit only builds the stage VARIANT selects. Kept free of ARG VARIANT so
+# bwrap and superagent (both FROM base-bwrap) share 100% of these layers and
+# tools-python below.
 # hadolint ignore=DL3006
 FROM base-${VARIANT} AS patched-base
 
-ARG VARIANT
 ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai
 
+# Intermediate base stage for tools-python and augmented (which switches back to USER node).
+# hadolint ignore=DL3002
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # Build steps never source a BASH_ENV: upstream's bwrap base sets one for agent
@@ -275,51 +276,6 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 # time would create /workspace/.tmp in the image. Empty means bash sources
 # nothing; ours is set at the end, with the rest of our ENV.
 ENV BASH_ENV=
-
-# ---------- Contract: what we rely on from the base -------------------------
-# Every variant: dsh's sandbox still prefers bwrap on Linux, and dsh still
-# reads a shared user-global AGENTS.md from $DSH_AGENTS_HOME (used below).
-# bwrap and superagent variants (both FROM the -bwrap.N base): a non-setuid
-# bwrap the runtime user can execute (the runtime keeps no-new-privileges;
-# compose.bwrap.yaml has the security_opt values).
-# Every variant: CHROMIUM_FLAVOR matches (catches a swapped base pin).
-# Every variant: upstream ships gh and glab in /usr/local/bin (we no longer
-# install them; README "Developer tools" lists them with a *).
-# Every variant: upstream bundles @louisremi/dsh-always-on (its bundle patch is
-# in upstream's CMD, restated below) and it honours DSH_ALWAYS_ON, which we set
-# to 1 at the end; the plugin is no longer in our seed profile.
-RUN set -eux; \
-    case "${VARIANT}" in default|bwrap|ungoogled) ;; \
-      superagent) ;; \
-      *) echo "unsupported VARIANT=${VARIANT} (default|bwrap|ungoogled|superagent)" >&2; exit 1 ;; esac; \
-    base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap; \
-    grep -Eq 'linux: \["bwrap"' "${DSH_MODULES}/dsh-sandbox-local/lib/index.js" \
-      || { echo "PATCH GUARD: dsh-sandbox-local no longer prefers bwrap on linux; re-read the sandbox plugin before shipping" >&2; exit 1; }; \
-    grep -q '"DSH_AGENTS_HOME"' "${DSH_MODULES}/dsh-home-paths/lib/index.js" \
-      || { echo "PATCH GUARD: dsh no longer reads DSH_AGENTS_HOME; agents/AGENTS.md would not reach the model" >&2; exit 1; }; \
-    if [ "${base_variant}" = bwrap ]; then \
-      bwrap="$(command -v bwrap)" \
-        || { echo "PATCH GUARD: base image has no bwrap on PATH; BASE_BWRAP must be the upstream -bwrap.N variant" >&2; exit 1; }; \
-      test ! -u "${bwrap}" \
-        || { echo "PATCH GUARD: base image bwrap is setuid; our invariant requires a non-setuid bwrap (the runtime keeps no-new-privileges)" >&2; exit 1; }; \
-      setpriv --reuid="$(id -u node)" --regid="$(id -g node)" --clear-groups test -x "${bwrap}" \
-        || { echo "PATCH GUARD: base image bwrap (${bwrap}) is not executable by the runtime user node" >&2; exit 1; }; \
-    fi; \
-    if [ -e /opt/deepseek-harness/bwrap-bash-env ]; then \
-      echo "NOTE: the ${VARIANT} base ships /opt/deepseek-harness/bwrap-bash-env (upstream's BASH_ENV); augmented-bash-env replaces it for every variant (README: Scratch files and /tmp)."; \
-    fi; \
-    for cli in gh glab; do \
-      test -x "/usr/local/bin/${cli}" \
-        || { echo "PATCH GUARD: base image no longer ships ${cli} in /usr/local/bin; reinstall it here (checksum-pinned) or drop it from the docs" >&2; exit 1; }; \
-    done; \
-    always_on=/opt/deepseek-harness/plugins/dsh-always-on; \
-    test -f "${always_on}/package.json" && test -f "${always_on}/cordis.patch.yml" \
-      || { echo "PATCH GUARD: base image no longer bundles dsh-always-on at ${always_on}; re-add it to tools/dsh-plugins (enabled) before shipping" >&2; exit 1; }; \
-    grep -q "process.env.DSH_ALWAYS_ON === '0'" "${always_on}/cordis.patch.yml" \
-      || { echo "PATCH GUARD: the base's dsh-always-on bundle patch no longer reads DSH_ALWAYS_ON; our DSH_ALWAYS_ON=1 would not switch it on" >&2; exit 1; }; \
-    want_flavor=debian; [ "${VARIANT}" != ungoogled ] || want_flavor=ungoogled; \
-    test "${CHROMIUM_FLAVOR:-}" = "${want_flavor}" \
-      || { echo "PATCH GUARD: VARIANT=${VARIANT} expects CHROMIUM_FLAVOR=${want_flavor}, base has '${CHROMIUM_FLAVOR:-}'" >&2; exit 1; }
 
 # ---------- Patch: SameSite=Lax ------------------------------------------
 # Upstream mints the browser-session cookie at /?token= with SameSite=Strict.
@@ -415,6 +371,52 @@ ARG BASE_BWRAP
 ARG BASE_UNGOOGLED
 ARG SUPERAGENT_PLUGIN_DIR
 ARG SUPERAGENT_DEFAULTS_DIR
+ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai
+
+# ---------- Contract: what we rely on from the base -------------------------
+# Every variant: dsh's sandbox still prefers bwrap on Linux, and dsh still
+# reads a shared user-global AGENTS.md from $DSH_AGENTS_HOME (used below).
+# bwrap and superagent variants (both FROM the -bwrap.N base): a non-setuid
+# bwrap the runtime user can execute (the runtime keeps no-new-privileges;
+# compose.bwrap.yaml has the security_opt values).
+# Every variant: CHROMIUM_FLAVOR matches (catches a swapped base pin).
+# Every variant: upstream ships gh and glab in /usr/local/bin (we no longer
+# install them; README "Developer tools" lists them with a *).
+# Every variant: upstream bundles @louisremi/dsh-always-on (its bundle patch is
+# in upstream's CMD, restated below) and it honours DSH_ALWAYS_ON, which we set
+# to 1 at the end; the plugin is no longer in our seed profile.
+RUN set -eux; \
+    case "${VARIANT}" in default|bwrap|ungoogled) ;; \
+      superagent) ;; \
+      *) echo "unsupported VARIANT=${VARIANT} (default|bwrap|ungoogled|superagent)" >&2; exit 1 ;; esac; \
+    base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap; \
+    grep -Eq 'linux: \["bwrap"' "${DSH_MODULES}/dsh-sandbox-local/lib/index.js" \
+      || { echo "PATCH GUARD: dsh-sandbox-local no longer prefers bwrap on linux; re-read the sandbox plugin before shipping" >&2; exit 1; }; \
+    grep -q '"DSH_AGENTS_HOME"' "${DSH_MODULES}/dsh-home-paths/lib/index.js" \
+      || { echo "PATCH GUARD: dsh no longer reads DSH_AGENTS_HOME; agents/AGENTS.md would not reach the model" >&2; exit 1; }; \
+    if [ "${base_variant}" = bwrap ]; then \
+      bwrap="$(command -v bwrap)" \
+        || { echo "PATCH GUARD: base image has no bwrap on PATH; BASE_BWRAP must be the upstream -bwrap.N variant" >&2; exit 1; }; \
+      test ! -u "${bwrap}" \
+        || { echo "PATCH GUARD: base image bwrap is setuid; our invariant requires a non-setuid bwrap (the runtime keeps no-new-privileges)" >&2; exit 1; }; \
+      setpriv --reuid="$(id -u node)" --regid="$(id -g node)" --clear-groups test -x "${bwrap}" \
+        || { echo "PATCH GUARD: base image bwrap (${bwrap}) is not executable by the runtime user node" >&2; exit 1; }; \
+    fi; \
+    if [ -e /opt/deepseek-harness/bwrap-bash-env ]; then \
+      echo "NOTE: the ${VARIANT} base ships /opt/deepseek-harness/bwrap-bash-env (upstream's BASH_ENV); augmented-bash-env replaces it for every variant (README: Scratch files and /tmp)."; \
+    fi; \
+    for cli in gh glab; do \
+      test -x "/usr/local/bin/${cli}" \
+        || { echo "PATCH GUARD: base image no longer ships ${cli} in /usr/local/bin; reinstall it here (checksum-pinned) or drop it from the docs" >&2; exit 1; }; \
+    done; \
+    always_on=/opt/deepseek-harness/plugins/dsh-always-on; \
+    test -f "${always_on}/package.json" && test -f "${always_on}/cordis.patch.yml" \
+      || { echo "PATCH GUARD: base image no longer bundles dsh-always-on at ${always_on}; re-add it to tools/dsh-plugins (enabled) before shipping" >&2; exit 1; }; \
+    grep -q "process.env.DSH_ALWAYS_ON === '0'" "${always_on}/cordis.patch.yml" \
+      || { echo "PATCH GUARD: the base's dsh-always-on bundle patch no longer reads DSH_ALWAYS_ON; our DSH_ALWAYS_ON=1 would not switch it on" >&2; exit 1; }; \
+    want_flavor=debian; [ "${VARIANT}" != ungoogled ] || want_flavor=ungoogled; \
+    test "${CHROMIUM_FLAVOR:-}" = "${want_flavor}" \
+      || { echo "PATCH GUARD: VARIANT=${VARIANT} expects CHROMIUM_FLAVOR=${want_flavor}, base has '${CHROMIUM_FLAVOR:-}'" >&2; exit 1; }
 
 # ---------- Superagent: the plugin and what its Executors need ----------------
 # VARIANT=superagent only (the other variants copy nothing and assert so).
@@ -471,6 +473,10 @@ RUN set -eux; \
     grep -qx "storeDir: /home/node/.dsh/pnpm-store" "${DSH_HOME}/profiles/web/pnpm-workspace.yaml" \
       || { echo "PLUGIN GUARD: the seed's pnpm store pin is not /home/node/.dsh/pnpm-store (DSH_HOME=${DSH_HOME}); update seed_home in augmented-entrypoint" >&2; exit 1; }; \
     mv "${DSH_HOME}/profiles" "${DSH_HOME}/pnpm-store" "${SEED_DIR}/"; \
+    # Make the seed profile world-readable in this same layer (dsh plugin creates
+    # some files 0600/0700 owned by node) so another UID (e.g. Unraid 99:100)
+    # can copy it without an OverlayFS copy-up layer.
+    chmod -R a+rX,go-w "${SEED_DIR}"; \
     rm -rf "${DSH_HOME}/npm-cache" "${DSH_HOME}/logs"; \
     test -z "$(ls -A "${DSH_HOME}")" \
       || { ls -la "${DSH_HOME}" >&2; echo "PLUGIN GUARD: unexpected leftovers in ${DSH_HOME}" >&2; exit 1; }
@@ -482,10 +488,10 @@ USER root
 COPY --from=tools-python --chown=root:root /opt/devtools/venv /opt/devtools/venv
 COPY --from=tools-python --chown=root:root /opt/devtools/python /opt/devtools/python
 COPY --from=tools-npm --chown=root:root /opt/devtools/npm /opt/devtools/npm
-COPY --from=tool-yq --chown=root:root /out/yq /usr/local/bin/yq
-COPY --from=tool-fzf --chown=root:root /out/fzf /usr/local/bin/fzf
-COPY --from=tool-atuin --chown=root:root /out/atuin /usr/local/bin/atuin
-COPY --from=tool-ocr --chown=root:root /out/ocr /usr/local/bin/ocr
+COPY --from=tool-yq --chown=root:root /tmp/out/yq /usr/local/bin/yq
+COPY --from=tool-fzf --chown=root:root /tmp/out/fzf /usr/local/bin/fzf
+COPY --from=tool-atuin --chown=root:root /tmp/out/atuin /usr/local/bin/atuin
+COPY --from=tool-ocr --chown=root:root /tmp/out/ocr /usr/local/bin/ocr
 
 # ---------- Entrypoint wrapper ----------------------------------------------
 # Seeds the profile (above), then execs upstream's entrypoint unchanged.

@@ -48,6 +48,10 @@ relocate_store() {  # relocate_store <profile dir>
   ' "$1" "${seed_home}" "${home}"
 }
 
+current_user() {
+  if _u="$(id -un 2>/dev/null)"; then printf '%s' "${_u}"; else id -u; fi
+}
+
 # Whether the Harness home already holds another Harness's data (credentials,
 # CLI tokens, sessions, profiles or pnpm store) without Superagent state.
 has_foreign_harness_data() {
@@ -98,7 +102,7 @@ elif [ ! -e "${profile}/package.json" ]; then
   else
     # Leave no half-seeded store behind: it would block the next attempt.
     rm -rf "${profile}.augmented-seed.$$" "${home}/pnpm-store"
-    echo "augmented: could not seed ${profile} (is ${home} writable by $(id -un 2>/dev/null || id -u)? see the error above); continuing without the bundled plugins" >&2
+    echo "augmented: could not seed ${profile} (is ${home} writable by $(current_user)? see the error above); continuing without the bundled plugins" >&2
   fi
 else
   # Existing profile: report, never edit.
@@ -154,7 +158,7 @@ if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -e "${superagent_defaults}" ] && [ !
   elif rm -rf "${superagent_state}.augmented-seed.$$" && [ -e "${superagent_state}/orchestrator.sqlite" ]; then
     echo "augmented: ${superagent_state} was created meanwhile; leaving it unchanged" >&2
   else
-    echo "augmented: could not seed ${superagent_state} (is ${home} writable by $(id -un 2>/dev/null || id -u)?); not starting, since dsh-superagent would run with its own defaults (not paused). Fix the volume, or set DSH_AUGMENTED_SEED=0 to start without the defaults." >&2
+    echo "augmented: could not seed ${superagent_state} (is ${home} writable by $(current_user)?); not starting, since dsh-superagent would run with its own defaults (not paused). Fix the volume, or set DSH_AUGMENTED_SEED=0 to start without the defaults." >&2
     exit 1
   fi
 fi

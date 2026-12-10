@@ -24,7 +24,9 @@
 services:
   egress-proxy:
     image: ubuntu/squid:7.2-26.04_stable@sha256:d8e75e1a8f5adec31a0a48876e7e00e73d5bc2da1d11b78b7ad12b4546498733
-    command: ["squid", "-NYCd", "1", "-f", "/etc/squid/squid.conf"]
+    # Bypass Pebble and run Squid directly as the image's non-root _daemon_ user (584792).
+    entrypoint: ["/usr/sbin/squid-gnutls"]
+    command: ["-NYCd", "1", "-f", "/etc/squid/squid.conf"]
     volumes:
       - ./superagent/squid.conf:/etc/squid/squid.conf:ro
       - ./superagent/egress-allowlist.txt:/etc/squid/egress-allowlist.txt:ro
@@ -33,10 +35,10 @@ services:
       - superagent-egress
     read_only: true
     tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=16m
-      - /run:rw,noexec,nosuid,nodev,size=16m
-      - /var/spool/squid:rw,noexec,nosuid,nodev,size=16m
-      - /var/log/squid:rw,noexec,nosuid,nodev,size=16m
+      - /tmp:rw,noexec,nosuid,nodev,size=16m,uid=584792,gid=584792
+      - /run:rw,noexec,nosuid,nodev,size=16m,uid=584792,gid=584792
+      - /var/spool/squid:rw,noexec,nosuid,nodev,size=16m,uid=584792,gid=584792
+      - /var/log/squid:rw,noexec,nosuid,nodev,size=16m,uid=584792,gid=584792
     cap_drop:
       - ALL
     security_opt:
