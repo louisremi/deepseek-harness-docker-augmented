@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Declarative Pocket ID setup for dsh web: create the admin, the OIDC client,
 # its secret and a one-time login link, through Pocket ID's REST API instead of
-# its UI. README: "Optional: sign in with Pocket ID".
+# its UI. Guide: docs/pocket-id.md.
 #
 #   docker compose -f compose.yaml -f compose.pocket-id.yaml run --rm pocket-id-bootstrap
 #

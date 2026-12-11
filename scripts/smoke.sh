@@ -417,7 +417,7 @@ got="$(in_scratch /workspace/ro-parent/child env -u TMPDIR bash -c 'echo "$TMPDI
 in_scratch / sh -c "chmod 0755 /workspace/ro-parent"
 pass "BASH_ENV: symlinked .tmp is refused (not followed), read-only parent directory is skipped"
 
-# The README's recipe for users with their own BASH_ENV ("source ours from it",
+# docs/install.md's recipe for users with their own BASH_ENV ("source ours from it",
 # "make your file safe under set -u"), exercised as written: an own file that
 # reads an unset variable with ${VAR:-} and then sources ours must still give
 # TMPDIR=<project>/.tmp under `bash -euo pipefail`, with that variable unset.
@@ -437,7 +437,7 @@ for own in safe bare; do
     bare) [[ "${got}" != "${proj}/.tmp" ]] || fail "the bare-expansion control got TMPDIR, so the set -u check above proves nothing" ;;
   esac
 done
-pass "own BASH_ENV that sources ours: TMPDIR=<project>/.tmp under bash -euo pipefail with an unset variable in play (README recipe)"
+pass "own BASH_ENV that sources ours: TMPDIR=<project>/.tmp under bash -euo pipefail with an unset variable in play (docs/install.md recipe)"
 
 if [[ "${base_variant}" == bwrap ]]; then
   # The cage dsh-sandbox-local builds in workspace-write mode: read-only /,
@@ -600,7 +600,7 @@ in_container "${main}" 'NODE_PATH=/opt/devtools/npm/node_modules node -e "
 "' || fail "Playwright connectOverCDP to http://127.0.0.1:9222 failed under production hardening"
 pass "desktop stack (noVNC :6080, Chromium CDP :9222) ready and Playwright connectOverCDP works"
 
-# The cross-site page-load patch (Dockerfile; README, item 1). A top-level page
+# The cross-site page-load patch (Dockerfile; docs/remote-browser.md). A top-level page
 # load from another site (PWA launch, link from another site) reaches the app;
 # every other cross-site request keeps dsh's 403.
 fence() {  # fence <path> [curl args...]; prints the status code
@@ -1004,7 +1004,7 @@ YAML
   ' || fail "superagent: the clone into a trailing-slash directory is incomplete, or leftovers of an interrupted clone remain"
   pass "superagent: a trailing slash in DSH_SUPERAGENT_REPO_DIR is normalized, and leftovers of an interrupted clone are removed"
 
-  # DSH_AUGMENTED_SEED=0 seeds nothing, as README says to use it: after a
+  # DSH_AUGMENTED_SEED=0 seeds nothing, as docs/install.md says to use it: after a
   # first start that stopped on an invalid setting (and seeded the profile),
   # it skips the declarative settings instead of stopping again.
   noseed_vol="dsh-augmented-smoke-sa-noseed-home-${suffix}"; volumes+=("${noseed_vol}")
@@ -1382,7 +1382,7 @@ wait_ready "${empty}" "${port}"
 logged "${empty}" -q 'augmented: seeded' || fail "entrypoint did not seed an empty (non-volume) Harness home"
 pass "empty bind-mount-like Harness home gets seeded"
 
-# A relocated Harness home (README: DSH_HOME on a volume of your own, e.g.
+# A relocated Harness home (docs/install.md: DSH_HOME on a volume of your own, e.g.
 # for another uid): the seed still boots there, and later `dsh plugin`
 # operations work. That needs the seeded store pin moved to the new home,
 # and, superagent variant, the dsh-superagent link that holds at any depth.
@@ -1410,7 +1410,7 @@ fi
 docker stop --time 60 "${relocated}" >/dev/null
 pass "relocated DSH_HOME: seeded, plugins load, dsh plugin install and add work$([[ "${variant}" != superagent ]] || echo ", dsh-superagent stays linked and served")"
 
-# Running as an unmapped UID (README: Unraid `user: "99:100"`): no /etc/passwd
+# Running as an unmapped UID (docs/install.md: Unraid `user: "99:100"`): no /etc/passwd
 # entry, relocated DSH_HOME, SHELL=/bin/bash. Both entrypoint seeding and
 # BASH_ENV must work cleanly.
 unmapped="dsh-augmented-smoke-uid99-${suffix}"

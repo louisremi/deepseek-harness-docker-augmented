@@ -19,4 +19,4 @@ services:
       # set the host sysctl kernel.apparmor_restrict_unprivileged_userns=0.
       - apparmor=unconfined
     # bwrap gives every tool call a fresh /tmp; the image's BASH_ENV handles
-    # scratch files. Do not set TMPDIR here (README: "Scratch files and /tmp").
+    # scratch files. Do not set TMPDIR here (docs/install.md).

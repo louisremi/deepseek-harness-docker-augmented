@@ -1,5 +1,5 @@
 # Overlay for the superagent variant: our fork of the DSH Super Agent prototype
-# (README: "Superagent variant").
+# (docs/superagent.md).
 #
 # Declarative setup (its own env file, never .env: that one belongs to the
 # personal Harness and the Pocket ID overlay in this directory):
@@ -91,7 +91,7 @@ services:
       # tables, Feishu, or custom prompt sections (env vars override it).
       DSH_SUPERAGENT_SEED_FILE: ${DSH_SUPERAGENT_SEED_FILE:-}
       # Declarative GitHub Source, Policy, Eval, Execution and Prompts (seed-once
-      # on a fresh state/superagent; see .env.superagent.example and README).
+      # on a fresh state/superagent; see .env.superagent.example and docs/superagent.md).
       DSH_SUPERAGENT_GITHUB_REPOSITORY: ${DSH_SUPERAGENT_GITHUB_REPOSITORY:-}
       DSH_SUPERAGENT_GITHUB_CLI: ${DSH_SUPERAGENT_GITHUB_CLI:-}
       DSH_SUPERAGENT_GITHUB_ENABLED: ${DSH_SUPERAGENT_GITHUB_ENABLED:-}

@@ -119,8 +119,10 @@ node scripts/test-dsh-fence.mjs "$TMPDIR/package/lib/index.js"
     cross-site page loads'` line — the step runs under `set -euo pipefail`,
     so leaving it fails the image build with no match;
   - the `patches=` LABEL and the `description=` LABEL in the Dockerfile;
-  - `README.md` (item 1's second half, and the troubleshooting probe that
-    tells a 401 from a 403), `AGENTS.md` (item 1, the Map rows, and the
+  - `docs/remote-browser.md` (the cross-site section and the probe that
+    tells a 401 from a 403; keep the Lax section), the README's "Use it from
+    your phone" bullet, `docs/install.md` ("Behind a reverse proxy" links to
+    the probe), `AGENTS.md` (item 1, the Map rows, and the
     "stays narrow, tested and guarded" invariant), and this file's
     `PATCH GUARD: …dsh-client-connection…` section;
   - issue #238.
@@ -205,7 +207,7 @@ proposes the release.
 - `CMD … differs from upstream's` in smoke: upstream changed its default
   command. Our `ENTRYPOINT` resets it, so copy upstream's new `CMD` into the
   Dockerfile verbatim, and into `start()` in `scripts/smoke.sh`, the
-  `--dump-config` line there and the reverse-proxy `command:` in `README.md`.
+  `--dump-config` line there and the reverse-proxy `command:` in `docs/install.md`.
 - `PATCH GUARD: base image no longer bundles dsh-always-on` or `… no longer
   reads DSH_ALWAYS_ON`: upstream dropped or changed its bundled copy. This
   image ships the plugin on: re-add it to `tools/dsh-plugins/package.json`

@@ -50,7 +50,8 @@ names `dsh` and `auth` are the defaults; `TSDPROXY_DSH_NAME` and
 2. **Docker with Compose ≥ 2.24** (the overlay uses `!reset` and `!override`).
    On Ubuntu: `sudo apt install docker.io docker-compose-v2`.
 3. **Landlock** in the host kernel (`cat /sys/kernel/security/lsm` lists
-   `landlock`). Without it, also add `compose.bwrap.yaml` (see the README).
+   `landlock`). Without it, also add `compose.bwrap.yaml` (see
+   [Hosts without Landlock](install.md#hosts-without-landlock)).
 4. **In the Tailscale admin console:**
    - DNS: **MagicDNS** and **HTTPS Certificates** enabled. tsdproxy needs both
      for `https://<name>.<tailnet>.ts.net`.

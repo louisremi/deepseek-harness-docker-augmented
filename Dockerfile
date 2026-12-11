@@ -13,7 +13,7 @@
 # superagent is the bwrap variant plus our fork of the DSH Super Agent
 # prototype (louisremi/dsh-superagent-prototype, branch `augmented`), built
 # from a pinned, checksummed commit and seeded enabled in the `web` profile
-# with processing paused and every Source off (README "Superagent variant").
+# with processing paused and every Source off (docs/superagent.md).
 #
 # Upstream's -market variant is deliberately not derived: dshmarket ships here
 # as a (disabled) profile plugin instead. On top of each base we add only:
@@ -309,7 +309,7 @@ RUN set -eux; \
 # sign-in provider on another site are all such requests. The patch admits
 # only a top-level GET/HEAD page load (Sec-Fetch-Mode: navigate, Sec-Fetch-Dest:
 # document) outside /api and /connect; the Host and Origin checks and every
-# other cross-site refusal stay (why and what it costs: README, item 1).
+# other cross-site refusal stay (why and what it costs: docs/remote-browser.md).
 # test-dsh-fence.mjs first compares dsh's own fence, unpatched and patched,
 # over ~3.4M requests: the build fails if anything else changes. The patch
 # fails the build if upstream changes a line it relies on.
@@ -420,7 +420,7 @@ RUN set -eux; \
         || { echo "PATCH GUARD: base image bwrap (${bwrap}) is not executable by the runtime user node" >&2; exit 1; }; \
     fi; \
     if [ -e /opt/deepseek-harness/bwrap-bash-env ]; then \
-      echo "NOTE: the ${VARIANT} base ships /opt/deepseek-harness/bwrap-bash-env (upstream's BASH_ENV); augmented-bash-env replaces it for every variant (README: Scratch files and /tmp)."; \
+      echo "NOTE: the ${VARIANT} base ships /opt/deepseek-harness/bwrap-bash-env (upstream's BASH_ENV); augmented-bash-env replaces it for every variant (why: header of scripts/augmented-bash-env)."; \
     fi; \
     for cli in gh glab; do \
       test -x "/usr/local/bin/${cli}" \
@@ -535,7 +535,7 @@ COPY agents/ /opt/deepseek-harness-augmented/agents/
 
 # ---------- Persistent per-project TMPDIR -----------------------------------
 # bash sources $BASH_ENV before every dsh tool call; the script points TMPDIR
-# at <project>/.tmp (why: README "Scratch files and /tmp").
+# at <project>/.tmp (why: the script's header).
 ARG BASH_ENV_SCRIPT=/opt/deepseek-harness-augmented/augmented-bash-env
 COPY scripts/augmented-bash-env ${BASH_ENV_SCRIPT}
 
@@ -551,7 +551,7 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/devto
 # Files-tree management, no "Open in <app>") but ships it off (DSH_ALWAYS_ON=0).
 # This image is for remote browsers, where it is the point: on by default.
 # DSH_ALWAYS_ON=0 at run time restores stock dsh; DSH_ALWAYS_ON_CDN=0 keeps
-# its editor off cdn.jsdelivr.net (README "dsh plugins").
+# its editor off cdn.jsdelivr.net (docs/plugins.md).
 ENV DSH_ALWAYS_ON=1
 
 # ---------- Manifest (drives "publish only when something changed") --------

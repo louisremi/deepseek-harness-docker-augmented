@@ -26,9 +26,9 @@ services:
       # a plain-text editor that never loads Monaco from cdn.jsdelivr.net.
       DSH_ALWAYS_ON: ${DSH_ALWAYS_ON:-1}
       DSH_ALWAYS_ON_CDN: ${DSH_ALWAYS_ON_CDN:-1}
-      # Optional sign-in through an OpenID Connect provider (README: "Optional:
-      # sign in with Pocket ID"; compose.pocket-id.yaml sets these). Empty = the
-      # launch-token link only, as upstream.
+      # Optional sign-in through an OpenID Connect provider (docs/pocket-id.md;
+      # compose.pocket-id.yaml sets these). Empty = the launch-token link only,
+      # as upstream.
       DSH_OIDC_ISSUER: ${DSH_OIDC_ISSUER:-}
       DSH_OIDC_CLIENT_ID: ${DSH_OIDC_CLIENT_ID:-}
       DSH_OIDC_CLIENT_SECRET_FILE: ${DSH_OIDC_CLIENT_SECRET_FILE:-}
@@ -42,7 +42,8 @@ services:
     read_only: true
     tmpfs:
       # Agent scratch files go to $TMPDIR=<project>/.tmp, set by the image's
-      # BASH_ENV. Do not set TMPDIR here (README: "Scratch files and /tmp").
+      # BASH_ENV. Do not set TMPDIR here (docs/install.md: "Your own
+      # BASH_ENV, and TMPDIR").
       - /tmp:rw,noexec,nosuid,nodev,size=512m
     shm_size: "1gb"
     cap_drop:

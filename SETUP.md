@@ -1,7 +1,7 @@
 # Repository setup (one time)
 
 Only needed when setting up this repository, or a fork of it, from scratch.
-Day-to-day use is in [README.md](README.md); development is in
+Day-to-day use is in [README.md](README.md) and [docs/install.md](docs/install.md); development is in
 [AGENTS.md](AGENTS.md).
 
 ## Steps

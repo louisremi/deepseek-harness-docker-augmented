@@ -1,6 +1,6 @@
 // Build-time patch: let a top-level page load from another site through dsh's
 // request-source fence (Dockerfile "Patch: cross-site page loads"; why:
-// README "What's added on top of upstream", item 1).
+// docs/remote-browser.md).
 //
 //   node patch-dsh-fence.mjs <dsh-client-connection/lib/index.js>
 //
