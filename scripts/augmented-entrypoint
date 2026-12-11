@@ -176,7 +176,7 @@ fi
 # home's credentials: refuse to start, and never edit the profile or touch
 # credentials, workspace or state.
 if [ -e "${superagent_defaults}" ] && [ -e "${profile}/package.json" ] && ! superagent_enabled; then
-  echo "augmented: refusing to start: this is the superagent image, but the existing web profile in ${home} does not enable dsh-superagent, so this looks like another Harness's home. Give the superagent its own volume (compose.superagent.yaml does), or use another image variant for this home. To enable the plugin in this profile on purpose: dsh plugin --profile web add --ignore-scripts link:/opt/dsh-superagent, then give it a stateDir in ${profile}/cordis.patch.yml (README: Superagent variant)." >&2
+  echo "augmented: refusing to start: this is the superagent image, but the existing web profile in ${home} does not enable dsh-superagent, so this looks like another Harness's home. Give the superagent its own volume (compose.superagent.yaml does), or use another image variant for this home. To enable the plugin in this profile on purpose: dsh plugin --profile web add --ignore-scripts link:/opt/dsh-superagent, then give it a stateDir in ${profile}/cordis.patch.yml (docs/superagent.md)." >&2
   exit 1
 fi
 

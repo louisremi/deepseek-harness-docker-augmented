@@ -224,7 +224,7 @@ jobs:
         if: env.ENABLED == 'true'
         run: scripts/smoke.sh "${LOCAL_TAG}" "${{ matrix.variant }}"
 
-      # The egress-allowlist overlay as the README runs it: panel reachable
+      # The egress-allowlist overlay as docs/superagent.md runs it: panel reachable
       # through its ingress forwarder, no way out but the allowlisting proxy.
       - name: Smoke test (superagent egress overlay)
         if: env.ENABLED == 'true' && matrix.variant == 'superagent'

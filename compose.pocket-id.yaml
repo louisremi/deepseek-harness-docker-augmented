@@ -1,6 +1,5 @@
 # Optional overlay: sign in to dsh web with Pocket ID (passkeys) instead of the
-# launch-token link, which keeps working. README: "Optional: sign in with
-# Pocket ID".
+# launch-token link, which keeps working. Guide: docs/pocket-id.md.
 #
 # Pocket ID is a self-hosted, OpenID Connect certified provider whose only
 # credential is a passkey: no password, and no e-mail delivery at all (no

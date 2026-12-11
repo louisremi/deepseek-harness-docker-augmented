@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepare a Pocket ID instance that signs the owner in to dsh web
-# (README: "Optional: sign in with Pocket ID").
+# (docs/pocket-id.md).
 #
 #   scripts/pocket-id-setup.sh <dir>
 #

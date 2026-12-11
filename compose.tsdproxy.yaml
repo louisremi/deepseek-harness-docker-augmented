@@ -46,8 +46,8 @@ services:
     # authentication of its own, so it stays on loopback and is never proxied.
     ports: !override
       - "127.0.0.1:${DSH_DESKTOP_PORT:-6080}:6080"
-    # The image's CMD, restated with the public name declared (README: "Behind
-    # a reverse proxy"): without it, dsh answers 403 on every route, sign-in
+    # The image's CMD, restated with the public name declared (docs/install.md:
+    # "Behind a reverse proxy"): without it, dsh answers 403 on every route, sign-in
     # included.
     command:
       - web

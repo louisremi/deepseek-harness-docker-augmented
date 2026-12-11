@@ -2,8 +2,16 @@
 # Per-project TMPDIR for the agent's shell, sourced via BASH_ENV before every
 # dsh tool call (`bash -c`, inside the sandbox). bwrap gives each call a fresh
 # /tmp and only the project is writable, so TMPDIR becomes <project>/.tmp.
-# Why, and what users with their own BASH_ENV must do: README.md, "Scratch
-# files and /tmp".
+# Setting TMPDIR=/workspace/.tmp in compose would not help: inside the cage
+# only the session's project directory is writable. <project>/.tmp persists,
+# works from subdirectories and lives on the workspace mount, so it is not
+# limited by the small noexec /tmp the Landlock sandbox exposes. It must be
+# git-ignored: dsh snapshots every file git does not ignore into the
+# container's /tmp (dsh-workspace-changes-*, a 512 MB tmpfs in compose.yaml)
+# on every turn, and a few GB of scratch files would fill it. Every variant
+# sets this BASH_ENV (upstream's bwrap-bash-env exists only in its bwrap
+# image). What users with their own BASH_ENV must do: docs/install.md, "Your
+# own BASH_ENV, and TMPDIR".
 #
 # Rules:
 # - A TMPDIR that is already a writable directory is left alone.

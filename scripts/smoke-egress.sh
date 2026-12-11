@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Test the egress-allowlist overlay (compose.superagent-egress.yaml) against a
-# built superagent image, as the README runs it:
+# built superagent image, as docs/superagent.md runs it:
 #
 #   scripts/smoke-egress.sh <image>
 #
