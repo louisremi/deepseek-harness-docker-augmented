@@ -59,7 +59,14 @@ connect_code() {  # connect_code <url> [curl args...]
 }
 
 docker tag "${image}" "${local_ref}"
-compose up --detach --quiet-pull >/dev/null 2>&1 || { compose logs >&2 || true; fail "the egress overlay did not start"; }
+# Quiet on success; on failure show compose's own error and each container's
+# state, not only the logs of the containers that did start.
+up_out="$(compose up --detach --quiet-pull 2>&1)" || {
+  printf '%s\n' "${up_out}" >&2
+  compose ps --all >&2 || true
+  compose logs >&2 || true
+  fail "the egress overlay did not start"
+}
 
 # 1. Ingress: the panel on the host's loopback, through the forwarder.
 status=000
