@@ -12,8 +12,6 @@ It adds file handling for remote browsers, a full developer toolbox, curated
 plugins and passkey sign-in, changes upstream only where it has to, and
 rebuilds itself whenever upstream, a tool or a plugin releases.
 
-<!-- TODO: a screenshot or short GIF of the Harness running as a PWA on a phone. -->
-
 ## Quick start
 
 ```bash

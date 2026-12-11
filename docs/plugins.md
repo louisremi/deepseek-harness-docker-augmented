@@ -80,12 +80,9 @@ it, restart the container (`docker compose restart`) and refresh the page.
 `dsh_browser_*` tools that drive **your own Chrome** (tabs, clicks, typing,
 downloads) through a companion Chrome extension that pairs with DSH Web.
 
-The extension is not in the image. Load the `extension` folder of the release
-the image bundles (currently
-[v0.1.106](https://github.com/cyberofficial/dsh-plugin-chrome-controller/releases/tag/v0.1.106);
-the commit is pinned in
-[tools/dsh-plugins/package.json](../tools/dsh-plugins/package.json)) in Chrome, then pair it from **Settings → Chrome browser**. Pairing over a
-remote DSH Web needs HTTPS. Its `dsh_browser_save_file` tool saves files
+The extension is not in the image. Load the plugin's `extension` folder in
+Chrome, then pair it from **Settings → Chrome browser**. Pairing over a remote
+DSH Web needs HTTPS. Its `dsh_browser_save_file` tool saves files
 fetched with a tab's signed-in session into the workspace, under
 `.tmp/downloads/`.
 
