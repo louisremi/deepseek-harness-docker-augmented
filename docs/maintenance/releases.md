@@ -4,12 +4,12 @@ How a change reaches a published image. The user-facing summary is the
 README's "How it stays up to date".
 
 ```text
-Renovate (every 2h, self-hosted in Actions)
+Renovate (self-hosted in Actions, cron every 2h; GitHub skips many runs: ~1-2 a day in practice)
   └─ PR per update: upstream images (3 pins, one PR) · yq/fzf/atuin (+ sha256 refresh)
                     · ocr (weekly, + sha256 refresh) · dsh plugins · dsh-superagent fork commit (+ sha256 refresh)
                     · npm CLIs · Python libs · Actions                    + "Dependency Dashboard" issue
        └─ CI: static checks → build 4 variants × amd64+arm64 → smoke test each → `images`
-            ├─ green → GitHub auto-merge → main CI (build + smoke)
+            ├─ green → merged by Renovate on its next run → main CI (build + smoke)
             │            └─ if the PR changed an upstream image pin → publish the 4 variant tags + moving tags
             │               and create the GitHub Release (generated notes)
             └─ red   → stays open until a maintainer pushes a fix to the PR (fix-ci-failure.md)
@@ -18,6 +18,11 @@ Renovate (every 2h, self-hosted in Actions)
 The weekly rebuild (Monday 04:00 UTC) picks up Debian security updates and any
 tool or plugin bump merged meanwhile. It publishes (and creates a release) only
 if some variant's image inventory (`/opt/devtools/MANIFEST.txt`) changed.
+
+Renovate enables GitHub's auto-merge on its PRs, but the review ruleset
+blocks it; the merge happens when Renovate's next run merges the green PR as
+the app, which the ruleset exempts from review. A green PR can therefore wait
+until the next run that GitHub actually starts.
 
 Every other PR needs an approving review (or a deliberate admin bypass, a
 maintainer's call) before it merges.
