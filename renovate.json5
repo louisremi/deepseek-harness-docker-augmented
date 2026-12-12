@@ -97,6 +97,9 @@
       allowedVersions: '<3',
       pinDigests: true,
       commitMessageTopic: 'tsdproxy image',
+      prBodyNotes: [
+        '`validate` runs scripts/smoke-tsdproxy.sh: this release must still keep its dashboard off the compose network with tsdproxy/tsdproxy.yaml (`http.hostname: localhost`).',
+      ],
     },
     {
       description: 'Squid (compose.superagent-egress.yaml, example egress allowlist proxy): stable releases, tag + digest',

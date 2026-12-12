@@ -138,6 +138,10 @@ jobs:
           hadolint --version
       - name: Static checks (online)
         run: scripts/static-check.sh --online --strict
+      # Runs on every PR, so a Renovate tsdproxy bump that exposes the
+      # dashboard to other containers fails here instead of auto-merging.
+      - name: tsdproxy dashboard stays off the compose network
+        run: scripts/smoke-tsdproxy.sh
 
   build:
     needs: validate
