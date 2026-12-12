@@ -37,10 +37,21 @@ names `dsh` and `auth` are the defaults; `TSDPROXY_DSH_NAME` and
   authority.
 - **tsdproxy holds the Docker socket**, which is root-equivalent on the host:
   run this on a host you trust tsdproxy with, and keep its image pinned (the
-  overlay pins `2.3.4` by digest; Renovate keeps it on 2.x). Its dashboard is
-  not published and [tsdproxy/tsdproxy.yaml](../tsdproxy/tsdproxy.yaml) binds
-  port 8080 to `127.0.0.1` so other containers on the same compose network
-  cannot reach tsdproxy's unauthenticated local admin interface.
+  overlay pins `2.3.4` by digest; Renovate keeps it on 2.x).
+- **tsdproxy's dashboard must stay on its loopback.** In Docker, tsdproxy
+  treats every request from a private address as an admin, with no token or
+  Tailscale identity. Any container that reaches port 8080, dsh and the
+  superagent included, could pause or restart every proxy (Pocket ID's too,
+  which locks everyone out) and list their internal targets. tsdproxy has no
+  option to turn the dashboard off, and in Docker it rewrites
+  `http.hostname: 127.0.0.1` to `0.0.0.0`. So
+  [tsdproxy/tsdproxy.yaml](../tsdproxy/tsdproxy.yaml) sets
+  `http.hostname: localhost`, which it does not rewrite. Keep that value if
+  you copy the file. CI runs `scripts/smoke-tsdproxy.sh` on every tsdproxy
+  bump to check that port 8080 still refuses connections from outside the
+  container. If you run a tsdproxy version this repository has not tested,
+  check it yourself: from another container on its network,
+  `curl http://tsdproxy:8080/` must fail to connect.
 
 ## Prerequisites
 

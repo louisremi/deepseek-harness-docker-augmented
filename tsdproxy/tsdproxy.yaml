@@ -24,9 +24,14 @@ tailscale:
       authKeyFile: /config/authkey
       controlUrl: https://controlplane.tailscale.com
   dataDir: /data/
-# Bind the admin dashboard to loopback only: tsdproxy auto-enables
-# unauthenticated local admin access in Docker, so 0.0.0.0 would expose it to
-# other containers on the shared compose network (including dsh agents).
+# Keep the dashboard on tsdproxy's own loopback. In Docker, tsdproxy turns on
+# adminAllowLocalhost, which trusts every private address: any container that
+# can reach port 8080 (dsh and its agent share a network with tsdproxy) is a
+# dashboard admin without a token, able to pause or restart every proxy and
+# list their internal targets. tsdproxy has no option to turn the dashboard
+# off, and in Docker it rewrites exactly `127.0.0.1` to 0.0.0.0, so the
+# loopback is named `localhost`, which it leaves alone.
+# scripts/smoke-tsdproxy.sh (CI, every tsdproxy bump) checks that this holds.
 http:
-  hostname: 127.0.0.1
+  hostname: localhost
   port: 8080

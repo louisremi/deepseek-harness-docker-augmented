@@ -644,11 +644,11 @@ tsdproxy_overlay() {
     && ! yq '.services.tsdproxy | has("ports")' "${o}" | grep -qx true \
     && [[ "$(yq '.services.deepseek-harness.ports | length' "${o}")" == 1 ]] \
     && yq '.services.deepseek-harness.ports[0]' "${o}" | grep -Eq '^127\.0\.0\.1:.*:6080$' \
-    && [[ "$(yq '.http.hostname' "${cfg}")" == 127.0.0.1 ]] \
+    && [[ "$(yq '.http.hostname' "${cfg}")" == localhost ]] \
     && [[ "$(yq '.docker.local.tryDockerInternalNetwork' "${cfg}")" == true ]]
 }
 if command -v yq >/dev/null 2>&1; then
-  check "tsdproxy overlay: 2.x digest-pinned, noVNC loopback-only, admin dashboard bound to 127.0.0.1" tsdproxy_overlay
+  check "tsdproxy overlay: 2.x digest-pinned, noVNC loopback-only, admin dashboard on loopback (localhost: 127.0.0.1 is rewritten; smoke-tsdproxy.sh)" tsdproxy_overlay
 else
   skip_or_strict "yq not installed (tsdproxy overlay checks)"
 fi
