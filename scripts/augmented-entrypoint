@@ -207,17 +207,13 @@ fi
 # Superagent declarative setup: gh authentication, repository clone, initial
 # orchestrator.sqlite seeding, and default workspace handoff.
 if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; then
-  # Keep gh's login in the Harness home: follow a relocated DSH_HOME (e.g.
-  # Unraid /dsh) while GH_CONFIG_DIR still holds upstream's value
-  # (runzhliu/deepseek-harness-docker#58), and treat an empty one as unset
-  # (gh would fall back to XDG_CONFIG_HOME, a tmpfs, and lose the login on
-  # every restart). A path the user set is kept.
-  if [ -z "${GH_CONFIG_DIR:-}" ] \
-      || { [ "${home}" != "${seed_home}" ] && [ "${GH_CONFIG_DIR}" = "${seed_home}/gh" ]; }; then
-    GH_CONFIG_DIR="${home}/gh"
-    export GH_CONFIG_DIR
-  fi
-  gh_dir="${GH_CONFIG_DIR}"
+  # Match upstream's gh-container wrapper and entrypoint, which derive
+  # GH_CONFIG_DIR from DSH_HOME when it is empty or still at the default;
+  # leave GH_CONFIG_DIR itself untouched for upstream to export.
+  case "${GH_CONFIG_DIR:-}" in
+    ''|"${seed_home}/gh") gh_dir="${home}/gh" ;;
+    *) gh_dir="${GH_CONFIG_DIR}" ;;
+  esac
   # gh writes state (device-id) under XDG_STATE_HOME, which upstream leaves
   # unset, so it would land in $HOME=/workspace: in the way of a clone into
   # DSH_SUPERAGENT_REPO_DIR=/workspace, which must start empty. The entrypoint's

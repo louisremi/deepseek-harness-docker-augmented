@@ -81,8 +81,9 @@ to follow, all verified on Unraid with `user: "99:100"`:
 - **Move the Harness home.** The default `/home/node/.dsh` sits under a
   `drwx------` home owned by uid 1000, which another uid cannot enter, and the
   read-only rootfs means you cannot fix that at runtime. Set `DSH_HOME` to a
-  volume of your own (mount it there instead of at `/home/node/.dsh`), and
-  `NPM_CONFIG_CACHE` under it, and make the volume writable by your uid with a
+  volume of your own (mount it there instead of at `/home/node/.dsh`) —
+  upstream derives `NPM_CONFIG_CACHE`, `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR`
+  under it automatically — and make the volume writable by your uid with a
   one-shot init container:
 
   ```yaml
@@ -99,18 +100,8 @@ to follow, all verified on Unraid with `user: "99:100"`:
     volumes: [dsh-home:/dsh, ...]
     environment:
       DSH_HOME: /dsh
-      NPM_CONFIG_CACHE: /dsh/npm-cache
-      GH_CONFIG_DIR: /dsh/gh
-      GLAB_CONFIG_DIR: /dsh/glab-cli
       SHELL: /bin/bash
   ```
-
-  `GH_CONFIG_DIR` and `GLAB_CONFIG_DIR` keep the `gh` and `glab` logins in
-  the moved home: upstream's values stay under `/home/node/.dsh`, on the
-  read-only rootfs (reported as
-  [runzhliu/deepseek-harness-docker#58](https://github.com/runzhliu/deepseek-harness-docker/issues/58)).
-  The superagent variant moves `GH_CONFIG_DIR` by itself when it still holds
-  upstream's value.
 
 - **Set `SHELL`.** Your uid has no `/etc/passwd` entry in the image. With
   `SHELL` unset, dsh asks the system for the user's login shell, and every

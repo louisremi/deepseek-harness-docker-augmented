@@ -1418,7 +1418,7 @@ port="$(start "${unmapped}" --user 99:100 \
   --tmpfs /data/u99/dsh:rw,nosuid,nodev,size=256m,uid=99,gid=100 \
   --tmpfs /data/u99/ws:rw,nosuid,nodev,size=256m,uid=99,gid=100 \
   --env DSH_DESKTOP_ENABLED=0 --env HOME=/data/u99/ws --env DSH_HOME=/data/u99/dsh \
-  --env NPM_CONFIG_CACHE=/data/u99/dsh/npm-cache --env SHELL=/bin/bash)"
+  --env SHELL=/bin/bash)"
 wait_ready "${unmapped}" "${port}"
 logged "${unmapped}" -q 'augmented: seeded /data/u99/dsh/profiles/web' || fail "unmapped UID 99:100 did not seed relocated DSH_HOME"
 in_container "${unmapped}" 'mkdir -p /data/u99/ws/u99-proj && cd /data/u99/ws/u99-proj && test "$(bash -c "echo \$TMPDIR")" = /data/u99/ws/u99-proj/.tmp' \
