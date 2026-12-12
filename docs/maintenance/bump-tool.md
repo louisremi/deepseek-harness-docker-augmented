@@ -51,9 +51,11 @@ through `dsh plugin --profile web add`. No lockfile: do not run npm there.
 A plugin that is not on npm (`@momojie-s/dsh-workspace-mcp`,
 `dsh-plugin-chrome-controller`) is pinned as
 `github:<owner>/<repo>#<40-hex commit>`: bump it to a newer commit of the
-default branch, and the guard reads that commit's `package.json` peers.
-A git-pinned plugin cannot get a version exemption, so a peer range that
-excludes the base dsh fails the build: hold it back and say so.
+default branch, and the guard reads that commit's `package.json`
+(`engines.dsh` or DSH peers). If a disabled git-pinned plugin excludes the
+base dsh, it gets an exact-version exemption keyed on its manifest's
+`<name>@<version>` (the same key `dsh` checks in `compatibility.json`), just
+like an npm plugin.
 
 - `PLUGIN GUARD: … is enabled by default but incompatible with dsh …`: the new
   plugin version narrowed its DSH peer ranges. Hold it back to the last

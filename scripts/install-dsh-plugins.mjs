@@ -6,11 +6,13 @@
 // 1. Pin the pnpm store inside the Harness home (storeDir in the profile's
 //    pnpm-workspace.yaml), so later `dsh plugin add` runs, and the Plugins
 //    page, keep using the store that was seeded with the profile.
-// 2. For every plugin, check its DSH peer ranges against the runtime exactly
-//    as dsh does (semver, prereleases included). An incompatible plugin that
-//    starts disabled gets an exact-version exemption; an incompatible enabled
-//    plugin fails the build. (Granted below with `dsh plugin allow-version
-//    ... --accept-risk`, dsh's own name for the exemption.)
+// 2. For every plugin, check its DSH compatibility (`engines.dsh`, else DSH
+//    peer ranges) using dsh's own `evaluatePluginCompatibility`. An
+//    incompatible plugin that starts disabled gets an exact-version exemption
+//    keyed on `<name>@<manifest.version>` (for both npm and git-pinned
+//    plugins); an incompatible enabled plugin fails the build. (Granted below
+//    with `dsh plugin allow-version ... --accept-risk`, dsh's own name for the
+//    exemption.)
 // 3. Install everything with dsh's own `dsh plugin --profile web add`.
 // 4. Deselect the plugins that start disabled (they stay installed).
 // 5. Assert the result.
@@ -86,25 +88,31 @@ async function fetchJsonWithRetry(url, attempts = 3) {
   throw new Error(`failed to fetch ${url} after ${attempts} attempts: ${lastError?.message ?? lastError}`)
 }
 
-// 2. Compatibility, as dsh's own admission check computes it.
+// 2. Compatibility, using dsh's own admission check (`engines.dsh`, else DSH
+//    peers). Exemptions in compatibility.json are keyed on the plugin's own
+//    `<name>@<manifest.version>`, which works for disabled git-pinned plugins
+//    too (caveat: two commits with the same manifest version share the key,
+//    though the image pins one commit SHA).
+const { evaluatePluginCompatibility } = await import(join(dshModules, 'dsh-app-boot', 'lib', 'index.js'))
 const exemptions = []
 for (const [name, version] of plugins) {
   const git = gitPin.exec(version)
-  const peers = git
+  const pkg = git
     // Not on npm: read the manifest of the pinned commit.
-    ? (await fetchJsonWithRetry(`https://raw.githubusercontent.com/${git[1]}/${git[2]}/package.json`)).peerDependencies ?? {}
-    : JSON.parse(execFileSync('npm', ['view', `${name}@${version}`, 'peerDependencies', '--json'],
-        { encoding: 'utf8', cwd: profile }) || '{}') ?? {}
-  const bad = Object.entries(peers).filter(([peer, range]) =>
-    (peer === '@deepseek-ai/dsh' || peer.startsWith('@deepseek-ai/dsh-'))
-    && (range.trim() === '' || !semver.satisfies(runtime, range, { includePrerelease: true })))
-  if (bad.length === 0) continue
-  const detail = bad.map(([peer, range]) => `${peer}@"${range}"`).join(', ')
+    ? await fetchJsonWithRetry(`https://raw.githubusercontent.com/${git[1]}/${git[2]}/package.json`)
+    : JSON.parse(execFileSync('npm', ['view', `${name}@${version}`, '--json'],
+        { encoding: 'utf8', cwd: profile }))
+  if (pkg.name !== name) fail(`${name}@${version}: manifest name is '${pkg.name}', expected '${name}'`)
+  const issue = evaluatePluginCompatibility(pkg, {}, runtime)
+  if (!issue) continue
+  const detail = Object.entries(issue.requirements).map(([req, range]) => `${req}@"${range}"`).join(', ')
   if (enabled.has(name)) fail(`${name}@${version} is enabled by default but incompatible with dsh ${runtime}: ${detail}`)
-  if (git) fail(`${name}@${version} declares DSH peers that exclude ${runtime} (${detail}); a git-pinned plugin cannot get an exact-version exemption, so hold it back or widen the range upstream`)
-  console.log(`PLUGIN NOTICE: ${name}@${version} declares DSH peers that exclude ${runtime} (${detail}); it ships disabled with an exact-version exemption`)
-  dsh('plugin', '--profile', 'web', 'allow-version', `${name}@${version}`, '--dsh-version', runtime, '--accept-risk')
-  exemptions.push(`${name}@${version}`)
+  const pkgVersion = issue.version
+  if (semver.valid(pkgVersion) === null) fail(`${name}@${version} declares DSH requirements that exclude ${runtime} (${detail}), and its manifest version '${pkgVersion}' is not a valid exact semver for an exemption`)
+  const key = `${name}@${pkgVersion}`
+  console.log(`PLUGIN NOTICE: ${name}@${version} declares DSH requirements that exclude ${runtime} (${detail}); it ships disabled with an exact-version exemption (${key})`)
+  dsh('plugin', '--profile', 'web', 'allow-version', key, '--dsh-version', runtime, '--accept-risk')
+  exemptions.push(key)
 }
 
 // 3. Install, in one `add` so the bundles keep the order listed.
@@ -131,7 +139,6 @@ if (superagentDir) {
   if (list.dependencies[SUPERAGENT]) fail(`${SUPERAGENT} must not be listed in ${listPath}: the superagent variant builds it`)
   const superagentManifest = JSON.parse(readFileSync(join(superagentDir, 'package.json'), 'utf8'))
   if (superagentManifest.name !== SUPERAGENT) fail(`${superagentDir} is ${superagentManifest.name}, not ${SUPERAGENT}`)
-  const { evaluatePluginCompatibility } = await import(join(dshModules, 'dsh-app-boot', 'lib', 'index.js'))
   const issue = evaluatePluginCompatibility(superagentManifest, {}, runtime)
   if (issue) fail(`${SUPERAGENT}@${superagentManifest.version} is enabled by default but incompatible with dsh ${runtime}: ${JSON.stringify(issue.requirements)} (widen engines.dsh in the fork)`)
   dsh('plugin', '--profile', 'web', 'add', '--ignore-scripts', `link:${superagentDir}`)
