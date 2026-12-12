@@ -7,7 +7,7 @@ name: CI
 # dsh-superagent fork). PRs: build and smoke all eight, push nothing. Branch
 # protection requires `validate` and `images` (the aggregate of the build
 # matrix); a ruleset on main requires one approving review, which the Renovate
-# app bypasses, so GitHub auto-merges green Renovate PRs (SETUP.md).
+# app bypasses, so Renovate merges green PRs directly (SETUP.md).
 #
 # Publishing pushes each variant/architecture by digest, then per variant a
 # multi-arch manifest under its immutable tag (`release-plan.sh variant-tags`)

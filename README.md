@@ -210,7 +210,7 @@ runzhliu packages it in
 several times a day, opens a pull request here that moves the image to the new
 upstream release. CI builds all four variants for both architectures and
 smoke-tests each one; when everything is green, Renovate merges the pull
-request on its next check, and the new images and their GitHub Release are
+request automatically, and the new images and their GitHub Release are
 published. Bundled tools, libraries and plugins
 follow the same path, and a weekly rebuild picks them up with the latest
 Debian security updates. A failing update is never merged: it waits for a fix.

@@ -9,7 +9,7 @@ Renovate (self-hosted in Actions, cron every 2h; GitHub skips many runs: ~1-2 a 
                     · ocr (weekly, + sha256 refresh) · dsh plugins · dsh-superagent fork commit (+ sha256 refresh)
                     · npm CLIs · Python libs · Actions                    + "Dependency Dashboard" issue
        └─ CI: static checks → build 4 variants × amd64+arm64 → smoke test each → `images`
-            ├─ green → merged by Renovate on its next run → main CI (build + smoke)
+            ├─ green → merged by Renovate (triggered by CI workflow_run) → main CI (build + smoke)
             │            └─ if the PR changed an upstream image pin → publish the 4 variant tags + moving tags
             │               and create the GitHub Release (generated notes)
             └─ red   → stays open until a maintainer pushes a fix to the PR (fix-ci-failure.md)
@@ -19,10 +19,12 @@ The weekly rebuild (Monday 04:00 UTC) picks up Debian security updates and any
 tool or plugin bump merged meanwhile. It publishes (and creates a release) only
 if some variant's image inventory (`/opt/devtools/MANIFEST.txt`) changed.
 
-Renovate enables GitHub's auto-merge on its PRs, but the review ruleset
-blocks it; the merge happens when Renovate's next run merges the green PR as
-the app, which the ruleset exempts from review. A green PR can therefore wait
-until the next run that GitHub actually starts.
+GitHub's native auto-merge does not honor ruleset `bypass_actors`, so
+`renovate.json5` disables it (`platformAutomerge: false`) and
+`.github/workflows/renovate.yml` triggers on a green `CI` `workflow_run` for
+`renovate/*` PRs. Renovate then merges the green PR directly as the app, which
+the review ruleset exempts from review, without waiting for the next scheduled
+run.
 
 Every other PR needs an approving review (or a deliberate admin bypass, a
 maintainer's call) before it merges.

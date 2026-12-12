@@ -24,16 +24,18 @@ Day-to-day use is in [README.md](README.md) and [docs/install.md](docs/install.m
    the secret `RENOVATE_APP_PRIVATE_KEY` (the `.pem` content).
    [renovate.yml](.github/workflows/renovate.yml) mints a one-hour token from
    them on each run.
-3. **Settings:** enable *Allow auto-merge*. Add branch protection on `main`
-   requiring the status checks `validate` and `images` (the aggregate of the
-   eight variant × arch builds), **including for administrators**, so nobody
-   pushes to `main` or merges past a red build.
+3. **Settings:** enable *Automatically delete head branches*. Add branch
+   protection on `main` requiring the status checks `validate` and `images`
+   (the aggregate of the eight variant × arch builds), **including for
+   administrators**, so nobody pushes to `main` or merges past a red build.
 4. **Required review** (Settings → Rules → Rulesets → New branch ruleset):
    target the default branch, rule *Require a pull request before merging*
    with 1 required approval and *Dismiss stale approvals* on. In the bypass
    list add, both **For pull requests only**:
-   - the Renovate app, so its green PRs auto-merge without a review (Renovate
-     cannot approve its own PRs);
+   - the Renovate app, so Renovate can merge its own green PRs directly without
+     a review (Renovate cannot approve its own PRs, and GitHub's native
+     auto-merge ignores ruleset bypasses, so [renovate.yml](.github/workflows/renovate.yml)
+     re-runs via `workflow_run` as soon as `CI` passes);
    - *Repository admin*: GitHub does not let you approve your own PR, so on a
      repository with a single maintainer the admin merges their own PRs with
      *Merge without waiting for requirements to be met (bypass rules)*. This is
@@ -47,7 +49,7 @@ Day-to-day use is in [README.md](README.md) and [docs/install.md](docs/install.m
 
 ```bash
 R=louisremi/deepseek-harness-docker-augmented
-gh repo edit $R --enable-auto-merge --delete-branch-on-merge
+gh repo edit $R --delete-branch-on-merge
 gh secret set DOCKERHUB_USERNAME -R $R; gh secret set DOCKERHUB_TOKEN -R $R
 gh variable set RENOVATE_APP_CLIENT_ID -R $R
 gh secret set RENOVATE_APP_PRIVATE_KEY -R $R < ~/Downloads/<app-slug>.*.private-key.pem
