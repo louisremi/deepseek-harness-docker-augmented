@@ -118,13 +118,6 @@ short; do not put repository instructions there.
   a deliberate, maintainer-approved exception: the per-project `TMPDIR`
   must be computed inside the sandbox on every tool call (see
   `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.
-  `GH_CONFIG_DIR` is the other approved exception, superagent variant only:
-  when `DSH_HOME` is moved and `GH_CONFIG_DIR` still holds upstream's
-  `/home/node/.dsh/gh`, or when it is empty (gh would fall back to a tmpfs),
-  the entrypoint points it at `${DSH_HOME}/gh`, so the agent's gh login lands
-  in the persistent home (upstream's value does not follow `DSH_HOME`:
-  runzhliu/deepseek-harness-docker#58). Never override a non-empty value the
-  user set; drop the relocation once upstream derives it.
 - **Bases = upstream `default`, `-bwrap.N` and `-ungoogled.N` of one release,
   each pinned by tag and digest.** Never `-market.*`, never `latest`, never
   variants of different upstream releases (static-check enforces it). The
