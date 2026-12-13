@@ -131,7 +131,7 @@ _Release binaries_, sha256-pinned per architecture:
 | `yq` | Mike Farah's YAML/JSON/XML processor |
 | `fzf` | Fuzzy finder |
 | `atuin` | Shell-history client (installed without account setup or shell integration) |
-| `ocr` | [OpenCodeReview](https://github.com/alibaba/open-code-review): picks the files and review rules, the agent's own model reviews ([no API key needed](docs/install.md#tools-that-need-configuration)) |
+| `ocr` | [OpenCodeReview](https://github.com/alibaba/open-code-review): picks the files and review rules, the agent's own model reviews ([no API key needed](docs/install.md#tools-that-need-configuration)); native `ocr review` [reuses the DeepSeek key](docs/install.md#native-ocr-review) |
 
 \* Shipped by upstream, listed for completeness.
 

@@ -72,6 +72,50 @@ secrets:
   deepseek_api_key: { file: ./secrets/deepseek_api_key }
 ```
 
+## Native `ocr review`
+
+`ocr review` reuses the DeepSeek key the Harness already has, so there is no
+second key or variable to set. On a start with a DeepSeek key
+(`DEEPSEEK_API_KEY_FILE` or `DEEPSEEK_API_KEY`), the entrypoint writes
+`$HOME/.opencodereview/config.json` (`/workspace/.opencodereview/` with
+[compose.yaml](../compose.yaml)) if it does not exist yet, for ocr's built-in
+`deepseek` provider:
+
+- the model is `deepseek-v4-flash` (dsh's default), or `DSH_AUGMENTED_OCR_MODEL`;
+- the URL is ocr's default (`https://api.deepseek.com`), or dsh's
+  `DEEPSEEK_BASE_URL` when you set one;
+- the key is never written to the file. With `DEEPSEEK_API_KEY_FILE`, ocr reads
+  that file each time (`api_key_cmd: cat -- '<file>'`), which works in the
+  agent's shell too. With an inline `DEEPSEEK_API_KEY`, ocr falls back to that
+  variable, but dsh strips every `*KEY*` variable from agent shells, so only a
+  `docker exec` shell can run `ocr review`: use the `_FILE` form if agents
+  should run it.
+
+The file is written once and never edited: delete it to have the next start
+write it again (after changing the model or switching between the two key
+forms), or edit it yourself. `DSH_AUGMENTED_SEED=0` skips it, like the profile
+seed. A key saved only in **Settings → Models** is not visible to ocr. Delegate
+mode ignores the file. Inside the agent's sandbox `$HOME` is read-only, so
+`ocr review` reports at the end that it could not save its session; the review
+itself is unaffected.
+
+The key file was already readable by the agent before this: dsh's sandbox
+limits writes, not reads (the bwrap cage mounts `/` read-only, `/run/secrets`
+included). Anything the agent runs, `ocr review` included, can spend the key.
+
+**Another provider.** Write the file yourself before the first start with a
+DeepSeek key, or replace it, with ocr's non-interactive commands (the key stays
+in a Docker secret):
+
+```bash
+ocr config set provider myprovider
+ocr config set custom_providers.myprovider.url https://llm.example.com/v1
+ocr config set custom_providers.myprovider.protocol openai
+ocr config set custom_providers.myprovider.api_key_cmd "cat /run/secrets/myprovider_api_key"
+ocr config set model vendor/Model-Name
+ocr llm test
+```
+
 ## Running as another user (e.g. Unraid `99:100`)
 
 The image runs as `node` (uid 1000). To have the files the agent writes land
@@ -155,11 +199,8 @@ The noVNC port 6080 has no authentication of its own: never publish it.
   returns the review rules that apply to them, and the agent (inside dsh, with
   its own model) reviews the diffs and reports the findings. Delegate mode
   writes nothing to `$HOME` and makes no network calls. The native pipeline
-  (`ocr review`, which calls an LLM itself) is not configured: if you want it,
-  `ocr config provider` / `ocr config model` write
-  `$HOME/.opencodereview/config.json`, and
-  `OCR_LLM_URL`/`OCR_LLM_TOKEN`/`OCR_LLM_MODEL` (or the `ANTHROPIC_*`
-  equivalents) are read from the environment. Telemetry is off by default
+  (`ocr review`, which calls an LLM itself) reuses the Harness's DeepSeek
+  settings: see [Native `ocr review`](#native-ocr-review). Telemetry is off by default
   (enable it only with `OCR_ENABLE_TELEMETRY=1` or `telemetry.enabled: true` in
   that file), and the binary has no update check or self-updater.
 - **The model-facing `AGENTS.md`.** dsh loads a shared user-global

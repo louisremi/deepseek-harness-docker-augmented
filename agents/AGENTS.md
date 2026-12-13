@@ -53,7 +53,9 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 - `ocr` runs in delegation mode: `ocr delegate preview --format json` selects
   the files to review and `ocr delegate rule --format json <path...>` gives
   their review rules; you review the diffs with your own model. It needs no
-  key and makes no network calls. Native `ocr review` is not configured.
+  key and makes no network calls. Prefer it. Native `ocr review` (which
+  calls DeepSeek and spends API tokens) works only when the deployment
+  configured it; run it only when asked.
 - Use `tmux` for long-running tasks you need to keep alive while you work.
 
 ## Python: `python` vs `python3`

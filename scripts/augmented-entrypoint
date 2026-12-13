@@ -200,7 +200,37 @@ if ! is_info_cmd "$@"; then
       exit 1
     fi
     export DEEPSEEK_API_KEY
+    ocr_key_file="${DEEPSEEK_API_KEY_FILE}"
     unset DEEPSEEK_API_KEY_FILE
+  fi
+
+  # OpenCodeReview's native pipeline (`ocr review`) reuses the DeepSeek
+  # settings: a $HOME without ~/.opencodereview/config.json gets one for ocr's
+  # built-in `deepseek` provider (dsh's DEEPSEEK_BASE_URL as its URL when set,
+  # DSH_AUGMENTED_OCR_MODEL or dsh's default model). The key is never written:
+  # with DEEPSEEK_API_KEY_FILE, ocr runs `cat` on that file (api_key_cmd);
+  # with an inline DEEPSEEK_API_KEY, ocr falls back to that variable, which dsh
+  # strips from agent shells, so only `docker exec` shells have it. An existing
+  # config is never edited. Delegation mode ignores this file.
+  ocr_config="${HOME:-}/.opencodereview/config.json"
+  if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && [ -n "${DEEPSEEK_API_KEY:-}" ] \
+      && [ -n "${HOME:-}" ] && [ "${HOME}" != / ] \
+      && [ ! -e "${ocr_config}" ] && [ ! -L "${ocr_config}" ]; then
+    if mkdir -p "${HOME}/.opencodereview" \
+        && node -e '
+          const [file, keyFile, url, model] = process.argv.slice(1)
+          const deepseek = { model }
+          if (url) deepseek.url = url
+          // Single-quoted (q) for the shell that runs api_key_cmd.
+          const q = String.fromCharCode(39)
+          if (keyFile) deepseek.api_key_cmd = "cat -- " + q + keyFile.replaceAll(q, q + "\\" + q + q) + q
+          const config = { provider: "deepseek", providers: { deepseek } }
+          require("node:fs").writeFileSync(file, JSON.stringify(config, null, 4) + "\n", { flag: "wx", mode: 0o600 })
+        ' "${ocr_config}" "${ocr_key_file:-}" "${DEEPSEEK_BASE_URL:-}" "${DSH_AUGMENTED_OCR_MODEL:-deepseek-v4-flash}"; then
+      echo "augmented: wrote ${ocr_config}: ocr review uses DeepSeek (${DSH_AUGMENTED_OCR_MODEL:-deepseek-v4-flash}) with the Harness's key" >&2
+    else
+      echo "augmented: could not write ${ocr_config} (is ${HOME} writable by $(current_user)?); ocr review stays unconfigured" >&2
+    fi
   fi
 fi
 

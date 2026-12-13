@@ -1127,6 +1127,16 @@ in_container "${key_c}" '
   done
   test "$found" = 1
 ' || fail "DEEPSEEK_API_KEY_FILE was not exported as DEEPSEEK_API_KEY (or _FILE lingered)"
+# Native ocr review reuses that key: the entrypoint wrote a config for ocr's
+# deepseek provider that reads the key file, and never holds the key itself.
+in_container "${key_c}" '
+  c="$HOME/.opencodereview/config.json"
+  jq -e ".provider == \"deepseek\" and .providers.deepseek.model == \"deepseek-v4-flash\"
+    and .providers.deepseek.api_key_cmd == \"cat -- '"'"'/run/smoke-deepseek-key'"'"'\"" "$c" >/dev/null
+  # Not `! grep`: sh -e ignores the status of a negated command.
+  if grep -q sk-smoke-deepseek-key "$c"; then exit 1; fi
+  test "$(stat -c %a "$c")" = 600
+' || fail "no ocr config reusing DEEPSEEK_API_KEY_FILE in \$HOME/.opencodereview/config.json (or it holds the key)"
 docker stop --time 60 "${key_c}" >/dev/null
 # A readable key file, so only the "set only one" check can refuse it.
 # `"${image}" true` runs `dsh true`: check the message, not just the exit.
@@ -1139,7 +1149,7 @@ docker run --name "${bad_key}" "${hardening[@]}" --shm-size 1g \
   && fail "container started despite both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE set"
 logged "${bad_key}" -qF 'both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one' \
   || { logs "${bad_key}" >&2; fail "no 'set only one' message when both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set"; }
-pass "DEEPSEEK_API_KEY_FILE: exported to dsh as DEEPSEEK_API_KEY without the _FILE variable; both set at once refuses to start"
+pass "DEEPSEEK_API_KEY_FILE: exported to dsh as DEEPSEEK_API_KEY without the _FILE variable, reused by ocr through api_key_cmd; both set at once refuses to start"
 
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with

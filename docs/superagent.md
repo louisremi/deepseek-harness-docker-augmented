@@ -148,7 +148,10 @@ mount a YAML or JSON file and point `DSH_SUPERAGENT_SEED_FILE` at it (env vars
 override matching seed-file fields). For non-DeepSeek model providers
 (`@deepseek-ai/dsh-llm-pi-ai`), add a dsh `--patch` overlay defining the
 provider row and reference it in `DSH_SUPERAGENT_EVAL_MODEL` /
-`DSH_SUPERAGENT_EXECUTOR_MODEL`.
+`DSH_SUPERAGENT_EXECUTOR_MODEL`. Native `ocr review` reuses the DeepSeek key
+on its own; for another provider, see the `ocr config set` commands in
+[Native `ocr review`](install.md#native-ocr-review) (the seeded `pr-review`
+rule uses delegation mode and needs neither).
 
 ## Manual setup
 
