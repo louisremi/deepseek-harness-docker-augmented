@@ -202,6 +202,74 @@ if ! is_info_cmd "$@"; then
     export DEEPSEEK_API_KEY
     unset DEEPSEEK_API_KEY_FILE
   fi
+
+  # Generic Docker secrets for any provider's apiKeyEnv (all variants):
+  # DSH_SECRET_<NAME>_FILE reads the file, exports <NAME>, and unsets the
+  # _FILE variable. Same fail-closed rules as DEEPSEEK_API_KEY_FILE.
+  # Also scan /proc/$$/environ (NUL-delimited) so non-POSIX env names like
+  # DSH_SECRET_FOO-BAR_FILE that /bin/sh drops on startup still fail closed.
+  _dsh_secret_vars="$(node -e '
+    const fs = require("node:fs")
+    const keys = new Set(Object.keys(process.env))
+    try {
+      for (const entry of fs.readFileSync(process.argv[1], "utf8").split("\0")) {
+        const eq = entry.indexOf("=")
+        if (eq > 0) keys.add(entry.slice(0, eq))
+      }
+    } catch {}
+    const reserved = new Set([
+      "PATH", "IFS", "HOME", "SHELL", "USER", "ENV", "BASH_ENV", "CDPATH",
+      "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+      "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
+      "DSH_HOME", "DSH_AGENTS_HOME", "DSH_ALWAYS_ON", "DSH_AUGMENTED_SEED",
+      "seed_json_tmp",
+    ])
+    const vars = [...keys]
+      .filter((k) => k.startsWith("DSH_SECRET_") && k.endsWith("_FILE") && k.length >= 16)
+      .sort()
+    for (const k of vars) {
+      const name = k.slice("DSH_SECRET_".length, -"_FILE".length)
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+        console.error("augmented: " + k + " does not name a valid environment variable (" + name + ")")
+        process.exit(1)
+      }
+      if (reserved.has(name) || name.startsWith("DSH_SECRET_") || name.startsWith("_dsh_secret_")) {
+        console.error("augmented: " + k + " cannot set reserved variable " + name)
+        process.exit(1)
+      }
+      process.stdout.write(k + "\n")
+    }
+  ' "/proc/$$/environ")"
+  # shellcheck disable=SC2086  # validated POSIX identifiers, newline-separated
+  for _dsh_secret_var in ${_dsh_secret_vars}; do
+    _dsh_secret_name="${_dsh_secret_var#DSH_SECRET_}"
+    _dsh_secret_name="${_dsh_secret_name%_FILE}"
+    _dsh_secret_file=""
+    _dsh_secret_existing=""
+    eval "_dsh_secret_file=\"\${${_dsh_secret_var}:-}\""
+    if [ -z "${_dsh_secret_file}" ]; then
+      unset "${_dsh_secret_var}"
+      continue
+    fi
+    eval "_dsh_secret_existing=\"\${${_dsh_secret_name}:-}\""
+    if [ -n "${_dsh_secret_existing}" ]; then
+      echo "augmented: both ${_dsh_secret_name} and ${_dsh_secret_var} are set; set only one" >&2
+      exit 1
+    fi
+    if [ ! -f "${_dsh_secret_file}" ] || [ ! -r "${_dsh_secret_file}" ]; then
+      echo "augmented: ${_dsh_secret_var} (${_dsh_secret_file}) is missing or unreadable" >&2
+      exit 1
+    fi
+    _dsh_secret_val="$(tr -d '\r\n' < "${_dsh_secret_file}")"
+    if [ -z "${_dsh_secret_val}" ]; then
+      echo "augmented: ${_dsh_secret_var} (${_dsh_secret_file}) is empty" >&2
+      exit 1
+    fi
+    eval "${_dsh_secret_name}=\"\${_dsh_secret_val}\""
+    eval "export ${_dsh_secret_name}"
+    unset "${_dsh_secret_var}"
+  done
+  unset _dsh_secret_vars _dsh_secret_var _dsh_secret_name _dsh_secret_file _dsh_secret_existing _dsh_secret_val
 fi
 
 # Superagent declarative setup: gh authentication, repository clone, initial

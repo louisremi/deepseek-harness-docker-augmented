@@ -94,10 +94,11 @@ docker compose --env-file .env.superagent \
 Four settings cover a complete zero-UI GitHub deployment:
 
 - `DEEPSEEK_API_KEY_FILE` (Docker secret, recommended; all variants, see
-  [the install guide](install.md#deepseek-api-key-from-a-file))
+  [the install guide](install.md#api-keys-and-secrets-from-files))
   or `DEEPSEEK_API_KEY`: supplies the DeepSeek API key to dsh's credential
   resolver (a key saved later in **Settings → Models** still takes precedence,
-  and rotating the secret takes effect on restart).
+  and rotating the secret takes effect on restart). For non-DeepSeek providers,
+  use `DSH_SECRET_<NAME>_FILE` (below).
 - `DSH_SUPERAGENT_GH_TOKEN_FILE` (Docker secret, recommended) or
   `DSH_SUPERAGENT_GH_TOKEN`: authenticates `gh` into `$GH_CONFIG_DIR` via
   `gh auth login --with-token` and is unset before `dsh` starts (because
@@ -145,10 +146,36 @@ Optional env vars in [compose.superagent.yaml](../compose.superagent.yaml) cover
 
 For custom Policy rules, admission tables, Feishu, or full prompt overrides,
 mount a YAML or JSON file and point `DSH_SUPERAGENT_SEED_FILE` at it (env vars
-override matching seed-file fields). For non-DeepSeek model providers
-(`@deepseek-ai/dsh-llm-pi-ai`), add a dsh `--patch` overlay defining the
-provider row and reference it in `DSH_SUPERAGENT_EVAL_MODEL` /
-`DSH_SUPERAGENT_EXECUTOR_MODEL`.
+override matching seed-file fields).
+
+For non-DeepSeek model providers (`@deepseek-ai/dsh-llm-pi-ai`), add a dsh
+`--patch` overlay defining the provider row with `apiKeyEnv: MYPROVIDER_API_KEY`,
+reference it in `DSH_SUPERAGENT_EVAL_MODEL` / `DSH_SUPERAGENT_EXECUTOR_MODEL`,
+and pass the key from a Docker secret with
+`DSH_SECRET_MYPROVIDER_API_KEY_FILE=/run/secrets/myprovider_api_key` in
+`compose.superagent.secrets.yaml` (all variants; see
+[API keys and secrets from files](install.md#api-keys-and-secrets-from-files)):
+
+```yaml
+services:
+  deepseek-harness:
+    secrets: [myprovider_api_key, superagent_gh_token]
+    environment:
+      DSH_SECRET_MYPROVIDER_API_KEY_FILE: /run/secrets/myprovider_api_key
+      DSH_SUPERAGENT_GH_TOKEN_FILE: /run/secrets/superagent_gh_token
+secrets:
+  myprovider_api_key:  { file: ./secrets/myprovider_api_key }
+  superagent_gh_token: { file: ./secrets/superagent_gh_token }
+```
+
+**Testing pitfall (`docker compose exec`):** `docker compose exec deepseek-harness dsh headless …`
+starts a new process directly inside the container and does **not** run the
+entrypoint, so it does not inherit variables exported from `DEEPSEEK_API_KEY_FILE`
+or `DSH_SECRET_<NAME>_FILE`. It will report `MISSING_CREDENTIAL` even though
+the running `dsh web` server process (and the Superagent's sessions) has the
+key in its environment. To test with `dsh headless` via `exec`, pass the env
+var explicitly on that command, or verify through a session in the running
+server.
 
 ## Manual setup
 
