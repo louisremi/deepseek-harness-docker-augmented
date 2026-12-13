@@ -149,19 +149,28 @@ The noVNC port 6080 has no authentication of its own: never publish it.
   home (`GH_CONFIG_DIR=/home/node/.dsh/gh`,
   `GLAB_CONFIG_DIR=/home/node/.dsh/glab-cli`), so `gh auth login` survives a
   restart.
-- **`ocr`** (OpenCodeReview) is meant to be driven in **delegation mode**,
-  which needs no provider setup: `ocr delegate preview --format json` lists the
-  changed files worth reviewing, `ocr delegate rule --format json <path...>`
-  returns the review rules that apply to them, and the agent (inside dsh, with
-  its own model) reviews the diffs and reports the findings. Delegate mode
-  writes nothing to `$HOME` and makes no network calls. The native pipeline
-  (`ocr review`, which calls an LLM itself) is not configured: if you want it,
-  `ocr config provider` / `ocr config model` write
-  `$HOME/.opencodereview/config.json`, and
-  `OCR_LLM_URL`/`OCR_LLM_TOKEN`/`OCR_LLM_MODEL` (or the `ANTHROPIC_*`
-  equivalents) are read from the environment. Telemetry is off by default
-  (enable it only with `OCR_ENABLE_TELEMETRY=1` or `telemetry.enabled: true` in
-  that file), and the binary has no update check or self-updater.
+- **`ocr`** (OpenCodeReview) works in **delegation mode** with no provider
+  setup: `ocr delegate preview --format json` lists the changed files worth
+  reviewing, `ocr delegate rule --format json <path...>` returns the review
+  rules that apply to them, and the agent (inside dsh, with its own model)
+  reviews the diffs and reports the findings. Delegate mode writes nothing to
+  `$HOME` and makes no network calls. For the native pipeline (`ocr review`,
+  `ocr llm test`), no provider or key is baked into the image, but on first
+  start the entrypoint seeds `$HOME/.opencodereview/config.json` (or
+  `$OCR_HOME/config.json`) when it does not exist, using `api_key_cmd` (no raw
+  key written to disk): it reuses `DEEPSEEK_API_KEY_FILE` / `DEEPSEEK_API_KEY`,
+  a dsh `--patch` provider row (`@deepseek-ai/dsh-llm-pi-ai`), or explicit
+  `DSH_OCR_*` overrides (`DSH_OCR_PROVIDER`, `DSH_OCR_MODEL`, `DSH_OCR_URL`,
+  `DSH_OCR_PROTOCOL`, `DSH_OCR_API_KEY_FILE` / `_ENV` / `_CMD`; set
+  `DSH_OCR_PROVIDER=none` or `DSH_AUGMENTED_SEED=0` to skip). An existing
+  `config.json` is never modified; you can also configure it interactively
+  (`ocr config provider` / `ocr config model`), non-interactively
+  (`ocr config set ...`, see
+  [docs/superagent.md](superagent.md#opencodereview-ocr-provider-configuration)),
+  or via `OCR_LLM_URL`/`OCR_LLM_TOKEN`/`OCR_LLM_MODEL` (or the `ANTHROPIC_*`
+  equivalents). Telemetry is off by default (enable it only with
+  `OCR_ENABLE_TELEMETRY=1` or `telemetry.enabled: true` in that file), and the
+  binary has no update check or self-updater.
 - **The model-facing `AGENTS.md`.** dsh loads a shared user-global
   `$DSH_AGENTS_HOME/AGENTS.md` after your `$DSH_HOME/AGENTS.md`. The image sets
   `DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents` (read-only, so it

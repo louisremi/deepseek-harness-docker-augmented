@@ -34,7 +34,7 @@ grep -o 'deepseek-harness-augmented: cross-site page loads' "${client_conn_js}"
 sha256sum "${auth_token_js}" "${client_conn_js}"
 
 section "runtime scripts"
-sha256sum /usr/local/bin/augmented-entrypoint /opt/deepseek-harness-augmented/augmented-bash-env
+sha256sum /usr/local/bin/augmented-entrypoint /usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs /opt/deepseek-harness-augmented/augmented-bash-env
 
 section "model-facing instructions"
 printf 'DSH_AGENTS_HOME=%s\n' "${DSH_AGENTS_HOME:-}"

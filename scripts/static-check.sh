@@ -495,6 +495,251 @@ else
 fi
 check "augmented-entrypoint unsets secret env vars before exec and never echoes them" superagent_secret_hygiene
 
+step "OCR config seeding (scripts/augmented-ocr-seed.mjs)"
+ocr_seed_wiring() {
+  grep -qxF 'COPY scripts/augmented-ocr-seed.mjs /usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs' Dockerfile \
+    && grep -qF 'node --check /usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs;' Dockerfile \
+    && grep -qF '/usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs' scripts/write-manifest.sh \
+    && grep -qF 'deepseek_key_file="${DEEPSEEK_API_KEY_FILE}"' scripts/augmented-entrypoint \
+    && grep -qF '/usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs' scripts/augmented-entrypoint \
+    && awk '
+      /sa_clone\(\)/ { clone_line = NR }
+      /augmented-ocr-seed\.mjs/ && !ocr_line { ocr_line = NR }
+      END { exit !(clone_line > 0 && ocr_line > clone_line) }
+    ' scripts/augmented-entrypoint
+}
+ocr_seed_unit_tests() {
+  node --input-type=module - <<'JS'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  DEFAULT_DEEPSEEK_MODEL,
+  buildCatCmd,
+  buildPrintenvCmd,
+  extractPatchProviders,
+  mapPiAiProtocol,
+  parseMinimalYaml,
+  parseRoleModel,
+  resolveOcrConfig,
+  resolveOcrDir,
+  writeOcrConfig,
+} from './scripts/augmented-ocr-seed.mjs'
+
+// 1. Bare env -> skip
+assert.deepEqual(resolveOcrConfig({ env: {}, argv: [] }), { status: 'skip' })
+
+// 2. DeepSeek via DEEPSEEK_API_KEY env -> printenv, never embeds secret
+const dsEnv = resolveOcrConfig({ env: { DEEPSEEK_API_KEY: 'sk-secret-value-123' }, argv: [] })
+assert.equal(dsEnv.status, 'seed')
+assert.deepEqual(dsEnv.config, {
+  provider: 'deepseek',
+  providers: {
+    deepseek: {
+      api_key_cmd: 'printenv DEEPSEEK_API_KEY',
+      model: DEFAULT_DEEPSEEK_MODEL,
+    },
+  },
+  llm: {},
+})
+assert.ok(!JSON.stringify(dsEnv.config).includes('sk-secret-value-123'))
+
+// 3. DeepSeek via DEEPSEEK_API_KEY_FILE -> cat <path>, safe quoting for metachars
+const dsFile = resolveOcrConfig({ env: {}, deepseekKeyFile: '/run/secrets/deepseek_api_key' })
+assert.equal(dsFile.status, 'seed')
+assert.equal(dsFile.config.providers.deepseek.api_key_cmd, 'cat /run/secrets/deepseek_api_key')
+assert.equal(buildCatCmd("/run/secrets/my key;rm -rf /'x").cmd, "cat '/run/secrets/my key;rm -rf /'\\''x'")
+assert.ok(buildCatCmd('/run/secrets/bad`cmd').error)
+assert.ok(buildCatCmd('/run/secrets/bad\nline').error)
+assert.ok(buildPrintenvCmd('BAD;CMD').error)
+assert.equal(buildPrintenvCmd('MY_KEY_1').cmd, 'printenv MY_KEY_1')
+
+// 4. Role model hint + DSH_OCR_MODEL override
+assert.deepEqual(parseRoleModel('myprov/vendor/Model-Name:high'), { provider: 'myprov', model: 'vendor/Model-Name' })
+const dsRole = resolveOcrConfig({
+  env: { DEEPSEEK_API_KEY: 'sk-1', DSH_SUPERAGENT_EXECUTOR_MODEL: 'deepseek-official/deepseek-flash:high' },
+})
+assert.equal(dsRole.config.providers.deepseek.model, 'deepseek-flash')
+const dsModelOverride = resolveOcrConfig({
+  env: { DEEPSEEK_API_KEY: 'sk-1', DSH_SUPERAGENT_EXECUTOR_MODEL: 'deepseek-official/deepseek-flash', DSH_OCR_MODEL: 'deepseek-chat' },
+})
+assert.equal(dsModelOverride.config.providers.deepseek.model, 'deepseek-chat')
+
+// 5. Opt-out via DSH_OCR_PROVIDER=none|0
+assert.deepEqual(resolveOcrConfig({ env: { DEEPSEEK_API_KEY: 'sk-1', DSH_OCR_PROVIDER: 'none' } }), { status: 'skip' })
+assert.deepEqual(resolveOcrConfig({ env: { DEEPSEEK_API_KEY: 'sk-1', DSH_OCR_PROVIDER: '0' } }), { status: 'skip' })
+
+// 6. --patch YAML parsing (both provider row and adapter providers dict)
+const patchRowDoc = parseMinimalYaml(`
+# Custom provider row
+- insert:
+    - id: llm-pi-ai-myprov
+      name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: myprov
+        displayName: My Provider
+        apiKeyEnv: MYPROV_API_KEY
+        api: openai-completions
+        baseURL: https://llm.example.com/v1
+        models:
+          - id: vendor/Model-Name
+`)
+const provMap = extractPatchProviders(patchRowDoc)
+assert.equal(provMap.get('myprov')?.baseURL, 'https://llm.example.com/v1')
+assert.equal(provMap.get('myprov')?.protocol, 'openai')
+assert.equal(provMap.get('myprov')?.apiKeyEnv, 'MYPROV_API_KEY')
+assert.deepEqual(provMap.get('myprov')?.models, ['vendor/Model-Name'])
+
+const customFromPatch = resolveOcrConfig({
+  env: { MYPROV_API_KEY: 'sk-custom-secret' },
+  argv: ['web', '--patch', '/run/provider.patch.yml', '--no-open'],
+  loadPatch: () => patchRowDoc,
+})
+assert.equal(customFromPatch.status, 'seed')
+assert.deepEqual(customFromPatch.config, {
+  provider: 'myprov',
+  custom_providers: {
+    myprov: {
+      api_key_cmd: 'printenv MYPROV_API_KEY',
+      url: 'https://llm.example.com/v1',
+      protocol: 'openai',
+      model: 'vendor/Model-Name',
+    },
+  },
+  llm: {},
+})
+assert.ok(!JSON.stringify(customFromPatch.config).includes('sk-custom-secret'))
+
+// Built-in OCR provider from --patch adapter dict goes under `providers`, not `custom_providers`
+const patchDictDoc = parseMinimalYaml(`
+- name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      anthropic:
+        apiKeyEnv: ANTH_KEY
+        api: anthropic-messages
+        models:
+          - id: claude-sonnet-4-6
+`)
+const builtinFromPatch = resolveOcrConfig({
+  env: { ANTH_KEY: 'sk-ant' },
+  argv: ['web', '--patch=/run/anth.patch.yml'],
+  loadPatch: () => patchDictDoc,
+})
+assert.equal(builtinFromPatch.status, 'seed')
+assert.equal(builtinFromPatch.config.custom_providers, undefined)
+assert.deepEqual(builtinFromPatch.config.providers.anthropic, {
+  api_key_cmd: 'printenv ANTH_KEY',
+  protocol: 'anthropic',
+  model: 'claude-sonnet-4-6',
+})
+
+// Multiple --patch providers: DSH_SUPERAGENT_EXECUTOR_MODEL picks the matching one
+const multiDoc = parseMinimalYaml(`
+- insert:
+    - name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: provA
+        apiKeyEnv: PROVA_KEY
+        api: openai-completions
+        baseURL: https://a.example.com/v1
+        models:
+          - id: model-a
+    - name: '@deepseek-ai/dsh-llm-pi-ai/provider'
+      config:
+        provider: provB
+        apiKeyEnv: PROVB_KEY
+        api: openai-responses
+        baseURL: https://b.example.com/v1
+        models:
+          - id: model-b
+`)
+const pickedByRole = resolveOcrConfig({
+  env: { PROVA_KEY: '1', PROVB_KEY: '2', DSH_SUPERAGENT_EXECUTOR_MODEL: 'provA/vendor/custom-a:medium' },
+  argv: ['web', '--patch', '/run/multi.patch.yml'],
+  loadPatch: () => multiDoc,
+})
+assert.equal(pickedByRole.status, 'seed')
+assert.equal(pickedByRole.config.provider, 'provA')
+assert.equal(pickedByRole.config.custom_providers.provA.model, 'vendor/custom-a')
+
+// Pure DSH_OCR_* overrides with secret file
+const pureOverride = resolveOcrConfig({
+  env: {
+    DSH_OCR_PROVIDER: 'mygateway',
+    DSH_OCR_URL: 'https://llm.example.com/v1',
+    DSH_OCR_PROTOCOL: 'openai',
+    DSH_OCR_MODEL: 'vendor/Model-Name',
+    DSH_OCR_API_KEY_FILE: '/run/secrets/mygateway_key',
+  },
+  checkFile: (p) => p === '/run/secrets/mygateway_key',
+})
+assert.equal(pureOverride.status, 'seed')
+assert.deepEqual(pureOverride.config, {
+  provider: 'mygateway',
+  custom_providers: {
+    mygateway: {
+      api_key_cmd: 'cat /run/secrets/mygateway_key',
+      url: 'https://llm.example.com/v1',
+      protocol: 'openai',
+      model: 'vendor/Model-Name',
+    },
+  },
+  llm: {},
+})
+
+// 7. Protocol mapping & invalid overrides warn cleanly
+assert.equal(mapPiAiProtocol('openai-completions'), 'openai')
+assert.equal(mapPiAiProtocol('openai-responses'), 'openai-responses')
+assert.equal(mapPiAiProtocol('anthropic-messages'), 'anthropic')
+assert.equal(mapPiAiProtocol('bedrock-converse-stream'), 'anthropic-bedrock')
+assert.equal(mapPiAiProtocol('unknown-proto'), null)
+
+assert.equal(resolveOcrConfig({ env: { DSH_OCR_API_KEY_FILE: '/a', DSH_OCR_API_KEY_CMD: 'cat /a' } }).status, 'warn')
+assert.equal(resolveOcrConfig({ env: { DEEPSEEK_API_KEY: 'sk-1', DSH_OCR_PROTOCOL: 'bogus' } }).status, 'warn')
+assert.equal(resolveOcrConfig({ env: { DEEPSEEK_API_KEY: 'sk-1', DSH_OCR_URL: 'ftp://bad' } }).status, 'warn')
+assert.equal(resolveOcrConfig({ env: { DEEPSEEK_API_KEY: 'sk-1', DSH_OCR_API_KEY_ENV: 'BAD;VAR' } }).status, 'warn')
+assert.equal(resolveOcrConfig({ env: { DEEPSEEK_API_KEY: 'sk-1', DSH_OCR_API_KEY_CMD: 'cat `id`' } }).status, 'warn')
+assert.equal(resolveOcrConfig({ env: { DSH_OCR_PROVIDER: 'custom-incomplete' } }).status, 'warn')
+assert.equal(resolveOcrConfig({ env: { DSH_OCR_PROVIDER: 'deepseek', DSH_OCR_API_KEY_FILE: '/missing' }, checkFile: () => false }).status, 'warn')
+
+// 8. resolveOcrDir & writeOcrConfig: atomic 0600 write, preserves existing, refuses symlinks
+assert.equal(resolveOcrDir({ HOME: '/workspace' }).dir, '/workspace/.opencodereview')
+assert.equal(resolveOcrDir({ HOME: '/workspace', OCR_HOME: '/data/ocr' }).dir, '/data/ocr')
+assert.ok(resolveOcrDir({ HOME: '/workspace', OCR_HOME: 'relative/ocr' }).error)
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocr-seed-unit-'))
+try {
+  const ocrDir = path.join(tmp, '.opencodereview')
+  const w1 = writeOcrConfig({ ocrDir, config: dsFile.config })
+  assert.equal(w1.status, 'written')
+  assert.equal(fs.statSync(w1.path).mode & 0o777, 0o600)
+  assert.deepEqual(JSON.parse(fs.readFileSync(w1.path, 'utf8')), dsFile.config)
+  assert.deepEqual(fs.readdirSync(ocrDir), ['config.json'])
+
+  // Never overwrites existing config.json
+  fs.writeFileSync(w1.path, '{"provider":"user-custom"}\n')
+  const w2 = writeOcrConfig({ ocrDir, config: dsEnv.config })
+  assert.equal(w2.status, 'exists')
+  assert.equal(fs.readFileSync(w1.path, 'utf8'), '{"provider":"user-custom"}\n')
+
+  // Refuses symlinked .opencodereview directory
+  const symDir = path.join(tmp, 'sym-ocr')
+  const realTarget = path.join(tmp, 'real-target')
+  fs.mkdirSync(realTarget)
+  fs.symlinkSync(realTarget, symDir)
+  const w3 = writeOcrConfig({ ocrDir: symDir, config: dsEnv.config })
+  assert.equal(w3.status, 'warn')
+  assert.ok(!fs.existsSync(path.join(realTarget, 'config.json')))
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true })
+}
+JS
+}
+check "Dockerfile, entrypoint and write-manifest wire augmented-ocr-seed.mjs after sa_clone" ocr_seed_wiring
+check "augmented-ocr-seed.mjs unit tests (DeepSeek, --patch, DSH_OCR_*, quoting, symlinks, existing config)" ocr_seed_unit_tests
+
 step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
 # The overlay is checked against an allow-list: every key of both services
 # and of the file is named here, so adding one (cap_add, security_opt,
@@ -751,6 +996,7 @@ check "augmented-bash-env parses (bash -n)" bash -n scripts/augmented-bash-env
 check "refresh-checksums.py compiles" python3 -m py_compile scripts/refresh-checksums.py
 check "install-dsh-plugins.mjs parses" node --check scripts/install-dsh-plugins.mjs
 check "augmented-entrypoint parses (sh -n)" sh -n scripts/augmented-entrypoint
+check "augmented-ocr-seed.mjs parses" node --check scripts/augmented-ocr-seed.mjs
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
 check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs

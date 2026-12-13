@@ -521,10 +521,12 @@ COPY --from=tool-atuin --chown=root:root /tmp/out/atuin /usr/local/bin/atuin
 COPY --from=tool-ocr --chown=root:root /tmp/out/ocr /usr/local/bin/ocr
 
 # ---------- Entrypoint wrapper ----------------------------------------------
-# Seeds the profile (above), then execs upstream's entrypoint unchanged.
-# Setting ENTRYPOINT resets CMD, so CMD restates upstream's exactly
-# (scripts/smoke.sh compares it with the base image's).
+# Seeds the profile (above) and optional first-start OCR provider config, then
+# execs upstream's entrypoint unchanged. Setting ENTRYPOINT resets CMD, so CMD
+# restates upstream's exactly (scripts/smoke.sh compares it with the base
+# image's).
 COPY scripts/augmented-entrypoint /usr/local/bin/augmented-entrypoint
+COPY scripts/augmented-ocr-seed.mjs /usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs
 
 # ---------- Model-facing instructions ---------------------------------------
 # dsh loads $DSH_HOME/AGENTS.md (the user's own) and then $DSH_AGENTS_HOME/AGENTS.md
@@ -558,7 +560,9 @@ ENV DSH_ALWAYS_ON=1
 COPY scripts/write-manifest.sh /usr/local/lib/deepseek-harness-augmented/write-manifest.sh
 RUN set -eux; \
     chmod 0755 /usr/local/bin/augmented-entrypoint /usr/local/lib/deepseek-harness-augmented/write-manifest.sh; \
+    chmod 0644 /usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs; \
     sh -n /usr/local/bin/augmented-entrypoint; \
+    node --check /usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs; \
     chmod 0644 "${BASH_ENV}"; \
     bash -n "${BASH_ENV}"; \
     base_variant="${VARIANT}"; [ "${VARIANT}" != superagent ] || base_variant=bwrap; \

@@ -82,7 +82,8 @@ short; do not put repository instructions there.
 | `scripts/check-superagent-deps.mjs` | Build-time (superagent builder stage): fails with `SUPERAGENT GUARD:` unless the plugin's installed production dependencies are exactly the fork's locked ones (names, versions, nothing extra). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules and the why; `docs/install.md` what users with their own `BASH_ENV` must do. |
-| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, reads optional `DEEPSEEK_API_KEY_FILE`, then execs upstream's entrypoint. Superagent variant: refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN[_FILE]` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state), and exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`. |
+| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, reads optional `DEEPSEEK_API_KEY_FILE`, then invokes `augmented-ocr-seed.mjs` and execs upstream's entrypoint. Superagent variant: refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN[_FILE]` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state), and exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`. |
+| `scripts/augmented-ocr-seed.mjs` | Runtime (invoked by `augmented-entrypoint` after any Superagent clone, skipped on info commands or `DSH_AUGMENTED_SEED=0`): seeds `${OCR_HOME:-$HOME/.opencodereview}/config.json` (`0600`) once when absent, reusing `DEEPSEEK_API_KEY[_FILE]`, a dsh `--patch` provider row (`@deepseek-ai/dsh-llm-pi-ai`), or `DSH_OCR_*` overrides via `api_key_cmd` (never writes a secret value, never modifies an existing file, never blocks startup). |
 | `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
@@ -165,9 +166,11 @@ short; do not put repository instructions there.
   replace upstream's node or python3.
 - **No AI coding-agent CLIs** (Claude Code, Gemini, Codex, Cursor, Task Master, …).
   The one LLM-backed tool is `ocr` (OpenCodeReview), a code-review CLI installed
-  in **delegation mode**: it selects files and resolves rules, the agent's own
-  model reviews, so no provider configuration or API key is baked in. Its
-  native pipeline (`ocr review` with a provider key) is out of scope.
+  with no provider configuration or API key baked into the image: delegation
+  mode needs no provider, and at runtime `augmented-entrypoint`
+  (`scripts/augmented-ocr-seed.mjs`) can seed `$HOME/.opencodereview/config.json`
+  once via `api_key_cmd` from dsh's DeepSeek config, a `--patch` provider row,
+  or `DSH_OCR_*` overrides (never embedding a raw key).
 - **Plugins:** a plugin that ships enabled must be compatible with the base
   dsh (the build fails otherwise). Only disabled plugins get an exact-version
   exemption. Moving a plugin between enabled and disabled is a human decision.

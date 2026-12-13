@@ -939,6 +939,7 @@ YAML
     --env DSH_SUPERAGENT_GITHUB_ALLOWED=alice \
     --env DSH_SUPERAGENT_PAUSED=true \
     --env DSH_SUPERAGENT_REPO_DIR=/workspace \
+    --env DEEPSEEK_API_KEY=sk-smoke-clone \
     --env GIT_CONFIG_COUNT=1 \
     --env GIT_CONFIG_KEY_0=url./srv/smoke-src/.insteadOf \
     --env GIT_CONFIG_VALUE_0=https://github.com/ \
@@ -949,10 +950,11 @@ YAML
   in_container "${clone_c}" '
     test -d /workspace/.git
     test "$(cat /workspace/README)" = smoke
+    test -f /workspace/.opencodereview/config.json
     if ls -A /workspace | grep -q augmented-clone; then exit 1; fi
-  ' || fail "superagent: the clone into the /workspace mount point is incomplete or left its temporary directory behind"
+  ' || fail "superagent: the clone into the /workspace mount point is incomplete, left its temporary directory behind, or did not seed OCR config afterwards"
   docker stop --time 60 "${clone_c}" >/dev/null
-  pass "superagent: auto-clone into a repository directory that is a mount point (/workspace)"
+  pass "superagent: auto-clone into a repository directory that is a mount point (/workspace), then OCR config seeded"
 
   # A fresh home whose clone fails (no network here) must stop before seeding,
   # not start unpaused on a Source whose checkout does not exist.
@@ -1127,6 +1129,15 @@ in_container "${key_c}" '
   done
   test "$found" = 1
 ' || fail "DEEPSEEK_API_KEY_FILE was not exported as DEEPSEEK_API_KEY (or _FILE lingered)"
+in_container "${key_c}" '
+  cfg=/workspace/.opencodereview/config.json
+  test -f "$cfg"
+  test "$(stat -c %a "$cfg")" = 600
+  ! grep -q "sk-smoke-deepseek-key" "$cfg"
+  jq -e '\''.provider == "deepseek" and .providers.deepseek.api_key_cmd == "cat /run/smoke-deepseek-key" and .providers.deepseek.model == "deepseek-v4-pro"'\'' "$cfg" >/dev/null
+' || fail "DEEPSEEK_API_KEY_FILE did not seed /workspace/.opencodereview/config.json with api_key_cmd (0600, no raw secret)"
+logged "${key_c}" -qF 'augmented: seeded /workspace/.opencodereview/config.json' \
+  || { logs "${key_c}" >&2; fail "no 'seeded /workspace/.opencodereview/config.json' log line"; }
 docker stop --time 60 "${key_c}" >/dev/null
 # A readable key file, so only the "set only one" check can refuse it.
 # `"${image}" true` runs `dsh true`: check the message, not just the exit.
@@ -1139,7 +1150,115 @@ docker run --name "${bad_key}" "${hardening[@]}" --shm-size 1g \
   && fail "container started despite both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE set"
 logged "${bad_key}" -qF 'both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one' \
   || { logs "${bad_key}" >&2; fail "no 'set only one' message when both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set"; }
-pass "DEEPSEEK_API_KEY_FILE: exported to dsh as DEEPSEEK_API_KEY without the _FILE variable; both set at once refuses to start"
+pass "DEEPSEEK_API_KEY_FILE: exported to dsh as DEEPSEEK_API_KEY without the _FILE variable, seeded OCR config with api_key_cmd (0600, no secret); both set refuses to start"
+
+# OCR first-start config seeding (all variants): skipped when nothing is
+# configured, on info commands, under DSH_AUGMENTED_SEED=0, or with
+# DSH_OCR_PROVIDER=none; never overwrites an existing config.json; works live
+# with `ocr llm test` for both DEEPSEEK_API_KEY (printenv) and a --patch
+# provider row + DSH_OCR_API_KEY_FILE (cat).
+! in_container "${main}" 'test -e /workspace/.opencodereview' \
+  || fail "unconfigured container created /workspace/.opencodereview"
+docker run --rm "${hardening[@]}" \
+  --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --entrypoint node "${image}" --input-type=module -e '
+import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
+import fs from "node:fs"
+import http from "node:http"
+import path from "node:path"
+import { promisify } from "node:util"
+
+const execFileAsync = promisify(execFile)
+const requests = []
+const server = http.createServer((req, res) => {
+  let body = ""
+  req.on("data", (c) => (body += c))
+  req.on("end", () => {
+    requests.push({ auth: req.headers.authorization, body: JSON.parse(body || "{}") })
+    res.writeHead(200, { "content-type": "application/json" })
+    res.end(JSON.stringify({
+      id: "chatcmpl-smoke",
+      object: "chat.completion",
+      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    }))
+  })
+})
+await new Promise((r) => server.listen(0, "127.0.0.1", r))
+const baseUrl = `http://127.0.0.1:${server.address().port}/v1`
+const ep = "/usr/local/bin/augmented-entrypoint"
+const runEp = async (args, env) => {
+  try {
+    await execFileAsync(ep, args, { env: { ...process.env, ...env }, timeout: 20000 })
+  } catch {
+    // `augmented-entrypoint true` runs `dsh true` after seeding and exits non-zero.
+  }
+}
+
+try {
+  // 1. Info command, DSH_AUGMENTED_SEED=0, and DSH_OCR_PROVIDER=none skip seeding.
+  for (const [label, args, extra] of [
+    ["info-cmd", ["--version"], { DEEPSEEK_API_KEY: "sk-skip" }],
+    ["no-seed", ["true"], { DEEPSEEK_API_KEY: "sk-skip", DSH_AUGMENTED_SEED: "0" }],
+    ["opt-out", ["true"], { DEEPSEEK_API_KEY: "sk-skip", DSH_OCR_PROVIDER: "none" }],
+  ]) {
+    const h = `/workspace/ocr-smoke-${label}`
+    fs.mkdirSync(h, { recursive: true })
+    await runEp(args, { HOME: h, ...extra })
+    assert.ok(!fs.existsSync(path.join(h, ".opencodereview")), `${label} should not create .opencodereview`)
+  }
+
+  // 2. DEEPSEEK_API_KEY env -> printenv DEEPSEEK_API_KEY + live `ocr llm test`
+  const hEnv = "/workspace/ocr-smoke-env"
+  fs.mkdirSync(hEnv, { recursive: true })
+  await runEp(["true"], { HOME: hEnv, DEEPSEEK_API_KEY: "sk-smoke-ocr-env", DSH_OCR_URL: baseUrl })
+  const cfgEnvPath = path.join(hEnv, ".opencodereview/config.json")
+  const cfgEnvRaw = fs.readFileSync(cfgEnvPath, "utf8")
+  assert.ok(!cfgEnvRaw.includes("sk-smoke-ocr-env"), "raw secret leaked into config.json")
+  assert.equal(fs.statSync(cfgEnvPath).mode & 0o777, 0o600)
+  await execFileAsync("ocr", ["llm", "test"], {
+    env: { ...process.env, HOME: hEnv, DEEPSEEK_API_KEY: "sk-smoke-ocr-env" },
+    timeout: 10000,
+  })
+  assert.equal(requests.at(-1).auth, "Bearer sk-smoke-ocr-env")
+  assert.equal(requests.at(-1).body.model, "deepseek-v4-pro")
+
+  // 3. Existing config.json is never overwritten.
+  await runEp(["true"], { HOME: hEnv, DEEPSEEK_API_KEY: "sk-smoke-ocr-env", DSH_OCR_MODEL: "should-not-overwrite" })
+  assert.equal(JSON.parse(fs.readFileSync(cfgEnvPath, "utf8")).providers.deepseek.model, "deepseek-v4-pro")
+
+  // 4. --patch YAML provider row + DSH_OCR_API_KEY_FILE -> custom_providers + live `ocr llm test`
+  const hPatch = "/workspace/ocr-smoke-patch"
+  fs.mkdirSync(hPatch, { recursive: true })
+  const customKeyFile = "/tmp/smoke-ocr-custom-key"
+  fs.writeFileSync(customKeyFile, "sk-smoke-custom-file\n", { mode: 0o600 })
+  const patchFile = "/tmp/smoke-ocr-provider.patch.yml"
+  fs.writeFileSync(patchFile, [
+    "- insert:",
+    "    - id: llm-pi-ai-myprov",
+    "      name: \"@deepseek-ai/dsh-llm-pi-ai/provider\"",
+    "      config:",
+    "        provider: myprov",
+    "        apiKeyEnv: MYPROV_API_KEY",
+    "        api: openai-completions",
+    `        baseURL: ${baseUrl}`,
+    "        models:",
+    "          - id: vendor/Model-Name",
+    "",
+  ].join("\n"))
+  await runEp(["true", "--patch", patchFile], { HOME: hPatch, DSH_OCR_API_KEY_FILE: customKeyFile })
+  const cfgPatchPath = path.join(hPatch, ".opencodereview/config.json")
+  const cfgPatchRaw = fs.readFileSync(cfgPatchPath, "utf8")
+  assert.ok(!cfgPatchRaw.includes("sk-smoke-custom-file"), "raw secret leaked into custom provider config.json")
+  await execFileAsync("ocr", ["llm", "test"], { env: { ...process.env, HOME: hPatch }, timeout: 10000 })
+  assert.equal(requests.at(-1).auth, "Bearer sk-smoke-custom-file")
+  assert.equal(requests.at(-1).body.model, "vendor/Model-Name")
+} finally {
+  server.close()
+}
+' || fail "OCR first-start config seeding runtime checks failed"
+pass "OCR config seeding: skipped when unconfigured/info/DSH_AUGMENTED_SEED=0/none; preserves existing config; DeepSeek env and --patch + DSH_OCR_API_KEY_FILE pass live ocr llm test"
 
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Entrypoint of louisremi/deepseek-harness-augmented: seed the `web` profile,
-# resolve optional file-backed secrets and declarative Superagent setup, then
-# hand over to upstream's entrypoint unchanged.
+# resolve optional file-backed secrets, declarative Superagent setup and
+# first-start OCR provider config, then hand over to upstream's entrypoint
+# unchanged.
 #
 # The image carries a pre-built `web` profile (dsh plugins + pnpm store) in
 # SEED_DIR. A Harness home without a `web` profile (fresh named volume, empty
@@ -26,11 +27,13 @@ home="${DSH_HOME:-/home/node/.dsh}"
 while :; do case "${home}" in /|*[!/]) break ;; esac; home="${home%/}"; done
 profile="${home}/profiles/web"
 seed_json_tmp=""
+deepseek_key_file=""
 
 cleanup_tmp() {
   if [ -n "${seed_json_tmp}" ]; then
     rm -f "${seed_json_tmp}"
     seed_json_tmp=""
+deepseek_key_file=""
   fi
 }
 trap cleanup_tmp EXIT
@@ -199,6 +202,7 @@ if ! is_info_cmd "$@"; then
       echo "augmented: DEEPSEEK_API_KEY_FILE (${DEEPSEEK_API_KEY_FILE}) is empty" >&2
       exit 1
     fi
+    deepseek_key_file="${DEEPSEEK_API_KEY_FILE}"
     export DEEPSEEK_API_KEY
     unset DEEPSEEK_API_KEY_FILE
   fi
@@ -472,6 +476,21 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
   if [ -z "${DSH_SUPERAGENT_DEFAULT_WORKSPACE:-}" ] && [ -n "${sa_repo_dir}" ] && [ -d "${sa_repo_dir}" ]; then
     DSH_SUPERAGENT_DEFAULT_WORKSPACE="${sa_repo_dir}"
     export DSH_SUPERAGENT_DEFAULT_WORKSPACE
+  fi
+fi
+
+# Optional first-start OpenCodeReview (ocr) provider config (all variants):
+# reuse DEEPSEEK_API_KEY[_FILE], a --patch provider row, or DSH_OCR_* overrides
+# through api_key_cmd so no secret lands in $HOME/.opencodereview/config.json.
+# Runs after the Superagent clone so DSH_SUPERAGENT_REPO_DIR=/workspace starts
+# empty. Never edits an existing config.json or blocks container startup.
+if [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] && ! is_info_cmd "$@"; then
+  if [ -n "${deepseek_key_file}" ]; then
+    node /usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs \
+      --deepseek-key-file "${deepseek_key_file}" --dsh-home "${home}" -- "$@" || true
+  else
+    node /usr/local/lib/deepseek-harness-augmented/augmented-ocr-seed.mjs \
+      --dsh-home "${home}" -- "$@" || true
   fi
 fi
 

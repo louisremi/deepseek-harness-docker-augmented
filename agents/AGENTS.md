@@ -31,7 +31,7 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 | Search | `rg` (ripgrep), `fd`, `fzf`, `grep` |
 | Files & data | `bat`, `tree`, `jq`, `yq` (Mike Farah's YAML/JSON/XML processor), `file`, `zip`, `unzip`, `rsync` |
 | Version control | `git`, `gh` (GitHub CLI), `glab` (GitLab CLI) |
-| Code review | `ocr` (OpenCodeReview; delegate mode, no LLM key configured) |
+| Code review | `ocr` (OpenCodeReview; delegate mode by default, native review when configured) |
 | Shell & editing | `tmux`, `nano`, `shellcheck`, `atuin` (no shell integration configured) |
 | Network | `curl`, `wget`, `dig`, `ip`, `ss`, `ssh` |
 | Processes & debugging | `htop`, `ps`, `lsof`, `strace` |
@@ -50,10 +50,14 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
   that host (e.g. `dind:<port>`), not on `127.0.0.1`: publish with `-p <port>`,
   not `-p 127.0.0.1::<port>`. If `docker build` fails with `read-only file
   system`, rerun it with `DOCKER_CONFIG="$TMPDIR/.docker"`.
-- `ocr` runs in delegation mode: `ocr delegate preview --format json` selects
-  the files to review and `ocr delegate rule --format json <path...>` gives
-  their review rules; you review the diffs with your own model. It needs no
-  key and makes no network calls. Native `ocr review` is not configured.
+- `ocr` works in delegation mode with no provider setup:
+  `ocr delegate preview --format json` selects the files to review and
+  `ocr delegate rule --format json <path...>` gives their review rules; you
+  review the diffs with your own model (no key needed, no network calls).
+  Native `ocr review` also works when `$HOME/.opencodereview/config.json` is
+  present (seeded automatically on first start from the container's API
+  credentials or `DSH_OCR_*` settings, using `api_key_cmd` rather than storing
+  a key).
 - Use `tmux` for long-running tasks you need to keep alive while you work.
 
 ## Python: `python` vs `python3`

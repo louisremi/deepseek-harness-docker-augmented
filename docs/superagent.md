@@ -150,6 +150,51 @@ override matching seed-file fields). For non-DeepSeek model providers
 provider row and reference it in `DSH_SUPERAGENT_EVAL_MODEL` /
 `DSH_SUPERAGENT_EXECUTOR_MODEL`.
 
+### OpenCodeReview (`ocr`) provider configuration
+
+Delegation mode (`ocr delegate preview` / `ocr delegate rule`) needs no LLM
+configuration. If you also want native `ocr review` or `ocr llm test`, the
+entrypoint seeds `$HOME/.opencodereview/config.json` (which is
+`/workspace/.opencodereview/config.json`, on the workspace volume; or
+`$OCR_HOME/config.json` when `OCR_HOME` is set) **once on first start** when
+the file does not exist, using `api_key_cmd` so no secret is ever written to
+the workspace volume:
+
+- **DeepSeek (automatic):** when `DEEPSEEK_API_KEY_FILE` or `DEEPSEEK_API_KEY`
+  is configured, the entrypoint writes `provider: deepseek` with
+  `api_key_cmd` reading the secret file (`cat <path>`) or
+  `printenv DEEPSEEK_API_KEY`, and uses the model from
+  `DSH_SUPERAGENT_EXECUTOR_MODEL` / `DSH_SUPERAGENT_EVAL_MODEL` (for
+  `deepseek-official/<model>`) or `deepseek-v4-pro` by default.
+- **Other providers via `--patch` or `DSH_OCR_*`:** if your `command:` passes a
+  dsh `--patch` overlay defining a `@deepseek-ai/dsh-llm-pi-ai` provider row
+  (with `baseURL`, `api`, `apiKeyEnv`, and `models`), the entrypoint reuses it
+  automatically (selecting the row named by `DSH_SUPERAGENT_EXECUTOR_MODEL` /
+  `DSH_SUPERAGENT_EVAL_MODEL` when multiple rows are present). Any field can be
+  set or overridden with `DSH_OCR_PROVIDER`, `DSH_OCR_MODEL`, `DSH_OCR_URL`,
+  `DSH_OCR_PROTOCOL` (`openai`, `openai-responses`, `anthropic`, or
+  `anthropic-bedrock`), and at most one of `DSH_OCR_API_KEY_FILE` (Docker
+  secret path), `DSH_OCR_API_KEY_ENV` (env var name), or `DSH_OCR_API_KEY_CMD`.
+  Set `DSH_OCR_PROVIDER=none` (or `DSH_AUGMENTED_SEED=0`) to skip seeding.
+
+An existing `config.json` is never modified on restart. To configure or update
+a custom provider manually without an interactive prompt (keeping the API key
+in a Docker secret):
+
+```bash
+ocr config set provider myprovider
+ocr config set custom_providers.myprovider.url https://llm.example.com/v1
+ocr config set custom_providers.myprovider.protocol openai
+ocr config set custom_providers.myprovider.api_key_cmd "cat /run/secrets/myprovider_api_key"
+ocr config set model vendor/Model-Name
+```
+
+Verify with `ocr llm test` and `ocr review -c <sha>`. For a built-in provider
+listed by `ocr llm providers` (such as `deepseek`, `anthropic`, `openai`, or
+`openrouter`), use `providers.<name>.*` instead of `custom_providers.<name>.*`.
+Because `config.json` lives on the workspace volume, configuring it through the
+entrypoint (above) survives fresh workspace volumes automatically.
+
 ## Manual setup
 
 If you prefer manual interactive setup instead of declarative env vars:

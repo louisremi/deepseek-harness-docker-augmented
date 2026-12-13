@@ -7,6 +7,7 @@
 !scripts/write-manifest.sh
 !scripts/install-dsh-plugins.mjs
 !scripts/augmented-entrypoint
+!scripts/augmented-ocr-seed.mjs
 !scripts/augmented-bash-env
 !scripts/patch-dsh-fence.mjs
 !scripts/test-dsh-fence.mjs
