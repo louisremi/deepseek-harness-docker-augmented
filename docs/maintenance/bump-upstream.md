@@ -196,7 +196,8 @@ proposes the release.
 ## 3. Other upstream changes
 
 - Base OS changed (not trixie / Python not 3.13): Python wheels may no longer
-  match. Update `tools/python/requirements.txt` pins and the cp version in
+  match. Update `tools/python/requirements.txt` pins, the cp version and
+  `BASE_GLIBC_MINOR` (the base's glibc, `ldd --version`) in
   `scripts/static-check.sh` together.
 - Node major changed: check `engines` of the npm CLIs in the lockfile.
 - A package we `apt-get install` is now already present: harmless.

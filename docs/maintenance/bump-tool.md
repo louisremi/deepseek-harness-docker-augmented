@@ -101,7 +101,10 @@ The venv installs **wheels only** for CPython 3.13 on x86_64 and aarch64.
 `scripts/static-check.sh --online` resolves both. Failures:
 
 - `No matching distribution`: the new version has no cp313 manylinux wheel for
-  one architecture yet. Pin the previous version.
+  one architecture yet. Pin the previous version. First check the wheel's
+  manylinux tag on PyPI: if its glibc is at or below the base's
+  (`BASE_GLIBC_MINOR` in `scripts/static-check.sh`), the image can install it
+  and the check is wrong, not the bump.
 - `ResolutionImpossible`: two pins conflict. Move the bumped package back, or
   bump the other side too if a compatible pair exists.
 - New transitive dependency without wheels: same, hold back.
