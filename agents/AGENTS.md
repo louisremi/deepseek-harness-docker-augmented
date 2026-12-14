@@ -51,7 +51,13 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
   not `-p 127.0.0.1::<port>`. Bind mounts resolve on that host too: only
   paths under `/workspace` exist there, at the same path; `docker cp` anything
   else. If `docker build` fails with `read-only file system`, rerun it with
-  `DOCKER_CONFIG="$TMPDIR/.docker"`.
+  `DOCKER_CONFIG="$TMPDIR/.docker"`. Tests that hardcode `127.0.0.1` and have
+  no host setting can run, from under `/workspace`, in a container on the
+  daemon's host network: `docker run --rm --network host --user
+  "$(id -u):$(id -g)" --group-add 2375 -e HOME=/tmp -v
+  /var/run/docker.sock:/var/run/docker.sock -v
+  /usr/local/bin/docker:/usr/local/bin/docker:ro -v "$PWD:$PWD" -w "$PWD"
+  node:22 <test command>`.
 - Whenever you review code (a pull request, a branch, a diff), start with
   `ocr` in delegation mode, without asking: `ocr delegate preview --format
   json` (add `--from <base> --to <head>` for a range) selects the files to

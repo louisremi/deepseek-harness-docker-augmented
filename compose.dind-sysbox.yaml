@@ -16,7 +16,9 @@
 # reaches the daemon at dind:2376 with TLS client certificates. Inner
 # containers' published ports are on the Docker host `dind`, not on
 # 127.0.0.1. dind-guard.sh stops anything inside dind from opening
-# connections to the stack's network (the Harness's dsh and noVNC).
+# connections to the stack's network (the Harness's dsh and noVNC), except a
+# container that Docker access starts with --network host and --privileged or
+# NET_ADMIN, which can remove the rules (accepted: guide, "Security model").
 #
 # Guide: prerequisites, security model, resource limits, troubleshooting:
 #   docs/sysbox-docker.md

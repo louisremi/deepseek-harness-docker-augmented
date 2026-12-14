@@ -76,7 +76,9 @@ added by an overlay on top of the stack you already run:
   containers, and `dind` itself. Replies to connections the Harness opens
   still pass. The rules also keep the Docker API off the inner bridges. If a
   rule cannot be applied, `dind` does not start, and its healthcheck fails if
-  the rules disappear.
+  the rules disappear. The guard holds against what runs in containers, not
+  against whoever starts them (see "Docker access can remove the guard"
+  below).
 - **Harness credentials stay out of `dind`.** `dind` mounts the workspace,
   never the Harness home (`/home/node/.dsh`: `gh` tokens, dsh session
   secrets, `orchestrator.sqlite`).
@@ -91,6 +93,23 @@ added by an overlay on top of the stack you already run:
   containers of the stack), not the Harness's own processes. Add this overlay only to a
   Harness whose sessions you would trust with the whole workspace. Keep that
   workspace scoped to what they work on: one repository for the Superagent.
+- **Docker access can remove the guard.** A container started with
+  `--network host` and either `--privileged` or `--cap-add NET_ADMIN` can
+  change the netfilter rules in `dind`'s network namespace, so it can delete
+  or bypass `dind-guard.sh`'s rules. After that, every inner container can
+  reach the Harness's dsh and noVNC. Only something with Docker access can
+  start such a container: an agent session, or code to which it gives the
+  daemon's socket. We accept this. Such a session already controls the daemon
+  and the workspace (see the previous point), and it can already reach dsh and
+  noVNC from inside the Harness. Preventing it would mean filtering
+  `docker run` options. `dockerd` has no setting for that, so it would need an
+  authorization plugin that refuses every route to that namespace and those
+  capabilities, which would also break legitimate privileged workloads.
+  The healthcheck does not protect against this. It notices rules that
+  disappeared, but not rules bypassed while still present (for example an
+  `ACCEPT` inserted before the jump to the guard), and nothing restarts an
+  unhealthy `dind`. If `dind` is unhealthy, `docker compose restart dind`
+  applies the rules again.
 - **What remains shared:** the host's Linux kernel (Sysbox is OS-level
   virtualization, not a hypervisor), outbound network access (inner
   containers reach whatever `dind` can reach, including your LAN, unless the
@@ -277,6 +296,39 @@ docker compose exec dind sh -c 'test ! -e /home/node/.dsh && echo isolated'
   to `dind` with no change. If a library or version does not, set its host
   override to `dind` (`TESTCONTAINERS_HOST_OVERRIDE`, or `TC_HOST` for
   Python). Ryuk mounts the daemon's own socket, which exists in `dind`.
+- **Tests that hardcode `127.0.0.1` and have no host setting** (for example
+  `docker run -p 127.0.0.1::5432` followed by a connection to
+  `127.0.0.1:<port>`): run the whole suite in a container on the daemon's
+  host network. There, `127.0.0.1` is `dind`'s loopback, where the port is
+  published. Give that container the daemon's Unix socket and `dind`'s static
+  `docker` CLI, so the suite can still start its containers. The TCP API is
+  firewalled on loopback, but the socket is not. Run it from a directory
+  under `/workspace`, since bind mounts resolve in `dind`:
+
+  ```bash
+  docker run --rm --network host \
+    --user "$(id -u):$(id -g)" --group-add 2375 -e HOME=/tmp \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v /usr/local/bin/docker:/usr/local/bin/docker:ro \
+    -v "$PWD:$PWD" -w "$PWD" node:22 npm test
+  ```
+
+  - `--user` and `--group-add 2375` make the files the suite writes belong to
+    `node`. 2375 is the group of `/var/run/docker.sock` in `docker:dind`.
+    Without them, the files belong to root, and `node` cannot change them
+    (only delete them from its own directories).
+  - Install dependencies in the Harness first (`npm ci`, then any code
+    generation such as `npx prisma generate`). Native modules built there
+    (Debian trixie) loaded in the Debian bookworm `node:22` image in our test.
+    If yours do not, run `npm ci` in the runner container, or use a trixie
+    `node` tag.
+  - **Security cost:** the container holding the socket has the same full
+    control of the daemon as the agent itself. Use it only for code the agent
+    would run in the Harness anyway. Like any `--network host` container, it
+    reaches `dind`'s loopback, and `dind-guard.sh` keeps it from the Harness
+    and the rest of the stack's network. That holds only while it starts no
+    privileged container on the host network (see "Docker access can remove
+    the guard" in "Security model").
 
 ## Resource limits
 
