@@ -6,7 +6,7 @@ can then run disposable containers: `postgres:16-alpine` test databases,
 `--privileged` and **without** the host's `/var/run/docker.sock`.
 
 The image ships only the Docker client (`docker`, `docker compose`,
-`docker buildx`). The daemon is a pinned `docker:27-dind` sidecar run by
+`docker buildx`). The daemon is a pinned `docker:29-dind` sidecar run by
 [Nestybox Sysbox](https://github.com/nestybox/sysbox) (`runtime: sysbox-runc`),
 added by an overlay on top of the stack you already run:
 
@@ -222,7 +222,10 @@ docker compose exec deepseek-harness bash -ec '
 '
 ```
 
-You should see `driver=overlay2` (not `vfs`) and `SELECT 1` succeed.
+You should see `driver=overlay2` or `driver=overlayfs` (not `vfs`) and
+`SELECT 1` succeed. Engine 29 uses the containerd image store, whose
+snapshotter reports `overlayfs`, on a new `dind-data` volume; a volume first
+used by an older Engine keeps `overlay2`. Both are native overlay storage.
 
 **The same workspace on both sides** (the listing must match `ls /workspace`
 in the Harness):
@@ -333,12 +336,13 @@ The Harness keeps its own network and ports, so
   it at a writable directory, for example the project's scratch directory:
   `DOCKER_CONFIG="$TMPDIR/.docker" docker build …`. `docker run` and
   `docker compose` work without it.
-- **Why `docker:27.5.1-dind`?** The `27.x` line is widely reported to work
-  under Sysbox; newer Engine releases are untested with this overlay. Docker
-  Engine 27 is end of life and its bundled runc lacks the late-2025
-  container-escape fixes. Moving to 29.x after a test on a live Sysbox host
-  is tracked in
-  [#292](https://github.com/louisremi/deepseek-harness-docker-augmented/issues/292).
+- **Why `docker:29.x-dind`, and not a newer line?** Engine 29 was tested on
+  a live Sysbox host (Sysbox CE 0.7.2, Ubuntu 26.04, Linux 7.0;
+  [#292](https://github.com/louisremi/deepseek-harness-docker-augmented/issues/292)),
+  on a new `dind-data` volume and on one upgraded in place from 27.x. Renovate
+  keeps the pin within `<30`; Engine 30 needs the same test before the pin
+  moves. (The overlay first pinned 27.x, which is end of life and whose
+  bundled runc lacks the late-2025 container-escape fixes.)
 - **Live Sysbox verification:** this topology was tested with a privileged
   `dind` standing in for Sysbox. What remains to check on a Sysbox host
   (sandboxed sessions, TLS certificate ownership, the firewall) is tracked in

@@ -286,7 +286,7 @@ If the repository's test
 suite spins up disposable containers (for example `postgres:16-alpine`), add
 [compose.dind-sysbox.yaml](../compose.dind-sysbox.yaml) and then
 [compose.dind-sysbox.superagent.yaml](../compose.dind-sysbox.superagent.yaml) to
-the commands above. This gives the agents an unprivileged `docker:27-dind`
+the commands above. This gives the agents an unprivileged `docker:29-dind`
 sidecar run by [Nestybox Sysbox](https://github.com/nestybox/sysbox) (no
 `--privileged`, no host `/var/run/docker.sock`; the Harness home is never
 mounted into it). It works with every variant, but read its security model
