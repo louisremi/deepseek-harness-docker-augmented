@@ -55,7 +55,10 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
   their review rules; you review the diffs with your own model. It needs no
   key and makes no network calls. Native `ocr review` calls an LLM itself and
   spends API tokens: it works only if the deployment configured it (`ocr llm
-  test` succeeds), and you should run it only when asked.
+  test` succeeds), and you should run it only when asked. It exits 1 with
+  `finalize session: … read-only file system` because it cannot save its
+  session from your sandbox: that error is expected, and the findings above
+  the `Review complete:` line are valid.
 - Use `tmux` for long-running tasks you need to keep alive while you work.
 
 ## Python: `python` vs `python3`
