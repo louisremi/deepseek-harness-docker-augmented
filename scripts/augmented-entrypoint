@@ -185,7 +185,9 @@ if ! is_info_cmd "$@"; then
   # credentials-local resolves $DSH_HOME/.credentials.yaml first and falls back
   # to process.env, so UI-saved keys still take precedence and secret rotation
   # applies on restart.
+  deepseek_key_from_file=0
   if [ -n "${DEEPSEEK_API_KEY_FILE:-}" ]; then
+    deepseek_key_from_file=1
     if [ -n "${DEEPSEEK_API_KEY:-}" ]; then
       echo "augmented: both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one" >&2
       exit 1
@@ -204,10 +206,16 @@ if ! is_info_cmd "$@"; then
   fi
 
   # Generic Docker secrets for any provider's apiKeyEnv (all variants):
-  # DSH_SECRET_<NAME>_FILE reads the file, exports <NAME>, and unsets the
-  # _FILE variable. Same fail-closed rules as DEEPSEEK_API_KEY_FILE.
+  # DSH_SECRET_<NAME>_FILE reads the file, exports <NAME> (only trailing line
+  # endings are stripped, so a multi-line secret keeps its inner newlines), and
+  # unsets the _FILE variable. Same fail-closed rules as DEEPSEEK_API_KEY_FILE.
   # Also scan /proc/$$/environ (NUL-delimited) so non-POSIX env names like
   # DSH_SECRET_FOO-BAR_FILE that /bin/sh drops on startup still fail closed.
+  # The reserved names guard against mistakes, not against whoever sets the
+  # container's environment (they can set these directly): names that change
+  # how the shell, the dynamic loader, Node.js or Python start, the image's own
+  # settings, and any *_FILE name, since a secret there would be read as a path
+  # (and printed in its error message) by the steps that handle those.
   _dsh_secret_vars="$(node -e '
     const fs = require("node:fs")
     const keys = new Set(Object.keys(process.env))
@@ -218,12 +226,12 @@ if ! is_info_cmd "$@"; then
       }
     } catch {}
     const reserved = new Set([
-      "PATH", "IFS", "HOME", "SHELL", "USER", "ENV", "BASH_ENV", "CDPATH",
-      "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
-      "NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
+      "PATH", "IFS", "HOME", "SHELL", "USER", "ENV", "BASH_ENV", "CDPATH", "PS4",
+      "GCONV_PATH", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS",
       "DSH_HOME", "DSH_AGENTS_HOME", "DSH_ALWAYS_ON", "DSH_AUGMENTED_SEED",
       "seed_json_tmp",
     ])
+    const reservedPrefixes = ["LD_", "PYTHON", "DSH_SECRET_", "_dsh_secret_"]
     const vars = [...keys]
       .filter((k) => k.startsWith("DSH_SECRET_") && k.endsWith("_FILE") && k.length >= 16)
       .sort()
@@ -233,13 +241,16 @@ if ! is_info_cmd "$@"; then
         console.error("augmented: " + k + " does not name a valid environment variable (" + name + ")")
         process.exit(1)
       }
-      if (reserved.has(name) || name.startsWith("DSH_SECRET_") || name.startsWith("_dsh_secret_")) {
+      if (reserved.has(name) || reservedPrefixes.some((p) => name.startsWith(p)) || name.endsWith("_FILE")) {
         console.error("augmented: " + k + " cannot set reserved variable " + name)
         process.exit(1)
       }
       process.stdout.write(k + "\n")
     }
   ' "/proc/$$/environ")"
+  _dsh_secret_cr="$(printf '\r')"
+  _dsh_secret_lf='
+'
   # shellcheck disable=SC2086  # validated POSIX identifiers, newline-separated
   for _dsh_secret_var in ${_dsh_secret_vars}; do
     _dsh_secret_name="${_dsh_secret_var#DSH_SECRET_}"
@@ -251,6 +262,10 @@ if ! is_info_cmd "$@"; then
       unset "${_dsh_secret_var}"
       continue
     fi
+    if [ "${_dsh_secret_name}" = DEEPSEEK_API_KEY ] && [ "${deepseek_key_from_file}" = 1 ]; then
+      echo "augmented: both DEEPSEEK_API_KEY_FILE and ${_dsh_secret_var} are set; set only one" >&2
+      exit 1
+    fi
     eval "_dsh_secret_existing=\"\${${_dsh_secret_name}:-}\""
     if [ -n "${_dsh_secret_existing}" ]; then
       echo "augmented: both ${_dsh_secret_name} and ${_dsh_secret_var} are set; set only one" >&2
@@ -260,7 +275,14 @@ if ! is_info_cmd "$@"; then
       echo "augmented: ${_dsh_secret_var} (${_dsh_secret_file}) is missing or unreadable" >&2
       exit 1
     fi
-    _dsh_secret_val="$(tr -d '\r\n' < "${_dsh_secret_file}")"
+    # $(...) drops trailing LFs; then drop trailing CRs and LFs (CRLF files).
+    _dsh_secret_val="$(cat -- "${_dsh_secret_file}")"
+    while :; do
+      case "${_dsh_secret_val}" in
+        *"${_dsh_secret_cr}"|*"${_dsh_secret_lf}") _dsh_secret_val="${_dsh_secret_val%?}" ;;
+        *) break ;;
+      esac
+    done
     if [ -z "${_dsh_secret_val}" ]; then
       echo "augmented: ${_dsh_secret_var} (${_dsh_secret_file}) is empty" >&2
       exit 1
@@ -269,7 +291,8 @@ if ! is_info_cmd "$@"; then
     eval "export ${_dsh_secret_name}"
     unset "${_dsh_secret_var}"
   done
-  unset _dsh_secret_vars _dsh_secret_var _dsh_secret_name _dsh_secret_file _dsh_secret_existing _dsh_secret_val
+  unset _dsh_secret_vars _dsh_secret_var _dsh_secret_name _dsh_secret_file _dsh_secret_existing _dsh_secret_val \
+    _dsh_secret_cr _dsh_secret_lf deepseek_key_from_file
 fi
 
 # Superagent declarative setup: gh authentication, repository clone, initial

@@ -487,9 +487,9 @@ SH
   printf 'sk-provider-a\r\n' > "${t}/prov-a"
   ln -s "${t}/prov-a" "${t}/prov-a-link"
   printf 'sk-provider-b\n' > "${t}/dir with spaces/prov b"
-  cat > "${t}/special" <<'EOF'
-s$ecret $(touch /tmp/dsh-secret-pwn) `id` "dq" 'sq' \bs; echo nope *
-EOF
+  # Canary inside ${t}: never a shared path in /tmp.
+  printf '%s\n' 's$ecret $(touch '"${t}"'/pwn) `touch '"${t}"'/pwn` "dq" '"'sq'"' \bs; echo nope *' > "${t}/special"
+  printf -- '-----BEGIN KEY-----\r\nAAA\nBBB\n-----END KEY-----\r\n\n' > "${t}/multiline"
   : > "${t}/empty"
   printf '\r\n\n\r' > "${t}/crlf-only"
   printf 'sk-unreadable\n' > "${t}/unreadable"
@@ -547,16 +547,22 @@ EOF
   assert_env "special characters preserved verbatim" '
     const fs = require("node:fs")
     const env = JSON.parse(fs.readFileSync(0, "utf8"))
-    const want = fs.readFileSync(process.argv[1] + "/special", "utf8").replace(/[\r\n]/g, "")
+    const want = fs.readFileSync(process.argv[1] + "/special", "utf8").replace(/[\r\n]+$/, "")
     if (env.SPECIAL_KEY !== want || "DSH_SECRET_SPECIAL_KEY_FILE" in env) {
       console.error({ got: env.SPECIAL_KEY, want }); process.exit(1)
     }
   ' "DSH_SECRET_SPECIAL_KEY_FILE=${t}/special"
-  if [[ -e /tmp/dsh-secret-pwn ]]; then
+  if [[ -e "${t}/pwn" ]]; then
     echo "  special characters test executed command substitution!" >&2
-    rm -f /tmp/dsh-secret-pwn
     rc=1
   fi
+
+  # Multi-line secret: inner line endings kept, trailing CR/LF stripped.
+  assert_env "multi-line secret keeps inner newlines" '
+    const env = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+    const want = "-----BEGIN KEY-----\r\nAAA\nBBB\n-----END KEY-----"
+    if (env.MULTILINE_KEY !== want) { console.error({ got: env.MULTILINE_KEY, want }); process.exit(1) }
+  ' "DSH_SECRET_MULTILINE_KEY_FILE=${t}/multiline"
 
   # Empty _FILE var is skipped and unset; existing target value preserved; empty target var allows _FILE.
   assert_env "empty _FILE skipped and empty target allowed" '
@@ -586,7 +592,7 @@ EOF
     "both PROVIDER_A_KEY and DSH_SECRET_PROVIDER_A_KEY_FILE are set; set only one" "sk-provider-a" \
     PROVIDER_A_KEY=inline-secret "DSH_SECRET_PROVIDER_A_KEY_FILE=${t}/prov-a"
   expect_fail "DEEPSEEK_API_KEY_FILE and DSH_SECRET_DEEPSEEK_API_KEY_FILE both set" \
-    "both DEEPSEEK_API_KEY and DSH_SECRET_DEEPSEEK_API_KEY_FILE are set; set only one" "sk-deepseek-1" \
+    "both DEEPSEEK_API_KEY_FILE and DSH_SECRET_DEEPSEEK_API_KEY_FILE are set; set only one" "sk-deepseek-1" \
     "DEEPSEEK_API_KEY_FILE=${t}/deepseek" "DSH_SECRET_DEEPSEEK_API_KEY_FILE=${t}/prov-a"
   expect_fail "missing secret file" \
     "DSH_SECRET_NO_SUCH_KEY_FILE (${t}/nope) is missing or unreadable" "" \
@@ -611,13 +617,19 @@ EOF
   expect_fail "digit-leading secret name" \
     "DSH_SECRET_123_FILE does not name a valid environment variable" "" \
     "DSH_SECRET_123_FILE=${t}/prov-a"
-  expect_fail "hyphen in secret name" \
-    "DSH_SECRET_FOO-BAR_FILE does not name a valid environment variable" "" \
-    "DSH_SECRET_FOO-BAR_FILE=${t}/prov-a"
-  expect_fail "space in secret name" \
-    "DSH_SECRET_FOO BAR_FILE does not name a valid environment variable" "" \
-    "DSH_SECRET_FOO BAR_FILE=${t}/prov-a"
-  for reserved_var in PATH LD_PRELOAD NODE_OPTIONS BASH_ENV DSH_HOME DSH_SECRET_X_FILE seed_json_tmp; do
+  # sh drops such names; the entrypoint finds them in /proc/<pid>/environ,
+  # which only Linux has (as in the image).
+  if [[ -r /proc/self/environ ]]; then
+    expect_fail "hyphen in secret name" \
+      "DSH_SECRET_FOO-BAR_FILE does not name a valid environment variable" "" \
+      "DSH_SECRET_FOO-BAR_FILE=${t}/prov-a"
+    expect_fail "space in secret name" \
+      "DSH_SECRET_FOO BAR_FILE does not name a valid environment variable" "" \
+      "DSH_SECRET_FOO BAR_FILE=${t}/prov-a"
+  fi
+  for reserved_var in PATH LD_PRELOAD LD_BIND_NOW GCONV_PATH NODE_OPTIONS NODE_EXTRA_CA_CERTS PYTHONHOME \
+      BASH_ENV PS4 DSH_HOME DSH_SECRET_X_FILE seed_json_tmp \
+      DEEPSEEK_API_KEY_FILE DSH_SUPERAGENT_GH_TOKEN_FILE DSH_SUPERAGENT_SEED_FILE; do
     expect_fail "reserved variable ${reserved_var}" \
       "DSH_SECRET_${reserved_var}_FILE cannot set reserved variable ${reserved_var}" "sk-provider-a" \
       "DSH_SECRET_${reserved_var}_FILE=${t}/prov-a"
@@ -659,7 +671,11 @@ else
   skip_or_strict "yq not installed (superagent overlay checks)"
 fi
 check "augmented-entrypoint unsets secret env vars before exec and never echoes them" superagent_secret_hygiene
-check "augmented-entrypoint DSH_SECRET_<NAME>_FILE: exports secrets, preserves special chars, unsets _FILE, fails closed" entrypoint_secret_files_tests
+if command -v node >/dev/null; then
+  check "augmented-entrypoint DSH_SECRET_<NAME>_FILE: exports secrets, preserves special chars, unsets _FILE, fails closed" entrypoint_secret_files_tests
+else
+  skip_or_strict "node not installed (augmented-entrypoint DSH_SECRET_<NAME>_FILE tests)"
+fi
 
 step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
 # The overlay is checked against an allow-list: every key of both services

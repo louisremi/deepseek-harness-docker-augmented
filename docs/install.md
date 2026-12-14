@@ -63,15 +63,27 @@ restart.
 For any other provider (such as an OpenAI-compatible endpoint configured
 through `@deepseek-ai/dsh-llm-pi-ai` with `apiKeyEnv: MYPROVIDER_API_KEY`),
 set `DSH_SECRET_<NAME>_FILE` (all variants). For every matching variable, the
-entrypoint reads the file, strips `\r\n`, exports `<NAME>` to dsh, and unsets
+entrypoint reads the file, strips trailing line endings (a multi-line secret
+keeps its inner ones), exports `<NAME>` to dsh, and unsets
 `DSH_SECRET_<NAME>_FILE`.
+
+dsh keeps environment variables whose names contain `KEY`, `PASSWORD`,
+`SECRET` or `TOKEN` (and every `DSH_*` one) out of the commands its agents
+run; any other name reaches them, and the model can read it with `env`. Give
+a secret such a name (`MYPROVIDER_API_KEY`, not `MYPROVIDER_CREDS`).
 
 Both forms fail closed: setting both `<NAME>` and its `*_FILE` variable (or
 both `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_DEEPSEEK_API_KEY_FILE`), or a
 missing, unreadable or empty file, stops the container with a message.
-`DSH_SECRET_<NAME>_FILE` also refuses invalid environment variable names and
-reserved runtime variables (such as `PATH`, `LD_PRELOAD`, `NODE_OPTIONS`,
-`BASH_ENV` and `DSH_HOME`).
+`DSH_SECRET_<NAME>_FILE` also refuses invalid environment variable names, any
+`<NAME>` ending in `_FILE` (`DEEPSEEK_API_KEY_FILE`,
+`DSH_SUPERAGENT_GH_TOKEN_FILE`, …: those hold paths, not secrets), names that
+change how the shell, the dynamic loader, Node.js or Python start (`PATH`,
+`HOME`, `IFS`, `ENV`, `BASH_ENV`, `PS4`, `LD_*`, `GCONV_PATH`, `NODE_OPTIONS`,
+`NODE_PATH`, `NODE_EXTRA_CA_CERTS`, `PYTHON*`, …) and the image's own settings
+(`DSH_HOME`, `DSH_AGENTS_HOME`, `DSH_ALWAYS_ON`, `DSH_AUGMENTED_SEED`). This
+guards against mistakes; it is not a security boundary, since whoever sets the
+container's environment can set those variables directly.
 
 In a `compose.override.yaml` (the superagent overlay uses
 [a file of its own](superagent.md#declarative-setup-from-docker-compose)):

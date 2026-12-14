@@ -52,11 +52,12 @@ below). On top of each base it adds only:
    (`docs/superagent.md`, issue #276);
 7. **`DEEPSEEK_API_KEY_FILE` and generic `DSH_SECRET_<NAME>_FILE`** (all
    variants, PR #290 and issue #304): the entrypoint reads each file (a Docker
-   secret), strips `\r\n`, exports its contents to dsh (`DEEPSEEK_API_KEY` or
-   `<NAME>`) and unsets the `_FILE` variable; setting both `<NAME>` and its
-   `_FILE` variable, a missing, unreadable or empty file, or an invalid or
-   reserved `<NAME>` (such as `PATH`, `LD_PRELOAD`, `NODE_OPTIONS`, `BASH_ENV`,
-   `DSH_HOME`) refuses to start. Upstream already reads `DEEPSEEK_API_KEY` (and
+   secret), strips line endings (`DSH_SECRET_*`: trailing ones only), exports
+   its contents to dsh (`DEEPSEEK_API_KEY` or `<NAME>`) and unsets the `_FILE`
+   variable; setting both `<NAME>` and its `_FILE` variable, a missing,
+   unreadable or empty file, or an invalid or reserved `<NAME>` (any `*_FILE`,
+   loader/runtime names such as `PATH`, `LD_*`, `NODE_OPTIONS`, `PYTHON*`,
+   `BASH_ENV`, and the image's `DSH_HOME`…) refuses to start. Upstream already reads `DEEPSEEK_API_KEY` (and
    any `@deepseek-ai/dsh-llm-pi-ai` provider's `apiKeyEnv`) from the
    environment; this only keeps keys out of compose files and `docker inspect`.
 
