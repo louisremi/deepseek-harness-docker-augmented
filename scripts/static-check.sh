@@ -779,10 +779,17 @@ if (( online )); then
   rm -rf "${tmp}"
 
   step "python wheels (cp313, x86_64 + aarch64)"
+  BASE_GLIBC_MINOR=41  # glibc 2.41 of node:24-trixie, the upstream base
   for arch in x86_64 aarch64; do
+    # pip does not expand --platform tags: list every glibc minor the image
+    # accepts, from the base's glibc (trixie: 2.41) down, plus the legacy aliases.
+    # A gap here rejects wheels the image would install (e.g. manylinux_2_38).
+    # Lower BASE_GLIBC_MINOR if the base OS moves to an older glibc.
     plats=()
-    for t in manylinux_2_39 manylinux_2_36 manylinux_2_34 manylinux_2_31 manylinux_2_28 manylinux_2_27 \
-             manylinux_2_24 manylinux_2_17 manylinux2014 manylinux_2_12 manylinux2010 manylinux_2_5 manylinux1; do
+    for ((m = BASE_GLIBC_MINOR; m >= 5; m--)); do
+      plats+=(--platform "manylinux_2_${m}_${arch}")
+    done
+    for t in manylinux2014 manylinux2010 manylinux1; do
       plats+=(--platform "${t}_${arch}")
     done
     dl="$(mktemp -d)"
