@@ -60,8 +60,6 @@ variables states in its description why each of these would not do:
    - parsing another program's config;
    - one variable per field;
    - two input forms for one setting;
-   - a test of a plugin's or upstream's behaviour instead of ours (plugins have their own test
-     suites);
    - the same cases tested in both `static-check.sh` and `smoke.sh`.
 5. **Verify, then doubt.**
    - Prove the alternative in the built image or in the source, and cite the evidence.
@@ -82,6 +80,20 @@ The invariants in `AGENTS.md` are maintainer decisions. A finding that contradic
 example the `BASH_ENV` exception, the fence patch's test, checksum verification, or the
 Superagent's fail-closed seeding) says so in its first line. It is raised only when the saving is
 large and the alternative is verified.
+
+The maintainer has also settled what is **not** over-engineering here. The first audit's rejected
+findings record why:
+
+- **Smoke tests of plugins and upstream code running on the image are warranted (#335).** dsh's
+  APIs still break often between releases. A plugin's own CI tests against the dsh version in
+  its dev dependencies, and only when the plugin's repository changes. Only the image's smoke test
+  runs the exact combination we ship after an upstream bump.
+- **A simplification that weakens a security property is a no-go (#334).** This covers a
+  precedence rule that lets a workspace file shadow the deployment's key, and losing a fail-closed
+  start. The saving does not matter.
+- **Declarative setup that spares users a UI is worth its code (#337).** For example, Pocket ID's
+  bootstrap through its API (~250 lines). Docs-only setup is right for optional tools, as in
+  #329; it is not a substitute for a declarative deployment the maintainer chose.
 
 ## Output
 
