@@ -170,8 +170,10 @@ short; do not put repository instructions there.
 - **No AI coding-agent CLIs** (Claude Code, Gemini, Codex, Cursor, Task Master, …).
   The one LLM-backed tool is `ocr` (OpenCodeReview), a code-review CLI installed
   in **delegation mode**: it selects files and resolves rules, the agent's own
-  model reviews, so no provider configuration or API key is baked in. Its
-  native pipeline (`ocr review` with a provider key) is out of scope.
+  model reviews, so no provider configuration or API key is baked in. The
+  image never configures its native pipeline (`ocr review` with a provider
+  key); `docs/install.md` ("Native `ocr review`") only documents how a
+  deployment can, from its own compose file.
 - **Plugins:** a plugin that ships enabled must be compatible with the base
   dsh (the build fails otherwise). Only disabled plugins get an exact-version
   exemption. Moving a plugin between enabled and disabled is a human decision.

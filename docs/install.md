@@ -8,6 +8,7 @@
 - [Behind a reverse proxy](#behind-a-reverse-proxy)
 - [Turning the desktop off](#turning-the-desktop-off)
 - [Tools that need configuration](#tools-that-need-configuration)
+- [Native `ocr review` (optional)](#native-ocr-review-optional)
 - [Your own `BASH_ENV`, and `TMPDIR`](#your-own-bash_env-and-tmpdir)
 - [Updating](#updating)
 
@@ -188,19 +189,99 @@ The noVNC port 6080 has no authentication of its own: never publish it.
   returns the review rules that apply to them, and the agent (inside dsh, with
   its own model) reviews the diffs and reports the findings. Delegate mode
   writes nothing to `$HOME` and makes no network calls. The native pipeline
-  (`ocr review`, which calls an LLM itself) is not configured: if you want it,
-  `ocr config provider` / `ocr config model` write
-  `$HOME/.opencodereview/config.json`, and
-  `OCR_LLM_URL`/`OCR_LLM_TOKEN`/`OCR_LLM_MODEL` (or the `ANTHROPIC_*`
-  equivalents) are read from the environment. Telemetry is off by default
-  (enable it only with `OCR_ENABLE_TELEMETRY=1` or `telemetry.enabled: true` in
-  that file), and the binary has no update check or self-updater.
+  (`ocr review`, which calls an LLM itself) is not configured: to use it, see
+  [Native `ocr review`](#native-ocr-review-optional). Telemetry is off by
+  default (enable it only with `OCR_ENABLE_TELEMETRY=1` or
+  `telemetry.enabled: true` in its config file), and the binary has no update
+  check or self-updater.
 - **The model-facing `AGENTS.md`.** dsh loads a shared user-global
   `$DSH_AGENTS_HOME/AGENTS.md` after your `$DSH_HOME/AGENTS.md`. The image sets
   `DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents` (read-only, so it
   always matches the image). Your own `~/.dsh/AGENTS.md` still loads first, and
   project `AGENTS.md` files take precedence. To use a shared root of your own
   instead, override `DSH_AGENTS_HOME`, e.g. `/workspace/.agents`.
+
+## Native `ocr review` (optional)
+
+The image configures no LLM provider for `ocr`. To let `ocr review` call one
+itself, reuse the provider the Harness already uses. Give `ocr` a config file
+from your compose file and point `OCR_HOME` at its folder. The file holds four
+values and no secret: the key stays in the Docker secret, and `ocr` reads it
+on each run through `api_key_cmd`.
+
+```yaml
+services:
+  deepseek-harness:
+    environment:
+      OCR_HOME: /opt/ocr            # outside /workspace; read-only is fine
+    configs:
+      - source: ocr_config
+        target: /opt/ocr/config.json
+configs:
+  ocr_config:
+    content: |
+      {
+        "provider": "harness",
+        "custom_providers": {
+          "harness": {
+            "url": "https://llm.example.com/v1",
+            "protocol": "openai",
+            "model": "vendor/Model-Name",
+            "api_key_cmd": "cat /run/secrets/myprovider_api_key"
+          }
+        }
+      }
+```
+
+The values come from what you gave dsh:
+
+| `ocr` field | DeepSeek (dsh's built-in provider) | A `@deepseek-ai/dsh-llm-pi-ai` provider row |
+| --- | --- | --- |
+| `url` | `https://api.deepseek.com`, or your `DEEPSEEK_BASE_URL` | `baseURL` |
+| `protocol` | `openai` | from `api`: `openai-completions` → `openai`; `openai-responses`, `azure-openai-responses` → `openai-responses`; `anthropic-messages` → `anthropic` |
+| `model` | `deepseek-v4-flash` (dsh's default), or the model you use | one of `models[].id` |
+| `api_key_cmd` | `cat <path given in DEEPSEEK_API_KEY_FILE>` | `cat <path given in DSH_SECRET_<apiKeyEnv>_FILE>` |
+
+- **The key must come from a file**, as described in
+  [API keys and secrets from files](#api-keys-and-secrets-from-files). dsh
+  strips variables whose names contain `KEY` or `TOKEN` from the agent's
+  shell, so an inline `DEEPSEEK_API_KEY`, `printenv` in `api_key_cmd`, or
+  ocr's own `OCR_LLM_TOKEN` cannot reach `ocr` there. The secret file is
+  readable: dsh's sandbox limits writes, not reads. Never put `api_key` in
+  the config file. A key saved only in **Settings → Models** is not visible
+  to `ocr`.
+- **Use a provider name that is not built into `ocr`** (`ocr llm providers`
+  lists them; `harness` is not one). A built-in name is looked up under
+  `providers` instead of `custom_providers`.
+- **Native review spends API tokens**, and anything an agent runs can use the
+  key. The image's model-facing instructions tell agents to prefer delegation
+  mode and to run `ocr review` only when asked.
+- **Check it** with `ocr llm test`, from a session or from
+  `docker compose exec deepseek-harness ocr llm test`.
+- With a read-only `OCR_HOME`, `ocr review` reports at the end that it could
+  not save its session. The review itself is not affected.
+- `configs.content` needs Docker Compose 2.23.1 or later. With an older one,
+  write the JSON to a file next to your compose file and use
+  `file: ./ocr-config.json` instead.
+- Behind the Superagent's egress allowlist
+  ([compose.superagent-egress.yaml](../compose.superagent-egress.yaml)), the
+  provider's host must be allowed, as it already is for dsh.
+
+For a one-off setup without editing compose, `ocr`'s own commands write the
+same file:
+
+```bash
+ocr config set provider harness
+ocr config set custom_providers.harness.url https://llm.example.com/v1
+ocr config set custom_providers.harness.protocol openai
+ocr config set custom_providers.harness.api_key_cmd "cat /run/secrets/myprovider_api_key"
+ocr config set model vendor/Model-Name
+```
+
+Without `OCR_HOME`, they write `$HOME/.opencodereview/config.json`, which is
+on the workspace volume (`/workspace`). On the Superagent variant, that folder
+is the repository checkout, so the file can block a later clone or end up in
+a commit. Prefer the compose form there.
 
 ## Your own `BASH_ENV`, and `TMPDIR`
 
