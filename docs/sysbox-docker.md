@@ -274,6 +274,37 @@ docker compose exec dind sh -c 'test ! -e /home/node/.dsh && echo isolated'
   to `dind` with no change. If a library or version does not, set its host
   override to `dind` (`TESTCONTAINERS_HOST_OVERRIDE`, or `TC_HOST` for
   Python). Ryuk mounts the daemon's own socket, which exists in `dind`.
+- **Tests that hardcode `127.0.0.1` and have no host setting** (for example
+  `docker run -p 127.0.0.1::5432` followed by a connection to
+  `127.0.0.1:<port>`): run the whole suite in a container on the daemon's
+  host network. There, `127.0.0.1` is `dind`'s loopback, where the port is
+  published. Give that container the daemon's Unix socket and `dind`'s static
+  `docker` CLI, so the suite can still start its containers. The TCP API is
+  firewalled on loopback, but the socket is not. Run it from a directory
+  under `/workspace`, since bind mounts resolve in `dind`:
+
+  ```bash
+  docker run --rm --network host \
+    --user "$(id -u):$(id -g)" --group-add 2375 -e HOME=/tmp \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v /usr/local/bin/docker:/usr/local/bin/docker:ro \
+    -v "$PWD:$PWD" -w "$PWD" node:22 npm test
+  ```
+
+  - `--user` and `--group-add 2375` make the files the suite writes belong to
+    `node`. 2375 is the group of `/var/run/docker.sock` in `docker:dind`.
+    Without them, the files belong to root, and `node` cannot change them
+    (only delete them from its own directories).
+  - Install dependencies in the Harness first (`npm ci`, then any code
+    generation such as `npx prisma generate`). Native modules built there
+    (Debian trixie) loaded in the Debian bookworm `node:22` image in our test.
+    If yours do not, run `npm ci` in the runner container, or use a trixie
+    `node` tag.
+  - **Security cost:** the container holding the socket has the same full
+    control of the daemon as the agent itself. Use it only for code the agent
+    would run in the Harness anyway. Like any `--network host` container, it
+    reaches `dind`'s loopback, but `dind-guard.sh` still keeps it from the
+    Harness and the rest of the stack's network.
 
 ## Resource limits
 
