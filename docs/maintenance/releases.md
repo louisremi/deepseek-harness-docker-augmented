@@ -24,7 +24,11 @@ GitHub's native auto-merge does not honor ruleset `bypass_actors`, so
 `.github/workflows/renovate.yml` triggers on a green `CI` `workflow_run` for
 `renovate/*` PRs. Renovate then merges the green PR directly as the app, which
 the review ruleset exempts from review, without waiting for the next scheduled
-run.
+run. It also runs when a person ticks a Renovate checkbox (the rebase/retry box
+of a `renovate/*` PR, or a box of the Dependency Dashboard issue), through
+`pull_request_target` and `issues` `edited` events, so the request is handled
+at once rather than at the next scheduled run, which GitHub often delays by
+hours.
 
 Every other PR needs an approving review (or a deliberate admin bypass, a
 maintainer's call) before it merges.

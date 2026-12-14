@@ -903,6 +903,17 @@ actions_sha_pinned() {
 }
 check "every GitHub Action in .github/workflows/ is pinned to a 40-hex commit SHA" actions_sha_pinned
 
+# renovate.yml runs on a ticked Dependency Dashboard box by matching the issue
+# title; a dashboard rename in renovate.json5 must carry over, or ticks go unheard.
+renovate_dashboard_title_wired() {
+  local title
+  title="$(grep -oE "^ +title: '[^']+'," renovate.json5 | head -1 | cut -d"'" -f2)"
+  [[ -n "${title}" ]] || { echo "  no dependencyDashboard title in renovate.json5" >&2; return 1; }
+  grep -qF "github.event.issue.title == '${title}'" .github/workflows/renovate.yml \
+    || { echo "  renovate.yml does not match the dashboard title '${title}'" >&2; return 1; }
+}
+check "renovate.yml checkbox trigger matches the Dependency Dashboard title" renovate_dashboard_title_wired
+
 step "renovate config"
 if command -v npx >/dev/null 2>&1 && (( online )); then
   check "renovate.json5 valid" npx --yes --package renovate@44 -- renovate-config-validator --strict --no-global renovate.json5
