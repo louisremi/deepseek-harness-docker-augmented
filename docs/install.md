@@ -209,29 +209,40 @@ from your compose file and point `OCR_HOME` at its folder. The file holds four
 values and no secret: the key stays in the Docker secret, and `ocr` reads it
 on each run through `api_key_cmd`.
 
+Write the file next to your compose file, as `ocr-config.json`:
+
+```json
+{
+  "provider": "harness",
+  "custom_providers": {
+    "harness": {
+      "url": "https://llm.example.com/v1",
+      "protocol": "openai",
+      "model": "vendor/Model-Name",
+      "api_key_cmd": "cat /run/secrets/myprovider_api_key"
+    }
+  }
+}
+```
+
+and mount it with `file:`:
+
 ```yaml
 services:
   deepseek-harness:
     environment:
-      OCR_HOME: /opt/ocr            # outside /workspace; read-only is fine
+      OCR_HOME: /opt/ocr            # outside /workspace
     configs:
       - source: ocr_config
         target: /opt/ocr/config.json
 configs:
   ocr_config:
-    content: |
-      {
-        "provider": "harness",
-        "custom_providers": {
-          "harness": {
-            "url": "https://llm.example.com/v1",
-            "protocol": "openai",
-            "model": "vendor/Model-Name",
-            "api_key_cmd": "cat /run/secrets/myprovider_api_key"
-          }
-        }
-      }
+    file: ./ocr-config.json
 ```
+
+Use `file:`, not an inline `content:` block: Compose refuses `content:` on a
+service with `read_only: true`, as in this repository's compose files
+(`` `file` is the sole supported option ``).
 
 The values come from what you gave dsh:
 
@@ -257,12 +268,20 @@ The values come from what you gave dsh:
   key. The image's model-facing instructions tell agents to prefer delegation
   mode and to run `ocr review` only when asked.
 - **Check it** with `ocr llm test`, from a session or from
-  `docker compose exec deepseek-harness ocr llm test`.
-- With a read-only `OCR_HOME`, `ocr review` reports at the end that it could
-  not save its session. The review itself is not affected.
-- `configs.content` needs Docker Compose 2.23.1 or later. With an older one,
-  write the JSON to a file next to your compose file and use
-  `file: ./ocr-config.json` instead.
+  `docker compose exec deepseek-harness ocr llm test`. If it reports
+  `no valid LLM endpoint configured`, check that `/opt/ocr/config.json`
+  exists in the container. A `docker compose up` that failed (for instance
+  on a `content:` config) leaves a container that a later `up -d` starts
+  as it is, without the config: run `docker compose up -d --force-recreate`.
+- **`ocr review` exits with status 1** even when the review succeeds. `ocr`
+  saves each review session under `$OCR_HOME/sessions`, and nothing an
+  agent runs can write there: dsh's sandbox makes every path outside the
+  project read-only, a `tmpfs` at that path included. After the results and
+  the `Review complete:` line, `ocr` prints
+  `finalize session: create session writer: create session dir: … read-only file system`.
+  The findings are complete: read that summary line, not the exit status.
+  Without a saved session, `ocr session` and `ocr review --resume` have
+  nothing to work with.
 - Behind the Superagent's egress allowlist
   ([compose.superagent-egress.yaml](../compose.superagent-egress.yaml)), the
   provider's host must be allowed, as it already is for dsh.
