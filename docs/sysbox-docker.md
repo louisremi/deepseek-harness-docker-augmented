@@ -322,8 +322,10 @@ docker compose exec dind sh -c 'test ! -e /home/node/.dsh && echo isolated'
   - **Security cost:** the container holding the socket has the same full
     control of the daemon as the agent itself. Use it only for code the agent
     would run in the Harness anyway. Like any `--network host` container, it
-    reaches `dind`'s loopback, but `dind-guard.sh` still keeps it from the
-    Harness and the rest of the stack's network.
+    reaches `dind`'s loopback, and `dind-guard.sh` keeps it from the Harness
+    and the rest of the stack's network. That holds only while it starts no
+    privileged container on the host network (see "Docker access can remove
+    the guard" in "Security model").
 
 ## Resource limits
 
