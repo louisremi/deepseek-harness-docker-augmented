@@ -48,14 +48,19 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
   assuming containers are available: it works when the deployment attaches a
   Docker daemon through `DOCKER_HOST`. Containers' published ports are then on
   that host (e.g. `dind:<port>`), not on `127.0.0.1`: publish with `-p <port>`,
-  not `-p 127.0.0.1::<port>`. If `docker build` fails with `read-only file
-  system`, rerun it with `DOCKER_CONFIG="$TMPDIR/.docker"`.
-- `ocr` runs in delegation mode: `ocr delegate preview --format json` selects
-  the files to review and `ocr delegate rule --format json <path...>` gives
-  their review rules; you review the diffs with your own model. It needs no
-  key and makes no network calls. Native `ocr review` calls an LLM itself and
-  spends API tokens: it works only if the deployment configured it (`ocr llm
-  test` succeeds), and you should run it only when asked.
+  not `-p 127.0.0.1::<port>`. Bind mounts resolve on that host too: only
+  paths under `/workspace` exist there, at the same path; `docker cp` anything
+  else. If `docker build` fails with `read-only file system`, rerun it with
+  `DOCKER_CONFIG="$TMPDIR/.docker"`.
+- Whenever you review code (a pull request, a branch, a diff), start with
+  `ocr` in delegation mode, without asking: `ocr delegate preview --format
+  json` (add `--from <base> --to <head>` for a range) selects the files to
+  review, `ocr delegate rule --format json <path...>` gives their review
+  rules, and you review the diffs with your own model against those rules.
+  It needs no key and makes no network calls.
+- Native `ocr review` is different: it calls an LLM itself and spends API
+  tokens. It works only if the deployment configured it (`ocr llm test`
+  succeeds); run it only when asked.
 - Use `tmux` for long-running tasks you need to keep alive while you work.
 
 ## Python: `python` vs `python3`
