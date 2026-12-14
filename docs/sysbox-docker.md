@@ -76,7 +76,9 @@ added by an overlay on top of the stack you already run:
   containers, and `dind` itself. Replies to connections the Harness opens
   still pass. The rules also keep the Docker API off the inner bridges. If a
   rule cannot be applied, `dind` does not start, and its healthcheck fails if
-  the rules disappear.
+  the rules disappear. The guard holds against what runs in containers, not
+  against whoever starts them (see "Docker access can remove the guard"
+  below).
 - **Harness credentials stay out of `dind`.** `dind` mounts the workspace,
   never the Harness home (`/home/node/.dsh`: `gh` tokens, dsh session
   secrets, `orchestrator.sqlite`).
@@ -91,6 +93,23 @@ added by an overlay on top of the stack you already run:
   containers of the stack), not the Harness's own processes. Add this overlay only to a
   Harness whose sessions you would trust with the whole workspace. Keep that
   workspace scoped to what they work on: one repository for the Superagent.
+- **Docker access can remove the guard.** A container started with
+  `--network host` and either `--privileged` or `--cap-add NET_ADMIN` can
+  change the netfilter rules in `dind`'s network namespace, so it can delete
+  or bypass `dind-guard.sh`'s rules. After that, every inner container can
+  reach the Harness's dsh and noVNC. Only something with Docker access can
+  start such a container: an agent session, or code to which it gives the
+  daemon's socket. We accept this. Such a session already controls the daemon
+  and the workspace (see the previous point), and it can already reach dsh and
+  noVNC from inside the Harness. Preventing it would mean filtering
+  `docker run` options. `dockerd` has no setting for that, so it would need an
+  authorization plugin that refuses every route to that namespace and those
+  capabilities, which would also break legitimate privileged workloads.
+  The healthcheck does not protect against this. It notices rules that
+  disappeared, but not rules bypassed while still present (for example an
+  `ACCEPT` inserted before the jump to the guard), and nothing restarts an
+  unhealthy `dind`. If `dind` is unhealthy, `docker compose restart dind`
+  applies the rules again.
 - **What remains shared:** the host's Linux kernel (Sysbox is OS-level
   virtualization, not a hypervisor), outbound network access (inner
   containers reach whatever `dind` can reach, including your LAN, unless the
