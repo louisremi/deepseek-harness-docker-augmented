@@ -142,7 +142,27 @@ Optional env vars in [compose.superagent.yaml](../compose.superagent.yaml) cover
 `DSH_SUPERAGENT_GITHUB_BOTS`, observation switches
 (`DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES`/`PULLS`/`COMMENTS`/`CI`),
 `DSH_SUPERAGENT_MAX_WORKERS`, `DSH_SUPERAGENT_PREPARE_COMMAND`,
-`DSH_SUPERAGENT_REPO_DIR`, and `DSH_SUPERAGENT_AUTO_CLONE=0`.
+`DSH_SUPERAGENT_REPO_DIR`, `DSH_SUPERAGENT_TICKET_ROOT` (below) and
+`DSH_SUPERAGENT_AUTO_CLONE=0`.
+
+### Ticket directories
+
+Each Ticket's Executor works in its own directory (with the default prepare
+command, a `git worktree` of the checkout), under the **Execution → Ticket
+directory root** setting. The plugin's own default is
+`$DSH_HOME/state/superagent/work`, in the Harness home; this image seeds
+`/workspace/.superagent-tickets` instead, beside the checkout
+`/workspace/<repo>`. Under `/workspace`, a Docker daemon that mounts only the
+workspace ([below](#running-docker-containers-inside-tests-sysbox)) sees a
+Ticket's files at the same path, and the worktree's `.git` reaches the
+checkout's. `DSH_SUPERAGENT_TICKET_ROOT` (an absolute path) or the seed file's
+`executor.directory` choose another root; an empty `executor.directory` keeps
+the plugin's default. With `DSH_SUPERAGENT_REPO_DIR=/workspace` the root lies
+inside the checkout: add `.superagent-tickets/` to its `.git/info/exclude`.
+
+Like every declarative setting, this only seeds a fresh volume. To move an
+existing deployment, see
+[Moving the ticket directory root](#moving-the-ticket-directory-root).
 
 For custom Policy rules, admission tables, Feishu, or full prompt overrides,
 mount a YAML or JSON file and point `DSH_SUPERAGENT_SEED_FILE` at it (env vars
@@ -274,3 +294,47 @@ first: every session that can run `docker` gets root over the workspace. The
 guide is [docs/sysbox-docker.md](sysbox-docker.md): prerequisites (Sysbox
 CE ≥ v0.7.1, Linux ≥ 5.19, `ext4`/`xfs`), Unraid, verification, resource
 limits.
+
+Bind mounts (`docker run -v`) resolve on the `dind` side, where only
+`/workspace` exists: Ticket directories must be under it, which is the default
+of a volume seeded by this image (see [Ticket directories](#ticket-directories)).
+A deployment seeded before that keeps its Tickets in
+`$DSH_HOME/state/superagent/work`: move its root first.
+
+### Moving the ticket directory root
+
+For a deployment whose **Execution → Ticket directory root** is empty (it
+shows *Empty uses /home/node/.dsh/state/superagent/work*), as every
+deployment seeded before this setting existed is, and an image update does
+not change that:
+
+Run the commands from the stack's checkout, with its `COMPOSE_FILE` (see
+[sysbox-docker.md](sysbox-docker.md)).
+
+1. Check that `dind` mounts the Superagent's workspace (the stack includes
+   `compose.dind-sysbox.superagent.yaml`):
+   `docker compose -p dsh-superagent exec dind ls /workspace` lists the checkout.
+2. With `DSH_SUPERAGENT_REPO_DIR=/workspace` only (checkout at the mount
+   root), keep the new root out of `git status` first:
+   `docker compose -p dsh-superagent exec deepseek-harness sh -c 'echo .superagent-tickets/ >> /workspace/.git/info/exclude'`.
+3. In the panel, set **Execution → Ticket directory root** to
+   `/workspace/.superagent-tickets` and save. Only the panel (or its API) can
+   change it; the Superagent's own Sessions cannot. It takes effect without
+   a restart. The default prepare command needs no change: it creates each
+   worktree at `$DSH_SUPERAGENT_DIR`, wherever the root is (check a custom one
+   for paths under `state/superagent/work`).
+4. Tickets accepted from now on get a directory there. Every existing Ticket
+   keeps the directory it was given, including one resumed later by a new
+   comment, so its containers still cannot mount it. Do not move those
+   directories: the Ticket and git's worktree list both record the old path,
+   and a Ticket whose directory is missing runs the prepare command again,
+   which fails because its `agent/<name>` branch already exists.
+5. Once the old Tickets are finished, remove their worktrees from the
+   checkout:
+   `docker compose -p dsh-superagent exec deepseek-harness git -C /workspace/<repo> worktree list`,
+   then `… git -C /workspace/<repo> worktree remove <path>` for each path under
+   `/home/node/.dsh/state/superagent/work` (`--force` for one holding changes
+   you no longer need; their `agent/*` branches stay).
+6. Verify from a new Ticket's directory, or from any directory under the new
+   root: `docker run --rm -v "$PWD:$PWD" -w "$PWD" alpine:3 ls` lists its
+   files.
