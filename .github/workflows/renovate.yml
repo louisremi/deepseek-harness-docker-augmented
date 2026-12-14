@@ -13,6 +13,16 @@ on:
   workflow_run:
     workflows: ["CI"]
     types: [completed]
+  # Act on a ticked Renovate checkbox right away: the rebase/retry box of a
+  # Renovate PR, or a box of the Dependency Dashboard issue. Self-hosted
+  # Renovate only reads them when it runs. pull_request_target (not
+  # pull_request) runs main's workflow and config, never the PR branch's; the
+  # job checks out no PR code. The job's `if` keeps only human edits that
+  # leave a box ticked, so Renovate unticking it (a Bot edit) does not loop.
+  pull_request_target:
+    types: [edited]
+  issues:
+    types: [edited]
   workflow_dispatch:
     inputs:
       log_level:
@@ -32,14 +42,32 @@ jobs:
   renovate:
     # For workflow_run, only run after a successful pull_request CI run on a
     # same-repo renovate/* branch (never fork PRs, pushes to main, or failed CI).
+    # For an edit, only when a person (not a bot) edited the body of a same-repo
+    # renovate/* PR or of the Dependency Dashboard issue and a Renovate
+    # checkbox ("- [x] <!-- ... -->") is now ticked. Fork PRs never get here,
+    # so pull_request_target never hands secrets to one.
     if: >-
-      github.event_name != 'workflow_run' || (
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') || (
+        github.event_name == 'workflow_run' &&
         github.event.workflow_run.event == 'pull_request' &&
         github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
         startsWith(github.event.workflow_run.head_branch, 'renovate/')
+      ) || (
+        github.event_name == 'pull_request_target' &&
+        github.event.sender.type != 'Bot' &&
+        github.event.changes.body &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        startsWith(github.event.pull_request.head.ref, 'renovate/') &&
+        contains(github.event.pull_request.body, '- [x] <!--')
+      ) || (
+        github.event_name == 'issues' &&
+        github.event.sender.type != 'Bot' &&
+        github.event.changes.body &&
+        github.event.issue.title == 'Dependency Dashboard (Renovate)' &&
+        contains(github.event.issue.body, '- [x] <!--')
       )
-    # Job-level concurrency so skipped workflow_run events cannot evict a queued run.
+    # Job-level concurrency so skipped events (workflow_run, edits) cannot evict a queued run.
     concurrency:
       group: renovate
       cancel-in-progress: false
