@@ -50,12 +50,16 @@ below). On top of each base it adds only:
    (`install-dsh-plugins.mjs --superagent`), with a defaults database that
    starts paused with every Source and evaluation off, plus `git-lfs`
    (`docs/superagent.md`, issue #276);
-7. **`DEEPSEEK_API_KEY_FILE`** (all variants, maintainer-approved, PR #290):
-   the entrypoint reads the file (a Docker secret), exports its contents to
-   dsh as `DEEPSEEK_API_KEY` and unsets the `_FILE` variable; setting both,
-   or a missing, unreadable or empty file, refuses to start. Upstream already
-   reads `DEEPSEEK_API_KEY` from the environment; this only keeps the key out
-   of compose files and `docker inspect`.
+7. **`DEEPSEEK_API_KEY_FILE` and generic `DSH_SECRET_<NAME>_FILE`** (all
+   variants, PR #290 and issue #304): the entrypoint reads each file (a Docker
+   secret), strips line endings (`DSH_SECRET_*`: trailing ones only), exports
+   its contents to dsh (`DEEPSEEK_API_KEY` or `<NAME>`) and unsets the `_FILE`
+   variable; setting both `<NAME>` and its `_FILE` variable, a missing,
+   unreadable or empty file, or an invalid or reserved `<NAME>` (any `*_FILE`,
+   loader/runtime names such as `PATH`, `LD_*`, `NODE_OPTIONS`, `PYTHON*`,
+   `BASH_ENV`, and the image's `DSH_HOME`…) refuses to start. Upstream already reads `DEEPSEEK_API_KEY` (and
+   any `@deepseek-ai/dsh-llm-pi-ai` provider's `apiKeyEnv`) from the
+   environment; this only keeps keys out of compose files and `docker inspect`.
 
 Everything is pinned, and Renovate keeps every pin current. CI builds the 4
 variants for amd64 and arm64 on native runners, smoke-tests each, and
@@ -82,7 +86,7 @@ short; do not put repository instructions there.
 | `scripts/check-superagent-deps.mjs` | Build-time (superagent builder stage): fails with `SUPERAGENT GUARD:` unless the plugin's installed production dependencies are exactly the fork's locked ones (names, versions, nothing extra). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules and the why; `docs/install.md` what users with their own `BASH_ENV` must do. |
-| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, reads optional `DEEPSEEK_API_KEY_FILE`, then execs upstream's entrypoint. Superagent variant: refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN[_FILE]` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state), and exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`. |
+| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, reads optional `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_<NAME>_FILE` secrets, then execs upstream's entrypoint. Superagent variant: refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN[_FILE]` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state), and exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`. |
 | `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |

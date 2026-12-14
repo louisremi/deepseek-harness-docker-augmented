@@ -460,7 +460,184 @@ superagent_secret_hygiene() {
   # Tokens passed to augmented-entrypoint must be unset before exec and never echoed.
   grep -qF 'unset DSH_SUPERAGENT_GH_TOKEN DSH_SUPERAGENT_GH_TOKEN_FILE' scripts/augmented-entrypoint \
     && grep -qF 'unset DEEPSEEK_API_KEY_FILE' scripts/augmented-entrypoint \
-    && ! grep -Eq 'echo .*\$\{?(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN)\b' scripts/augmented-entrypoint
+    && grep -qF 'unset "${_dsh_secret_var}"' scripts/augmented-entrypoint \
+    && ! grep -Eq 'echo .*\$\{?(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN|_dsh_secret_val|_dsh_secret_existing)\b' scripts/augmented-entrypoint
+}
+entrypoint_secret_files_tests() {
+  local t ep fake_ep rc=0 err out reserved_var
+  t="$(mktemp -d)"
+  ep="${t}/augmented-entrypoint"
+  fake_ep="${t}/fake-upstream-entrypoint"
+  cat > "${fake_ep}" <<'SH'
+#!/bin/sh
+exec node -e 'process.stdout.write(JSON.stringify(process.env))'
+SH
+  chmod +x "${fake_ep}"
+  sed "s|^exec /usr/local/bin/deepseek-harness-entrypoint \"\\\$@\"$|exec \"${fake_ep}\" \"\\\$@\"|" \
+    scripts/augmented-entrypoint > "${ep}"
+  if cmp -s scripts/augmented-entrypoint "${ep}"; then
+    echo "  could not stub final exec in augmented-entrypoint" >&2
+    rm -rf "${t}"
+    return 1
+  fi
+  chmod +x "${ep}"
+
+  mkdir -p "${t}/home" "${t}/dir with spaces" "${t}/a-dir"
+  printf 'sk-deepseek-1\r\n' > "${t}/deepseek"
+  printf 'sk-provider-a\r\n' > "${t}/prov-a"
+  ln -s "${t}/prov-a" "${t}/prov-a-link"
+  printf 'sk-provider-b\n' > "${t}/dir with spaces/prov b"
+  # Canary inside ${t}: never a shared path in /tmp.
+  printf '%s\n' 's$ecret $(touch '"${t}"'/pwn) `touch '"${t}"'/pwn` "dq" '"'sq'"' \bs; echo nope *' > "${t}/special"
+  printf -- '-----BEGIN KEY-----\r\nAAA\nBBB\n-----END KEY-----\r\n\n' > "${t}/multiline"
+  : > "${t}/empty"
+  printf '\r\n\n\r' > "${t}/crlf-only"
+  printf 'sk-unreadable\n' > "${t}/unreadable"
+  chmod 000 "${t}/unreadable"
+
+  run_ep() {
+    env -i PATH="${PATH}" HOME="${t}/home" DSH_HOME="${t}/home" DSH_AUGMENTED_SEED=0 "$@" "${ep}"
+  }
+  expect_fail() {
+    local label="$1" want="$2" secret="${3:-}"
+    shift 3
+    err="$(run_ep "$@" 2>&1 >/dev/null)" && { echo "  ${label}: should have failed" >&2; rc=1; return; }
+    grep -qF "${want}" <<<"${err}" || { echo "  ${label}: expected '${want}', got: ${err}" >&2; rc=1; }
+    if [[ -n "${secret}" ]] && grep -qF "${secret}" <<<"${err}"; then
+      echo "  ${label}: error output leaked secret value" >&2; rc=1
+    fi
+  }
+  assert_env() {
+    local label="$1" check_js="$2"
+    shift 2
+    local errf="${t}/stderr"
+    if ! out="$(run_ep "$@" 2>"${errf}")"; then
+      echo "  ${label}: exited non-zero: $(cat "${errf}")" >&2; rc=1; return
+    fi
+    if ! printf '%s' "${out}" | node -e "${check_js}" "${t}" 2>&1; then
+      echo "  ${label}: env assertion failed" >&2; rc=1
+    fi
+    if grep -qE 'sk-(deepseek-1|provider-a|provider-b)' "${errf}"; then
+      echo "  ${label}: stderr leaked secret value" >&2; rc=1
+    fi
+  }
+
+  # Single + multiple secrets + path with spaces + DEEPSEEK_API_KEY_FILE together + multiline unrelated var.
+  assert_env "multiple secrets and DEEPSEEK_API_KEY_FILE" '
+    const env = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+    const ok = env.DEEPSEEK_API_KEY === "sk-deepseek-1"
+      && env.PROVIDER_A_KEY === "sk-provider-a"
+      && env.PROVIDER_B_KEY === "sk-provider-b"
+      && env.PROVIDER_LINK_KEY === "sk-provider-a"
+      && !("DEEPSEEK_API_KEY_FILE" in env)
+      && !("DSH_SECRET_PROVIDER_A_KEY_FILE" in env)
+      && !("DSH_SECRET_PROVIDER_B_KEY_FILE" in env)
+      && !("DSH_SECRET_PROVIDER_LINK_KEY_FILE" in env)
+      && !("BOGUS" in env)
+      && !Object.keys(env).some((k) => k.startsWith("_dsh_secret_"))
+    if (!ok) { console.error(env); process.exit(1) }
+  ' \
+    "DEEPSEEK_API_KEY_FILE=${t}/deepseek" \
+    "DSH_SECRET_PROVIDER_A_KEY_FILE=${t}/prov-a" \
+    "DSH_SECRET_PROVIDER_B_KEY_FILE=${t}/dir with spaces/prov b" \
+    "DSH_SECRET_PROVIDER_LINK_KEY_FILE=${t}/prov-a-link" \
+    "MULTILINE_OTHER=line1"$'\n'"DSH_SECRET_BOGUS_FILE=/nonexistent"
+
+  # Special shell metacharacters preserved verbatim with zero evaluation.
+  assert_env "special characters preserved verbatim" '
+    const fs = require("node:fs")
+    const env = JSON.parse(fs.readFileSync(0, "utf8"))
+    const want = fs.readFileSync(process.argv[1] + "/special", "utf8").replace(/[\r\n]+$/, "")
+    if (env.SPECIAL_KEY !== want || "DSH_SECRET_SPECIAL_KEY_FILE" in env) {
+      console.error({ got: env.SPECIAL_KEY, want }); process.exit(1)
+    }
+  ' "DSH_SECRET_SPECIAL_KEY_FILE=${t}/special"
+  if [[ -e "${t}/pwn" ]]; then
+    echo "  special characters test executed command substitution!" >&2
+    rc=1
+  fi
+
+  # Multi-line secret: inner line endings kept, trailing CR/LF stripped.
+  assert_env "multi-line secret keeps inner newlines" '
+    const env = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+    const want = "-----BEGIN KEY-----\r\nAAA\nBBB\n-----END KEY-----"
+    if (env.MULTILINE_KEY !== want) { console.error({ got: env.MULTILINE_KEY, want }); process.exit(1) }
+  ' "DSH_SECRET_MULTILINE_KEY_FILE=${t}/multiline"
+
+  # Empty _FILE var is skipped and unset; existing target value preserved; empty target var allows _FILE.
+  assert_env "empty _FILE skipped and empty target allowed" '
+    const env = JSON.parse(require("node:fs").readFileSync(0, "utf8"))
+    const ok = env.EXISTING_KEY === "keep-me"
+      && !("DSH_SECRET_EXISTING_KEY_FILE" in env)
+      && env.PROVIDER_A_KEY === "sk-provider-a"
+      && !("DSH_SECRET_PROVIDER_A_KEY_FILE" in env)
+      && env.DEEPSEEK_API_KEY === "sk-deepseek-1"
+      && !("DSH_SECRET_DEEPSEEK_API_KEY_FILE" in env)
+    if (!ok) { console.error(env); process.exit(1) }
+  ' \
+    EXISTING_KEY=keep-me DSH_SECRET_EXISTING_KEY_FILE= \
+    PROVIDER_A_KEY= "DSH_SECRET_PROVIDER_A_KEY_FILE=${t}/prov-a" \
+    DEEPSEEK_API_KEY= DEEPSEEK_API_KEY_FILE= "DSH_SECRET_DEEPSEEK_API_KEY_FILE=${t}/deepseek"
+
+  # is_info_cmd (--version) skips secret files completely.
+  if ! out="$(env -i PATH="${PATH}" HOME="${t}/home" DSH_HOME="${t}/home" DSH_AUGMENTED_SEED=0 \
+      DSH_SECRET_MISSING_KEY_FILE=/nonexistent "${ep}" --version 2>/dev/null)"; then
+    echo "  is_info_cmd (--version) should skip secret loading" >&2; rc=1
+  elif ! printf '%s' "${out}" | node -e 'const e = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exit("MISSING_KEY" in e ? 1 : 0)'; then
+    echo "  is_info_cmd (--version) exported MISSING_KEY" >&2; rc=1
+  fi
+
+  # Fail-closed cases: conflicts, missing/dir/unreadable/empty files, invalid/reserved names.
+  expect_fail "both target and DSH_SECRET_*_FILE set" \
+    "both PROVIDER_A_KEY and DSH_SECRET_PROVIDER_A_KEY_FILE are set; set only one" "sk-provider-a" \
+    PROVIDER_A_KEY=inline-secret "DSH_SECRET_PROVIDER_A_KEY_FILE=${t}/prov-a"
+  expect_fail "DEEPSEEK_API_KEY_FILE and DSH_SECRET_DEEPSEEK_API_KEY_FILE both set" \
+    "both DEEPSEEK_API_KEY_FILE and DSH_SECRET_DEEPSEEK_API_KEY_FILE are set; set only one" "sk-deepseek-1" \
+    "DEEPSEEK_API_KEY_FILE=${t}/deepseek" "DSH_SECRET_DEEPSEEK_API_KEY_FILE=${t}/prov-a"
+  expect_fail "missing secret file" \
+    "DSH_SECRET_NO_SUCH_KEY_FILE (${t}/nope) is missing or unreadable" "" \
+    "DSH_SECRET_NO_SUCH_KEY_FILE=${t}/nope"
+  expect_fail "directory as secret file" \
+    "DSH_SECRET_DIR_KEY_FILE (${t}/a-dir) is missing or unreadable" "" \
+    "DSH_SECRET_DIR_KEY_FILE=${t}/a-dir"
+  if [[ "$(id -u)" != 0 ]]; then
+    expect_fail "unreadable secret file" \
+      "DSH_SECRET_UNREADABLE_KEY_FILE (${t}/unreadable) is missing or unreadable" "sk-unreadable" \
+      "DSH_SECRET_UNREADABLE_KEY_FILE=${t}/unreadable"
+  fi
+  expect_fail "empty secret file" \
+    "DSH_SECRET_EMPTY_KEY_FILE (${t}/empty) is empty" "" \
+    "DSH_SECRET_EMPTY_KEY_FILE=${t}/empty"
+  expect_fail "crlf-only secret file" \
+    "DSH_SECRET_CRLF_KEY_FILE (${t}/crlf-only) is empty" "" \
+    "DSH_SECRET_CRLF_KEY_FILE=${t}/crlf-only"
+  expect_fail "empty secret name (DSH_SECRET__FILE)" \
+    "DSH_SECRET__FILE does not name a valid environment variable" "" \
+    "DSH_SECRET__FILE=${t}/prov-a"
+  expect_fail "digit-leading secret name" \
+    "DSH_SECRET_123_FILE does not name a valid environment variable" "" \
+    "DSH_SECRET_123_FILE=${t}/prov-a"
+  # sh drops such names; the entrypoint finds them in /proc/<pid>/environ,
+  # which only Linux has (as in the image).
+  if [[ -r /proc/self/environ ]]; then
+    expect_fail "hyphen in secret name" \
+      "DSH_SECRET_FOO-BAR_FILE does not name a valid environment variable" "" \
+      "DSH_SECRET_FOO-BAR_FILE=${t}/prov-a"
+    expect_fail "space in secret name" \
+      "DSH_SECRET_FOO BAR_FILE does not name a valid environment variable" "" \
+      "DSH_SECRET_FOO BAR_FILE=${t}/prov-a"
+  fi
+  for reserved_var in PATH LD_PRELOAD LD_BIND_NOW GCONV_PATH NODE_OPTIONS NODE_EXTRA_CA_CERTS PYTHONHOME \
+      BASH_ENV PS4 DSH_HOME DSH_SECRET_X_FILE seed_json_tmp \
+      DEEPSEEK_API_KEY_FILE DSH_SUPERAGENT_GH_TOKEN_FILE DSH_SUPERAGENT_SEED_FILE; do
+    expect_fail "reserved variable ${reserved_var}" \
+      "DSH_SECRET_${reserved_var}_FILE cannot set reserved variable ${reserved_var}" "sk-provider-a" \
+      "DSH_SECRET_${reserved_var}_FILE=${t}/prov-a"
+  done
+
+  chmod 0644 "${t}/unreadable" 2>/dev/null || true
+  rm -rf "${t}"
+  return "${rc}"
 }
 superagent_egress_overlay() {
   # Optional egress-allowlist proxy: pinned Squid, hardened, internal-only
@@ -494,6 +671,11 @@ else
   skip_or_strict "yq not installed (superagent overlay checks)"
 fi
 check "augmented-entrypoint unsets secret env vars before exec and never echoes them" superagent_secret_hygiene
+if command -v node >/dev/null; then
+  check "augmented-entrypoint DSH_SECRET_<NAME>_FILE: exports secrets, preserves special chars, unsets _FILE, fails closed" entrypoint_secret_files_tests
+else
+  skip_or_strict "node not installed (augmented-entrypoint DSH_SECRET_<NAME>_FILE tests)"
+fi
 
 step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
 # The overlay is checked against an allow-list: every key of both services

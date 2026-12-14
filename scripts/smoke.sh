@@ -1104,16 +1104,20 @@ YAML
   pass "superagent: invalid declarative config fails closed"
 fi
 
-# DEEPSEEK_API_KEY_FILE (all variants): the entrypoint exports the file's
-# contents to dsh as DEEPSEEK_API_KEY and drops the _FILE variable; both set
-# at once refuses to start.
-key_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-key.XXXXXX")"; tmpfiles+=("${key_file}")
+# DEEPSEEK_API_KEY_FILE and generic DSH_SECRET_<NAME>_FILE (all variants): the
+# entrypoint exports each file's contents to dsh and drops the _FILE variable;
+# conflicting, missing, empty, invalid or reserved settings refuse to start.
+key_file="$(make_tmp dsh-augmented-smoke-key)"
 printf 'sk-smoke-deepseek-key\n' > "${key_file}"
-chmod 0644 "${key_file}"
+provider_key_file="$(make_tmp dsh-augmented-smoke-provider-key)"
+printf 'sk-smoke-provider-key\r\n' > "${provider_key_file}"
+empty_key_file="$(make_tmp dsh-augmented-smoke-empty-key)"
+chmod 0644 "${key_file}" "${provider_key_file}" "${empty_key_file}"
 key_c="dsh-augmented-smoke-keyfile-${suffix}"
 key_port="$(start "${key_c}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
   --env DSH_DESKTOP_ENABLED=0 \
-  --volume "${key_file}:/run/smoke-deepseek-key:ro" --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key)"
+  --volume "${key_file}:/run/smoke-deepseek-key:ro" --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key \
+  --volume "${provider_key_file}:/run/smoke-provider-key:ro" --env DSH_SECRET_MYPROVIDER_API_KEY_FILE=/run/smoke-provider-key)"
 wait_ready "${key_c}" "${key_port}"
 in_container "${key_c}" '
   found=0
@@ -1123,23 +1127,42 @@ in_container "${key_c}" '
       found=1
       # Not `! pipeline`: sh -e ignores the status of a negated pipeline.
       if tr "\0" "\n" < "$f" | grep -q "^DEEPSEEK_API_KEY_FILE="; then exit 1; fi
+      if ! tr "\0" "\n" < "$f" | grep -qx "MYPROVIDER_API_KEY=sk-smoke-provider-key"; then exit 1; fi
+      if tr "\0" "\n" < "$f" | grep -q "^DSH_SECRET_MYPROVIDER_API_KEY_FILE="; then exit 1; fi
     fi
   done
   test "$found" = 1
-' || fail "DEEPSEEK_API_KEY_FILE was not exported as DEEPSEEK_API_KEY (or _FILE lingered)"
+' || fail "DEEPSEEK_API_KEY_FILE / DSH_SECRET_MYPROVIDER_API_KEY_FILE was not exported (or _FILE lingered)"
 docker stop --time 60 "${key_c}" >/dev/null
-# A readable key file, so only the "set only one" check can refuse it.
+# A readable key file, so only the expected check can refuse each case.
 # `"${image}" true` runs `dsh true`: check the message, not just the exit.
-bad_key="dsh-augmented-smoke-badkey-${suffix}"; containers+=("${bad_key}")
-docker run --name "${bad_key}" "${hardening[@]}" --shm-size 1g \
-  --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+secret_fail_case() {  # secret_fail_case <name> <expected log text> <docker run args...>
+  local c="dsh-augmented-smoke-badkey-$1-${suffix}" expected="$2"; shift 2
+  containers+=("${c}")
+  docker run --name "${c}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 "$@" \
+    "${image}" true >/dev/null 2>&1 \
+    && fail "container started despite ${expected}"
+  logged "${c}" -qF "${expected}" || { logs "${c}" >&2; fail "no '${expected}' message"; }
+}
+secret_fail_case deepseek-both 'both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one' \
   --volume "${key_file}:/run/smoke-deepseek-key:ro" \
-  --env DEEPSEEK_API_KEY=sk-1 --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key \
-  "${image}" true >/dev/null 2>&1 \
-  && fail "container started despite both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE set"
-logged "${bad_key}" -qF 'both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set; set only one' \
-  || { logs "${bad_key}" >&2; fail "no 'set only one' message when both DEEPSEEK_API_KEY and DEEPSEEK_API_KEY_FILE are set"; }
-pass "DEEPSEEK_API_KEY_FILE: exported to dsh as DEEPSEEK_API_KEY without the _FILE variable; both set at once refuses to start"
+  --env DEEPSEEK_API_KEY=sk-1 --env DEEPSEEK_API_KEY_FILE=/run/smoke-deepseek-key
+secret_fail_case generic-both 'both MYPROVIDER_API_KEY and DSH_SECRET_MYPROVIDER_API_KEY_FILE are set; set only one' \
+  --volume "${provider_key_file}:/run/smoke-provider-key:ro" \
+  --env MYPROVIDER_API_KEY=sk-1 --env DSH_SECRET_MYPROVIDER_API_KEY_FILE=/run/smoke-provider-key
+secret_fail_case generic-missing 'DSH_SECRET_MYPROVIDER_API_KEY_FILE (/run/smoke-missing-key) is missing or unreadable' \
+  --env DSH_SECRET_MYPROVIDER_API_KEY_FILE=/run/smoke-missing-key
+secret_fail_case generic-empty 'DSH_SECRET_MYPROVIDER_API_KEY_FILE (/run/smoke-empty-key) is empty' \
+  --volume "${empty_key_file}:/run/smoke-empty-key:ro" \
+  --env DSH_SECRET_MYPROVIDER_API_KEY_FILE=/run/smoke-empty-key
+secret_fail_case generic-invalid 'DSH_SECRET_123_FILE does not name a valid environment variable' \
+  --volume "${provider_key_file}:/run/smoke-provider-key:ro" \
+  --env DSH_SECRET_123_FILE=/run/smoke-provider-key
+secret_fail_case generic-reserved 'DSH_SECRET_LD_PRELOAD_FILE cannot set reserved variable LD_PRELOAD' \
+  --volume "${provider_key_file}:/run/smoke-provider-key:ro" \
+  --env DSH_SECRET_LD_PRELOAD_FILE=/run/smoke-provider-key
+pass "DEEPSEEK_API_KEY_FILE and DSH_SECRET_<NAME>_FILE: exported to dsh without _FILE variables; conflicting, missing, empty, invalid or reserved settings refuse to start"
 
 # dsh-always-on is upstream's bundled copy (/opt/deepseek-harness/plugins),
 # which upstream ships off and we switch on with ENV DSH_ALWAYS_ON=1: on with

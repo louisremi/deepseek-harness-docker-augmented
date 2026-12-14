@@ -3,7 +3,7 @@
 - [Quick start](#quick-start)
 - [Choosing an image](#choosing-an-image)
 - [Hosts without Landlock](#hosts-without-landlock)
-- [DeepSeek API key from a file](#deepseek-api-key-from-a-file)
+- [API keys and secrets from files](#api-keys-and-secrets-from-files)
 - [Running as another user (e.g. Unraid `99:100`)](#running-as-another-user-eg-unraid-99100)
 - [Behind a reverse proxy](#behind-a-reverse-proxy)
 - [Turning the desktop off](#turning-the-desktop-off)
@@ -50,27 +50,60 @@ the host sysctl `kernel.apparmor_restrict_unprivileged_userns=0`. History: we
 reported the missing-Landlock case as runzhliu/deepseek-harness-docker#35, and
 upstream has published the `-bwrap.N` variant since `0.2.1-alpha.1-r1`.
 
-## DeepSeek API key from a file
+## API keys and secrets from files
 
 `DEEPSEEK_API_KEY_FILE` (all variants) reads the DeepSeek API key from a file,
 such as a Docker secret, instead of an environment variable. The entrypoint
-reads it, passes it to dsh as `DEEPSEEK_API_KEY` (which upstream already reads
-from the environment) and drops `DEEPSEEK_API_KEY_FILE`, so the key stays out
-of compose files and `docker inspect`. A key saved later in **Settings →
-Models** still takes precedence, and a rotated secret applies on restart.
-Setting both variables, or a missing, unreadable or empty file, stops the
-container with a message. In a `compose.override.yaml` (the superagent overlay
-uses [a file of its own](superagent.md#declarative-setup-from-docker-compose)):
+reads it, strips `\r\n`, passes it to dsh as `DEEPSEEK_API_KEY` (which upstream
+already reads from the environment) and drops `DEEPSEEK_API_KEY_FILE`, so the
+key stays out of compose files and `docker inspect`. A key saved later in
+**Settings → Models** still takes precedence, and a rotated secret applies on
+restart.
+
+For any other provider (such as an OpenAI-compatible endpoint configured
+through `@deepseek-ai/dsh-llm-pi-ai` with `apiKeyEnv: MYPROVIDER_API_KEY`),
+set `DSH_SECRET_<NAME>_FILE` (all variants). For every matching variable, the
+entrypoint reads the file, strips trailing line endings (a multi-line secret
+keeps its inner ones), exports `<NAME>` to dsh, and unsets
+`DSH_SECRET_<NAME>_FILE`.
+
+dsh keeps environment variables whose names contain `KEY`, `PASSWORD`,
+`SECRET` or `TOKEN` (and every `DSH_*` one) out of the commands its agents
+run; any other name reaches them, and the model can read it with `env`. Give
+a secret such a name (`MYPROVIDER_API_KEY`, not `MYPROVIDER_CREDS`).
+
+Both forms fail closed: setting both `<NAME>` and its `*_FILE` variable (or
+both `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_DEEPSEEK_API_KEY_FILE`), or a
+missing, unreadable or empty file, stops the container with a message.
+`DSH_SECRET_<NAME>_FILE` also refuses invalid environment variable names, any
+`<NAME>` ending in `_FILE` (`DEEPSEEK_API_KEY_FILE`,
+`DSH_SUPERAGENT_GH_TOKEN_FILE`, …: those hold paths, not secrets), names that
+change how the shell, the dynamic loader, Node.js or Python start (`PATH`,
+`HOME`, `IFS`, `ENV`, `BASH_ENV`, `PS4`, `LD_*`, `GCONV_PATH`, `NODE_OPTIONS`,
+`NODE_PATH`, `NODE_EXTRA_CA_CERTS`, `PYTHON*`, …) and the image's own settings
+(`DSH_HOME`, `DSH_AGENTS_HOME`, `DSH_ALWAYS_ON`, `DSH_AUGMENTED_SEED`). This
+guards against mistakes; it is not a security boundary, since whoever sets the
+container's environment can set those variables directly.
+
+In a `compose.override.yaml` (the superagent overlay uses
+[a file of its own](superagent.md#declarative-setup-from-docker-compose)):
 
 ```yaml
 services:
   deepseek-harness:
-    secrets: [deepseek_api_key]
+    secrets: [deepseek_api_key, myprovider_api_key]
     environment:
       DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
+      DSH_SECRET_MYPROVIDER_API_KEY_FILE: /run/secrets/myprovider_api_key
 secrets:
   deepseek_api_key: { file: ./secrets/deepseek_api_key }
+  myprovider_api_key: { file: ./secrets/myprovider_api_key }
 ```
+
+Note that `docker compose exec` bypasses the container entrypoint, so ad-hoc
+commands such as `docker compose exec deepseek-harness dsh headless …` do not
+inherit variables exported from `*_FILE` secrets (even though the running `dsh`
+server process has them).
 
 ## Running as another user (e.g. Unraid `99:100`)
 
