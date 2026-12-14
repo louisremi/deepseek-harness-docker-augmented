@@ -168,6 +168,11 @@ secrets:
   superagent_gh_token: { file: ./secrets/superagent_gh_token }
 ```
 
+To let `ocr review` use the same provider and secret, add the `ocr` config
+from [Native `ocr review`](install.md#native-ocr-review-optional) to that
+file. Keep `OCR_HOME` outside `/workspace`, which is the repository checkout
+here.
+
 **Testing pitfall (`docker compose exec`):** `docker compose exec deepseek-harness dsh headless …`
 starts a new process directly inside the container and does **not** run the
 entrypoint, so it does not inherit variables exported from `DEEPSEEK_API_KEY_FILE`
