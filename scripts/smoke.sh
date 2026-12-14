@@ -682,13 +682,16 @@ if [[ "${variant}" == superagent ]]; then
   settings="$(panel_json "${api_base}/settings")" || fail "superagent: signed-in GET settings failed"
   jq -e '.blocks.eval.value.mode == "off" and ([.sources[] | .value.enabled] | any | not) and (.sources[] | select(.id == "github") | .value.config.cli == "/usr/local/bin/gh")' <<<"${settings}" >/dev/null \
     || fail "superagent: a fresh volume has evaluation/Source on or GitHub CLI != /usr/local/bin/gh"
+  # Ticket directories under /workspace, the only path a dind daemon mounts (#341).
+  jq -e '.blocks.executor.value.directory == "/workspace/.superagent-tickets" and .environment.root == "/workspace/.superagent-tickets"' <<<"${settings}" >/dev/null \
+    || fail "superagent: a fresh volume's ticket directory root is not /workspace/.superagent-tickets: $(jq -c '[.blocks.executor.value.directory, .environment.root]' <<<"${settings}")"
   models_resp="$(panel_json "${api_base}/models")" || fail "superagent: GET models failed (modelCatalog incompatibility?)"
   jq -e '(.groups | type == "array") and (.default.provider | length > 0)' <<<"${models_resp}" >/dev/null \
     || fail "superagent: GET models returned unexpected payload: ${models_resp}"
   rev="$(jq '.blocks.eval.revision' <<<"${settings}")"
   panel_json --request PUT --header 'content-type: application/json' --data "{\"value\":{\"mode\":\"observe\",\"timeoutSeconds\":120,\"model\":null},\"revision\":${rev}}" \
     "${api_base}/settings/eval" >/dev/null || fail "superagent: saving the eval block failed"
-  pass "superagent API: owner-only, same-origin on the declared published port, cross-site nav 403; fresh volume paused, Sources and evaluation off, GitHub CLI defaulted, GET models works"
+  pass "superagent API: owner-only, same-origin on the declared published port, cross-site nav 403; fresh volume paused, Sources and evaluation off, GitHub CLI defaulted, tickets under /workspace, GET models works"
   docker restart --time 60 "${main}" >/dev/null
   wait_ready "${main}" "${port}"
   curl --silent --max-time 15 --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
@@ -848,6 +851,7 @@ if [[ "${variant}" == superagent ]]; then
     and (.blocks.policy.value.sources.github.bots | map(.id) == ["dependabot[bot]"])
     and (.blocks.executor.value.prepare | contains("git -C '\''/workspace/smoke-repo'\''"))
     and (.blocks.executor.value.prepare | contains("/workspace/smoke-repo/") | not)
+    and .blocks.executor.value.directory == "/workspace/.superagent-tickets"
   ' <<<"${decl_settings}" >/dev/null || fail "superagent declarative: unexpected settings: ${decl_settings}"
   decl_prompts="$(decl_json "${decl_api}/prompts")" || fail "superagent declarative: GET prompts failed"
   jq -e '

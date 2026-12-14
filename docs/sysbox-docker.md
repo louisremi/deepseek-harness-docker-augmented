@@ -48,7 +48,11 @@ added by an overlay on top of the stack you already run:
 - **Same `/workspace` in both.** `dind` mounts the Harness's workspace at the
   same path, so `docker run -v /workspace/myproject:/src …` mounts the files
   the agent sees. On Linux ≥ 5.19, Sysbox's idmapped mounts translate UIDs
-  across its user namespace.
+  across its user namespace. Only `/workspace`: a path elsewhere in the
+  Harness, such as its home, mounts an empty directory of `dind`'s. The
+  Superagent's Ticket directories are under `/workspace` on volumes seeded
+  by current images; an older deployment must move their root
+  ([superagent.md](superagent.md#moving-the-ticket-directory-root)).
 - **Published ports are on the host `dind`, not on `127.0.0.1`.** The daemon
   has its own network namespace. A container started with `-p 5432` (or
   `-p 0:5432`) is reached at `dind:<port>`. One started with
