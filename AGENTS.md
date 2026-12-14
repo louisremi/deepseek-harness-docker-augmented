@@ -122,6 +122,10 @@ short; do not put repository instructions there.
   a deliberate, maintainer-approved exception: the per-project `TMPDIR`
   must be computed inside the sandbox on every tool call (see
   `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.
+- **Code in proportion to the problem.** Before adding a script, more than
+  ~150 lines of runtime code or new environment variables, rule out a native
+  mechanism (upstream, dsh, the tool), the deployment's own Compose file and
+  a docs section, and say why in the PR (`docs/maintenance/complexity-audit.md`).
 - **Bases = upstream `default`, `-bwrap.N` and `-ungoogled.N` of one release,
   each pinned by tag and digest.** Never `-market.*`, never `latest`, never
   variants of different upstream releases (static-check enforces it). The
@@ -244,3 +248,6 @@ agents never create releases.
   image: every file to touch.
 - `docs/maintenance/releases.md`: how updates reach a published image,
   cutting a release by hand, why Renovate.
+- `docs/maintenance/complexity-audit.md`: whether a feature is worth its
+  code: the gate for a PR that adds a script, more than ~150 lines of
+  runtime code or new variables, and the periodic audit.
