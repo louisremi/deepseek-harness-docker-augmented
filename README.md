@@ -1,14 +1,13 @@
-# deepseek-harness-docker-augmented
+# DSH Software Factory
 
 [![CI](https://github.com/louisremi/deepseek-harness-docker-augmented/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/louisremi/deepseek-harness-docker-augmented/actions/workflows/ci.yml)
 [![Docker pulls](https://img.shields.io/docker/pulls/louisremi/deepseek-harness-augmented)](https://hub.docker.com/r/louisremi/deepseek-harness-augmented)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**DeepSeek Harness (dsh) in Docker, ready to use from any browser, phone
-included.** `docker.io/louisremi/deepseek-harness-augmented` is a drop-in
+**Deepseek-Harness-based & batteries-included software factory that runs in a container.** `docker.io/louisremi/deepseek-harness-augmented` is a drop-in
 derivative of [runzhliu/deepseek-harness-docker](https://github.com/runzhliu/deepseek-harness-docker),
 the community container of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
-It adds file handling for remote browsers, a full developer toolbox, curated
+It adds a full developer toolbox, curated
 plugins and passkey sign-in, changes upstream only where it has to, and
 rebuilds itself whenever upstream, a tool or a plugin releases.
 
