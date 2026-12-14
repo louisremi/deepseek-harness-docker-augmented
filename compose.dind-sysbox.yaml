@@ -22,9 +22,9 @@
 #   docs/sysbox-docker.md
 services:
   dind:
-    # Pinned to the 27.x line by tag + digest; Renovate keeps it updated within
-    # <28 until a newer Engine is tested on a live Sysbox host.
-    image: docker.io/library/docker:27.5.1-dind@sha256:aa3df78ecf320f5fafdce71c659f1629e96e9de0968305fe1de670e0ca9176ce
+    # Pinned to the 29.x line by tag + digest (tested on a live Sysbox host,
+    # #292); Renovate keeps it updated within <30 until Engine 30 is tested.
+    image: docker.io/library/docker:29.10.2-dind@sha256:ff6bd2b68a433ad63bb88db1db2087d0e6d1a5a913b3ca42dfe3cb3bd6475881
     runtime: sysbox-runc
     privileged: false
     # Firewalls the sidecar, then runs the image's own entrypoint, which

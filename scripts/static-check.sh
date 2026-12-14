@@ -685,8 +685,8 @@ step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
 dind_sysbox_pin() {
   local line
   line="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
-  grep -Eq '^docker\.io/library/docker:27\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
-    || { echo "  dind image must be docker.io/library/docker:27.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
+  grep -Eq '^docker\.io/library/docker:29\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
+    || { echo "  dind image must be docker.io/library/docker:29.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
 }
 # keys_are <file> <yq path> <expected keys, sorted, comma-separated>
 keys_are() {
@@ -754,7 +754,7 @@ dind_guard() {
     && ! grep -qF 'scope link |' "${g}"
 }
 if command -v yq >/dev/null 2>&1; then
-  check "Sysbox DinD image pinned by 27.x-dind tag+digest" dind_sysbox_pin
+  check "Sysbox DinD image pinned by 29.x-dind tag+digest" dind_sysbox_pin
   check "Sysbox DinD overlay: exactly the allowed keys; sysbox-runc, unprivileged, guarded, TLS, compose.yaml's workspace, no Harness home" dind_sysbox_overlay
   check "Sysbox DinD Superagent companion: only dind's /workspace, the Superagent's own" dind_sysbox_superagent
 else
