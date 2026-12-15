@@ -122,7 +122,11 @@ already do more than request work, so this grants nothing new. A pinned
 logins must be unique in the list, or the Superagent refuses to start. With
 `DSH_SUPERAGENT_GITHUB_REPOSITORY` set, this enables the GitHub Source and
 starts unpaused, as any allowed sender does; set `DSH_SUPERAGENT_GITHUB_ALLOWED`
-yourself to choose another list. It only seeds: later edits to either list do
+yourself to choose another list. That list is used exactly as written, so
+only the seeded copy keeps its pins automatically: write the entries of an
+explicit list as `login:id` too (as in `.env.superagent.example`), or they stay
+plain logins in the Superagent panel's GitHub allowed senders while the
+sign-in list is pinned. It only seeds: later edits to either list do
 not follow the other (removing an owner from `DSH_GITHUB_AUTH_ALLOWED_USERS`
 and restarting revokes their sign-in session, as below, but does not remove
 them from an already-seeded Superagent's allowed senders — edit the
