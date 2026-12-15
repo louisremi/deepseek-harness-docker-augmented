@@ -453,8 +453,9 @@ superagent_overlay() {
     && ! yq '.services.deepseek-harness.ports[]' "${o}" | grep -q ':6080' \
     && [[ -n "$(yq '.services.deepseek-harness.mem_limit // ""' "${o}")" ]] \
     && [[ -n "$(yq '.services.deepseek-harness.cpus // ""' "${o}")" ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DSH_GITHUB_AUTH_ALLOWED_USERS' "${o}")" == '${DSH_GITHUB_AUTH_ALLOWED_USERS:-${DSH_SUPERAGENT_GITHUB_ALLOWED:-}}' ]] \
     && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}" \
-    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN):[[:space:]]+[^[:space:]$]' "${o}"
+    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN|DSH_GITHUB_AUTH_CLIENT_SECRET):[[:space:]]+[^[:space:]$]' "${o}" compose.yaml
 }
 superagent_secret_hygiene() {
   # Tokens passed to augmented-entrypoint must be unset before exec and never echoed.
@@ -873,7 +874,7 @@ ci_trigger_covers_copies() {
     grep -Eq "${pattern}" <<<"${f}" || { echo "  ${f} is used by the build or smoke tests but does not trigger it" >&2; missing=1; }
   done < <(
     grep -E '^COPY ' Dockerfile | grep -oE 'scripts/[A-Za-z0-9._-]+'
-    printf '%s\n' scripts/smoke.sh scripts/smoke-oidc.mjs scripts/smoke-egress.sh \
+    printf '%s\n' scripts/smoke.sh scripts/smoke-github-login.mjs scripts/smoke-oidc.mjs scripts/smoke-egress.sh \
       compose.yaml compose.superagent.yaml compose.superagent-egress.yaml superagent/squid.conf superagent/ingress-forward.cjs
   )
   return "${missing}"
@@ -945,6 +946,7 @@ check "refresh-checksums.py compiles" python3 -m py_compile scripts/refresh-chec
 check "install-dsh-plugins.mjs parses" node --check scripts/install-dsh-plugins.mjs
 check "augmented-entrypoint parses (sh -n)" sh -n scripts/augmented-entrypoint
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
+check "smoke-github-login.mjs parses" node --check scripts/smoke-github-login.mjs
 check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
 check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs

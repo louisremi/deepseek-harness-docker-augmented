@@ -26,9 +26,17 @@ services:
       # a plain-text editor that never loads Monaco from cdn.jsdelivr.net.
       DSH_ALWAYS_ON: ${DSH_ALWAYS_ON:-1}
       DSH_ALWAYS_ON_CDN: ${DSH_ALWAYS_ON_CDN:-1}
-      # Optional sign-in through an OpenID Connect provider (docs/pocket-id.md;
-      # compose.pocket-id.yaml sets these). Empty = the launch-token link only,
-      # as upstream.
+      # Optional "Login with GitHub" sign-in through a zero-permission GitHub
+      # App (recommended; docs/github-login.md). Inert until
+      # DSH_GITHUB_AUTH_CLIENT_ID is set.
+      DSH_GITHUB_AUTH_CLIENT_ID: ${DSH_GITHUB_AUTH_CLIENT_ID:-}
+      DSH_GITHUB_AUTH_CLIENT_SECRET_FILE: ${DSH_GITHUB_AUTH_CLIENT_SECRET_FILE:-}
+      DSH_GITHUB_AUTH_CLIENT_SECRET: ${DSH_GITHUB_AUTH_CLIENT_SECRET:-}
+      DSH_GITHUB_AUTH_PUBLIC_URL: ${DSH_GITHUB_AUTH_PUBLIC_URL:-}
+      DSH_GITHUB_AUTH_ALLOWED_USERS: ${DSH_GITHUB_AUTH_ALLOWED_USERS:-}
+      DSH_GITHUB_AUTH_SESSION_DAYS: ${DSH_GITHUB_AUTH_SESSION_DAYS:-}
+      # Alternative sign-in through an OpenID Connect provider (docs/pocket-id.md;
+      # compose.pocket-id.yaml sets these). Inert until DSH_OIDC_ISSUER is set.
       DSH_OIDC_ISSUER: ${DSH_OIDC_ISSUER:-}
       DSH_OIDC_CLIENT_ID: ${DSH_OIDC_CLIENT_ID:-}
       DSH_OIDC_CLIENT_SECRET_FILE: ${DSH_OIDC_CLIENT_SECRET_FILE:-}

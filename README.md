@@ -10,7 +10,7 @@
 derivative of [runzhliu/deepseek-harness-docker](https://github.com/runzhliu/deepseek-harness-docker),
 the community container of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with built-in [Superagent](https://github.com/deepseek-ai/dsh-superagent-prototype).
 It adds a full developer toolbox, curated
-plugins and passkey sign-in, changes upstream only where it has to, and
+plugins and GitHub sign-in (with self-hosted passkey OIDC as an alternative), changes upstream only where it has to, and
 rebuilds itself whenever upstream, a tool or a plugin releases.
 
 ## Quick start
@@ -51,9 +51,13 @@ running as another user, updating: [docs/install.md](docs/install.md).
   `forbidden` page, and its `Strict` cookie keeps the PWA signed out. Two small
   patches, tested against millions of requests, fix both without opening the
   API to other sites ([docs/remote-browser.md](docs/remote-browser.md)).
-- **Sign in with a passkey from any device**, through a self-hosted Pocket ID,
-  instead of copying a token link around. The plugin ships switched on and
-  stays inert until configured
+- **Sign in with GitHub from any device (recommended)**, through a
+  zero-permission GitHub App (**"Login with GitHub"** button for an allowlisted
+  set of accounts), instead of copying a token link around. No extra container
+  needed; the plugin ships switched on in every variant and stays inert until
+  configured ([docs/github-login.md](docs/github-login.md)).
+- **Or self-host passkey sign-in (alternative)**, through Pocket ID and OpenID
+  Connect. That plugin also ships switched on and stays inert until configured
   ([docs/pocket-id.md](docs/pocket-id.md)).
 
 ## Optional extras
@@ -89,7 +93,8 @@ running as another user, updating: [docs/install.md](docs/install.md).
 | Plugin | On? | What it does |
 | --- | --- | --- |
 | [dsh-always-on](docs/plugins.md#dsh-always-on-on) | on | Download, Edit, Upload and file management in place of the desktop-only buttons. |
-| [dsh-oidc-login](docs/plugins.md#dsh-oidc-login-on) | on | Sign in through an OpenID Connect provider such as Pocket ID. Inert until `DSH_OIDC_ISSUER` is set. |
+| [dsh-github-login](docs/plugins.md#dsh-github-login-on) | on | **Recommended sign-in:** "Login with GitHub" button backed by a zero-permission GitHub App. Inert until `DSH_GITHUB_AUTH_CLIENT_ID` is set. |
+| [dsh-oidc-login](docs/plugins.md#dsh-oidc-login-on) | on | Alternative sign-in through an OpenID Connect provider such as Pocket ID. Inert until `DSH_OIDC_ISSUER` is set. |
 | [dshmarket](docs/plugins.md#dshmarket-off) | off | Community plugin market. |
 | [dsh-plugin-subscriptions](docs/plugins.md#dsh-plugin-subscriptions-off) | off | ChatGPT (Codex), Claude, Grok, Copilot and Antigravity subscriptions as model providers. |
 | [dsh-git-panel](docs/plugins.md#dsh-git-panel-off) | off | IDE-style Git panel: history graph, commit, stage, stash, diffs. |

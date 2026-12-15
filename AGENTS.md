@@ -30,10 +30,15 @@ below). On top of each base it adds only:
    on (`ENV DSH_ALWAYS_ON=1`; upstream ships it off; Download/Show files/Edit
    instead of the dead "open locally" buttons; its patch is in upstream's
    `CMD`, and it is deliberately *not* in the seed profile, which would load
-   it twice), and in a seed `web` profile: `@louisremi/dsh-oidc-login`
-   (enabled, inert until `DSH_OIDC_*` is set: sign-in at `/auth/login`
-   through an OIDC provider such as Pocket ID, with its own dsh
-   authentication provider; dsh's own `/` sign-in keeps working),
+   it twice), and in a seed `web` profile: `@louisremi/dsh-github-login`
+   (recommended sign-in, enabled, inert until `DSH_GITHUB_AUTH_CLIENT_ID` is
+   set: "Login with GitHub" button backed by a zero-permission GitHub App with
+   OAuth 2.0 + PKCE `S256` and `login:id` allowlist pinning; dsh's native
+   sign-in keeps working at `/?login=native` and `/?token=`),
+   `@louisremi/dsh-oidc-login` (alternative sign-in, enabled, inert until
+   `DSH_OIDC_*` is set: sign-in at `/auth/login` through an OIDC provider such
+   as Pocket ID, with its own dsh authentication provider; dsh's own `/`
+   sign-in keeps working),
    `dshmarket`, `dsh-plugin-subscriptions`, `@xbzbing/dsh-git-panel`,
    `dsh-plugin-chrome-controller` and `@momojie-s/dsh-workspace-mcp`
    (installed, disabled; the last two are not on npm, so they are pinned to a
@@ -90,6 +95,7 @@ short; do not put repository instructions there.
 | `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
+| `scripts/smoke-github-login.mjs` | Run by `smoke.sh` inside the container: a mock GitHub OAuth + REST API server on the container's loopback and a real "Login with GitHub" PKCE sign-in through dsh-github-login under an `https:` public URL (`__Host-` + `Secure` cookies, token revocation, account id pinning, `POST /auth/github/logout`, Host fence); superagent variant: the GitHub session is an owner for the panel API on a `DSH_SUPERAGENT_TRUSTED_HOSTS` name. |
 | `scripts/smoke-oidc.mjs` | Run by `smoke.sh` inside the container: a mock OpenID Provider on the container's loopback and a real OIDC sign-in through dsh-oidc-login (allowed and refused e-mails, Host fence); superagent variant: the OIDC session is an owner for the panel API on a `DSH_SUPERAGENT_TRUSTED_HOSTS` name. Pocket ID's passkey step is not automated. |
 | `scripts/smoke-egress.sh <image>` | Runs the egress overlay with a built superagent image (CI does, for that variant): panel reachable through `ingress`, no direct TCP or DNS out of the Harness, Squid lets only allowlisted HTTPS through. Needs Docker Compose and Internet access. |
 | `scripts/smoke-tsdproxy.sh` | Runs the pinned tsdproxy with `tsdproxy/tsdproxy.yaml` (no Docker socket, dummy auth key) and fails if its dashboard answers from outside its container. In Docker, tsdproxy makes every private address an admin and rewrites `127.0.0.1` to `0.0.0.0`, so the config says `localhost`. A control run with `0.0.0.0` proves the probe works. CI's `validate` job runs it on every PR, so a tsdproxy bump that breaks it cannot auto-merge. Needs Docker on Linux. |
@@ -107,7 +113,7 @@ short; do not put repository instructions there.
 | `scripts/test-renovate-versioning.mjs` | Runs the upstream pins' versioning regexes of `renovate.json5` through Renovate's own comparison and fails unless upstream tags sort in release order (`alpha.4-r1` above `alpha.3-r3`, final above its pre-releases) and each pin accepts only its own variant. Run by `static-check.sh --online`. |
 | `SETUP.md` | One-time repository setup: secrets, Renovate GitHub App, required checks, the review ruleset. |
 | `.github/workflows/` | `ci.yml` (build matrix, `images` aggregate, publish, release), `renovate.yml`. |
-| `README.md`, `docs/install.md`, `docs/plugins.md`, `docs/remote-browser.md`, `docs/superagent.md` | User documentation. The README is the short pitch (what it adds, why it is reliable, plugin and tool tables, variants); the details live in the guides: installing, running and updating; each plugin's settings and caveats; the two remote-browser patches and what they cost; the whole superagent manual. |
+| `README.md`, `docs/install.md`, `docs/plugins.md`, `docs/github-login.md`, `docs/remote-browser.md`, `docs/superagent.md` | User documentation. The README is the short pitch (what it adds, why it is reliable, plugin and tool tables, variants); the details live in the guides: installing, running and updating; each plugin's settings and caveats; the recommended GitHub App sign-in (`dsh-github-login`); the two remote-browser patches and what they cost; the whole superagent manual. |
 | `LICENSE` | MIT, as upstream's. |
 | `docs/maintenance/` | Procedures for recurring maintenance (listed at the end of this file). |
 

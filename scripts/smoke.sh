@@ -1328,13 +1328,18 @@ if grep -Eqi 'failed to load plugin|plugin tree failed|incompatible|error' <<<"$
 fi
 pass "dsh web still boots with every bundled plugin enabled"
 
-# dsh-oidc-login ships enabled but is inert without DSH_OIDC_ISSUER: no
-# sign-in route, and / keeps dsh's own 401 sign-in page.
+# dsh-oidc-login and dsh-github-login ship enabled but are inert until
+# configured: no sign-in routes, and / keeps dsh's own 401 sign-in page.
 code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/auth/login")"
 [[ "${code}" == 404 ]] || fail "unconfigured dsh-oidc-login: GET /auth/login returned ${code}, expected 404"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/auth/github/login")"
+[[ "${code}" == 404 ]] || fail "unconfigured dsh-github-login: GET /auth/github/login returned ${code}, expected 404"
+gh_status="$(curl --silent --max-time 15 --write-out '\n%{http_code}' "http://127.0.0.1:${port}/auth/github/status")"
+[[ "${gh_status##*$'\n'}" == 200 && "$(jq -r '.enabled' <<<"${gh_status%$'\n'*}")" == false ]] \
+  || fail "unconfigured dsh-github-login: GET /auth/github/status returned '${gh_status}', expected 200 {\"enabled\":false}"
 code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header 'Accept: text/html' --header 'Sec-Fetch-Mode: navigate' "http://127.0.0.1:${port}/")"
-[[ "${code}" == 401 ]] || fail "unconfigured dsh-oidc-login: browser GET / returned ${code}, expected 401"
-pass "dsh-oidc-login without configuration: no /auth routes, dsh's own sign-in only"
+[[ "${code}" == 401 ]] || fail "unconfigured auth plugins: browser GET / returned ${code}, expected 401"
+pass "dsh-github-login and dsh-oidc-login without configuration: inert, dsh's own sign-in only"
 
 # Configured with an issuer that is down. The plugin must leave "/" to dsh:
 # a route collision there stops dsh's remote login (QR, device pairing) from
@@ -1401,6 +1406,47 @@ docker exec -i --env OIDC_PROVIDER_PORT="${oidc_provider_port}" --env OIDC_PUBLI
   "${oidc_live}" node --input-type=module - <"${root}/scripts/smoke-oidc.mjs" \
   || { logs "${oidc_live}" | grep -E 'oidc-login|superagent|orchestrator' | tail -n 20 >&2; fail "OIDC sign-in end to end failed (see the ok lines above)"; }
 pass "dsh-oidc-login: real OIDC sign-in via CLIENT_SECRET_FILE, cross-site callback, unverified refusal, logout$([[ "${variant}" != superagent ]] || echo ", Superagent owner")"
+
+# A real "Login with GitHub" sign-in, end to end: scripts/smoke-github-login.mjs
+# runs a mock GitHub OAuth + REST API server on the container's loopback
+# (dsh-github-login accepts http: web/api URLs only on loopback) and walks the
+# PKCE flow under an https: publicUrl (exercising __Host- + Secure cookies),
+# reading the client secret from DSH_GITHUB_AUTH_CLIENT_SECRET_FILE.
+# Superagent variant: the GitHub session must also be an owner for the panel API
+# on DSH_SUPERAGENT_TRUSTED_HOSTS.
+gh_live="dsh-augmented-smoke-github-live-${suffix}"
+gh_mock_port=39998
+gh_secret_file="$(make_tmp dsh-augmented-smoke-github-secret)"
+printf '%s\n' 'smoke-github-secret' > "${gh_secret_file}"
+chmod 0644 "${gh_secret_file}"
+port="$(start "${gh_live}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_DESKTOP_ENABLED=0 \
+  --volume "${gh_secret_file}:/run/secrets/dsh_github_client_secret:ro" \
+  --env DSH_GITHUB_AUTH_CLIENT_ID=Iv1.smoke \
+  --env DSH_GITHUB_AUTH_CLIENT_SECRET_FILE=/run/secrets/dsh_github_client_secret \
+  --env DSH_GITHUB_AUTH_PUBLIC_URL=https://dsh.smoke.test \
+  --env DSH_GITHUB_AUTH_ALLOWED_USERS=OctoCat:1 \
+  --env DSH_GITHUB_AUTH_WEB_URL="http://127.0.0.1:${gh_mock_port}" \
+  --env DSH_GITHUB_AUTH_API_URL="http://127.0.0.1:${gh_mock_port}" \
+  --env DSH_SUPERAGENT_TRUSTED_HOSTS=dsh.smoke.test \
+  -- --trusted-host dsh.smoke.test)"
+wait_ready "${gh_live}" "${port}"
+[[ "${variant}" != superagent ]] || superagent_ready "${gh_live}" "${port}"
+gh_logs="$(docker logs "${gh_live}" 2>&1)"
+if grep -Eq 'did not activate|duplicate exact route' <<<"${gh_logs}"; then
+  grep -E -A2 'did not activate|duplicate exact route' <<<"${gh_logs}" | head -n 10 >&2
+  fail "dsh-github-login configured: an entry did not activate (route collision with dsh?)"
+fi
+gh_token="$(sed -n 's#^dsh web: http://[^/]*/?token=\([^ ]*\).*#\1#p' <<<"${gh_logs}" | tail -n1)"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header 'Host: dsh.smoke.test' "http://127.0.0.1:${port}/?token=${gh_token}")"
+[[ "${code}" == 303 ]] || fail "dsh-github-login: native token link gave '${code}', expected 303"
+docker exec -i --env GITHUB_MOCK_PORT="${gh_mock_port}" --env GITHUB_PUBLIC_HOST=dsh.smoke.test \
+  --env GITHUB_CLIENT_ID=Iv1.smoke --env GITHUB_CLIENT_SECRET=smoke-github-secret \
+  --env GITHUB_ALLOWED_LOGIN=octocat --env GITHUB_ALLOWED_ID=1 \
+  --env SUPERAGENT="$([[ "${variant}" == superagent ]] && echo 1 || echo 0)" \
+  "${gh_live}" node --input-type=module - <"${root}/scripts/smoke-github-login.mjs" \
+  || { logs "${gh_live}" | grep -E 'github-login|superagent|orchestrator' | tail -n 20 >&2; fail "GitHub login end to end failed (see the ok lines above)"; }
+pass "dsh-github-login: real GitHub OAuth+PKCE via CLIENT_SECRET_FILE, __Host- cookies, id pinning, POST logout, native token 303$([[ "${variant}" != superagent ]] || echo ", Superagent owner")"
 
 # --- 9. runtime: bind-mount-like empty home, and an existing profile --------
 empty="dsh-augmented-smoke-empty-${suffix}"
@@ -1480,6 +1526,7 @@ if [[ "${variant}" == superagent ]]; then
 else
   port="$(start "${old}" --volume "${oldvol}:/home/node/.dsh" --env DSH_DESKTOP_ENABLED=0)"
   wait_ready "${old}" "${port}"
+  logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-github-login' || fail "no hint for an existing profile without dsh-github-login"
   logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-oidc-login' || fail "no hint for an existing profile without the plugins"
   logged "${old}" -q 'augmented: this image runs the @louisremi/dsh-always-on bundled by upstream' \
     || fail "no hint for an existing profile that still has its own dsh-always-on (seeded by an older image)"

@@ -230,7 +230,9 @@ DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
 [compose.superagent.yaml](../compose.superagent.yaml) selects the `superagent`
 tag, switches off the desktop/noVNC/Chromium CDP stack by default
 (`DSH_DESKTOP_ENABLED=0`, web-only healthcheck, no port `6080`), bounds CPU and
-memory (`DSH_SUPERAGENT_CPUS=2`, `DSH_SUPERAGENT_MEM_LIMIT=4g`), and sets
+memory (`DSH_SUPERAGENT_CPUS=2`, `DSH_SUPERAGENT_MEM_LIMIT=4g`), defaults
+`DSH_GITHUB_AUTH_ALLOWED_USERS` to `DSH_SUPERAGENT_GITHUB_ALLOWED` for
+[Sign in with GitHub](github-login.md), and sets
 `DSH_SUPERAGENT_PUBLIC_PORT` to `DSH_PORT`; set `DSH_SUPERAGENT_TRUSTED_HOSTS`
 (and `--trusted-host`, see [Behind a reverse proxy](install.md#behind-a-reverse-proxy))
 for a proxy name. It is a **separate project with its own volumes**: the overlay
@@ -238,6 +240,28 @@ names the project `dsh-superagent` and mounts `dsh-superagent-home` and
 `DSH_SUPERAGENT_WORKSPACE` (default: the `dsh-superagent-workspace` volume)
 in place of `compose.yaml`'s home and `DSH_WORKSPACE`, so it can neither
 replace your personal Harness nor see its home or workspace.
+
+## Signing in to the Superagent panel
+
+The recommended way for collaborators to sign in to the Superagent web UI is
+**"Login with GitHub"** ([docs/github-login.md](github-login.md)), backed by a
+zero-permission GitHub App:
+
+- `compose.superagent.yaml` defaults `DSH_GITHUB_AUTH_ALLOWED_USERS` to
+  `DSH_SUPERAGENT_GITHUB_ALLOWED`, so everyone allowed to request work on the
+  repository can also sign in (set `DSH_GITHUB_AUTH_ALLOWED_USERS` explicitly
+  to pin `login:id` entries).
+- Configure `DSH_GITHUB_AUTH_CLIENT_ID`, `DSH_GITHUB_AUTH_CLIENT_SECRET_FILE`
+  (in `compose.superagent.secrets.yaml`) and `DSH_GITHUB_AUTH_PUBLIC_URL`, and
+  declare the public hostname in both `DSH_SUPERAGENT_TRUSTED_HOSTS` and
+  `--trusted-host`.
+- Works behind [compose.superagent-egress.yaml](../compose.superagent-egress.yaml)
+  with no allowlist changes (`github.com` and `api.github.com` are already
+  allowed).
+
+If you prefer a self-hosted OIDC provider instead of GitHub,
+`@louisremi/dsh-oidc-login` ([docs/pocket-id.md](pocket-id.md)) works as an
+alternative and its session is also accepted as an owner by the panel API.
 
 ## Prompt-injection threat model and hardening
 
