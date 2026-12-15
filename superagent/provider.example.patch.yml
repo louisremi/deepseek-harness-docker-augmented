@@ -1,0 +1,37 @@
+# Example dsh --patch overlay: an OpenAI-compatible model provider for the
+# superagent (docs/superagent.md, "Model providers other than DeepSeek").
+# Copy it, rename `myprovider`, then enable the commented `--patch` line and
+# the read-only mount in compose.superagent.yaml. This file is not loaded by
+# default.
+#
+# Passed as an extra `--patch` AFTER the image's two patches in `command:`.
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  # Default model of interactive sessions. The Superagent's Executor model is a
+  # separate setting: DSH_SUPERAGENT_EXECUTOR_MODEL (docs/superagent.md).
+  config:
+    provider: myprovider
+    model: vendor/Model-Name            # model ids may contain "/"
+    reasoningEffort: high
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      myprovider:
+        displayName: My provider
+        # Name of the environment variable holding the key. Must match the
+        # <NAME> of DSH_SECRET_<NAME>_FILE, and contain KEY or TOKEN so dsh
+        # keeps it out of agent shells.
+        apiKeyEnv: MYPROVIDER_API_KEY
+        api: openai-completions
+        baseURL: https://llm.example.com/v1
+        models:
+          - id: vendor/Model-Name
+            name: Model-Name
+            contextWindow: 131072
+            maxTokens: 32768
+            input: [text]
+            # Omit both of the next two lines for a model without reasoning
+            # control.
+            reasoningEfforts: { "off": null, high: high, xhigh: xhigh }
+            compat: { thinkingFormat: deepseek }   # DeepSeek-style reasoning output only

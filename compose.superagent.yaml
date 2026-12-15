@@ -64,6 +64,23 @@
 #     superagent_gh_token: { file: ./secrets/superagent_gh_token }
 #     # dsh_github_client_secret: { file: ./secrets/dsh_github_client_secret }
 #
+# A model provider other than DeepSeek (docs/superagent.md, "Provider overlay
+# example"): copy superagent/provider.example.patch.yml, then in the same
+# compose.superagent.secrets.yaml:
+#   services:
+#     deepseek-harness:
+#       command:
+#         - web
+#         - --patch
+#         - /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml
+#         - --patch
+#         - /opt/deepseek-harness/web.cordis.patch.yml
+#         - --patch
+#         - /opt/superagent/myprovider.patch.yml
+#         - --no-open
+#       volumes:
+#         - ./superagent/myprovider.patch.yml:/opt/superagent/myprovider.patch.yml:ro
+#
 # Needs Docker Compose >= 2.24 (`!override`).
 name: dsh-superagent
 services:
