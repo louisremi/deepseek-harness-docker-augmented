@@ -190,6 +190,49 @@ secrets:
   superagent_gh_token: { file: ./secrets/superagent_gh_token }
 ```
 
+### Provider overlay example
+
+[superagent/provider.example.patch.yml](../superagent/provider.example.patch.yml)
+is a complete, annotated overlay for an OpenAI-compatible provider. Copy it,
+rename `myprovider`, and add it to `command:` **after** the image's two patches,
+with a read-only mount (the commented lines in
+[compose.superagent.yaml](../compose.superagent.yaml) show where):
+
+```yaml
+services:
+  deepseek-harness:
+    command:
+      - web
+      - --patch
+      - /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml
+      - --patch
+      - /opt/deepseek-harness/web.cordis.patch.yml
+      - --patch
+      - /opt/superagent/myprovider.patch.yml
+      - --no-open
+    volumes:
+      - ./superagent/myprovider.patch.yml:/opt/superagent/myprovider.patch.yml:ro
+    environment:
+      # provider/model[:effort], split on the FIRST "/": a model id that
+      # contains "/" works.
+      DSH_SUPERAGENT_EXECUTOR_MODEL: myprovider/vendor/Model-Name:high
+```
+
+Points that are easy to miss:
+
+- `apiKeyEnv` must match the `<NAME>` in `DSH_SECRET_<NAME>_FILE` and contain
+  `KEY` or `TOKEN`, so that dsh keeps the variable out of agent shells.
+- `DSH_SUPERAGENT_EXECUTOR_MODEL=myprovider/vendor/Model-Name:high` parses as
+  provider `myprovider`, model `vendor/Model-Name`, effort `high`, although the
+  model id contains a `/`.
+- `agent-default-model` sets the default of interactive sessions; the
+  Superagent's Executor model (and the Eval model) are set separately, by
+  `DSH_SUPERAGENT_EXECUTOR_MODEL` / `DSH_SUPERAGENT_EVAL_MODEL`.
+- `reasoningEfforts` lists the effort levels the model offers (`null` is sent as
+  "no value"), and `compat.thinkingFormat: deepseek` is only for models that
+  return DeepSeek-style reasoning output. Leave both out for a model without
+  reasoning control.
+
 To let `ocr review` use the same provider and secret, add the `ocr` config
 from [Native `ocr review`](install.md#native-ocr-review-optional) to that
 file. Keep `OCR_HOME` outside `/workspace`, which is the repository checkout
