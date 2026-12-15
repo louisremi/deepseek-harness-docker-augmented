@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" alt="DSH Software Factory" width="128">
+
 # DSH Software Factory
 
 [![CI](https://github.com/louisremi/deepseek-harness-docker-augmented/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/louisremi/deepseek-harness-docker-augmented/actions/workflows/ci.yml)
