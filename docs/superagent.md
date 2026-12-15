@@ -231,8 +231,7 @@ DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
 tag, switches off the desktop/noVNC/Chromium CDP stack by default
 (`DSH_DESKTOP_ENABLED=0`, web-only healthcheck, no port `6080`), bounds CPU and
 memory (`DSH_SUPERAGENT_CPUS=2`, `DSH_SUPERAGENT_MEM_LIMIT=4g`), defaults
-`DSH_GITHUB_AUTH_ALLOWED_USERS` to `DSH_SUPERAGENT_GITHUB_ALLOWED` for
-[Sign in with GitHub](github-login.md), and sets
+and sets
 `DSH_SUPERAGENT_PUBLIC_PORT` to `DSH_PORT`; set `DSH_SUPERAGENT_TRUSTED_HOSTS`
 (and `--trusted-host`, see [Behind a reverse proxy](install.md#behind-a-reverse-proxy))
 for a proxy name. It is a **separate project with its own volumes**: the overlay
@@ -247,10 +246,11 @@ The recommended way for collaborators to sign in to the Superagent web UI is
 **"Login with GitHub"** ([docs/github-login.md](github-login.md)), backed by a
 zero-permission GitHub App:
 
-- `compose.superagent.yaml` defaults `DSH_GITHUB_AUTH_ALLOWED_USERS` to
-  `DSH_SUPERAGENT_GITHUB_ALLOWED`, so everyone allowed to request work on the
-  repository can also sign in (set `DSH_GITHUB_AUTH_ALLOWED_USERS` explicitly
-  to pin `login:id` entries).
+- `DSH_GITHUB_AUTH_ALLOWED_USERS` lists the owners who may sign in (pin
+  `login:id`). A fresh state also takes it as the allowed senders of the GitHub
+  Source unless `DSH_SUPERAGENT_GITHUB_ALLOWED` or a seed file is set (with a
+  repository, that enables the Source; see
+  [github-login.md](github-login.md#superagent-variant-composesuperagentyaml)).
 - Configure `DSH_GITHUB_AUTH_CLIENT_ID`, `DSH_GITHUB_AUTH_CLIENT_SECRET_FILE`
   (in `compose.superagent.secrets.yaml`) and `DSH_GITHUB_AUTH_PUBLIC_URL`, and
   declare the public hostname in both `DSH_SUPERAGENT_TRUSTED_HOSTS` and

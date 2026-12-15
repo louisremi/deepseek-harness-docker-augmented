@@ -95,11 +95,21 @@ secrets:
 
 ### Superagent variant (`compose.superagent.yaml`)
 
-[compose.superagent.yaml](../compose.superagent.yaml) defaults
-`DSH_GITHUB_AUTH_ALLOWED_USERS` to `DSH_SUPERAGENT_GITHUB_ALLOWED`, so team
-members who are already allowed to request work can sign in to the Superagent
-panel with the same list (override `DSH_GITHUB_AUTH_ALLOWED_USERS` to pin
-`login:id` entries, recommended below).
+Everyone on `DSH_GITHUB_AUTH_ALLOWED_USERS` is an **owner**: a signed-in
+user reaches the panel API and dsh's agent shells. Name owners explicitly
+there (pinned as `login:id`, recommended below); an empty list lets nobody in.
+
+To keep the config short, a **fresh** Superagent state is seeded with that
+list as the GitHub Source's allowed senders (the accounts whose requests the
+agent acts on), when `DSH_GITHUB_AUTH_CLIENT_ID` is set and neither
+`DSH_SUPERAGENT_GITHUB_ALLOWED` nor `DSH_SUPERAGENT_SEED_FILE` is. Owners can
+already do more than request work, so this grants nothing new. The Superagent
+matches senders by bare login, so `login:id` is reduced to `login` there. With
+`DSH_SUPERAGENT_GITHUB_REPOSITORY` set, this enables the GitHub Source and
+starts unpaused, as any allowed sender does; set `DSH_SUPERAGENT_GITHUB_ALLOWED`
+yourself to choose another list. It only seeds: later edits to either list do
+not follow the other, and removing an owner does not end a session already
+issued (up to `DSH_GITHUB_AUTH_SESSION_DAYS`).
 
 Put the client secret in `compose.superagent.secrets.yaml` (git-ignored; see
 [Declarative setup](superagent.md#declarative-setup-from-docker-compose)), set

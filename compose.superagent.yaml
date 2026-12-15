@@ -81,11 +81,6 @@ services:
       # Comma-separated names a reverse proxy presents for the panel (e.g.
       # superagent.example.ts.net); also add them with --trusted-host.
       DSH_SUPERAGENT_TRUSTED_HOSTS: ${DSH_SUPERAGENT_TRUSTED_HOSTS:-}
-      # "Login with GitHub" sign-in (docs/github-login.md; inert until
-      # DSH_GITHUB_AUTH_CLIENT_ID is set in compose.yaml). Defaults the
-      # allowlist to DSH_SUPERAGENT_GITHUB_ALLOWED; set
-      # DSH_GITHUB_AUTH_ALLOWED_USERS explicitly to pin login:id entries.
-      DSH_GITHUB_AUTH_ALLOWED_USERS: ${DSH_GITHUB_AUTH_ALLOWED_USERS:-${DSH_SUPERAGENT_GITHUB_ALLOWED:-}}
       # Model provider credentials (set at most one of DEEPSEEK_API_KEY / _FILE).
       # UI-saved keys in $DSH_HOME/.credentials.yaml take precedence over env.
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}

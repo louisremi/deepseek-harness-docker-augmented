@@ -975,6 +975,31 @@ YAML
     || fail "superagent: a failed clone still seeded the Superagent state"
   pass "superagent: a clone that fails on a fresh home stops the container before seeding (fail closed)"
 
+  # A fresh state takes the GitHub sign-in allowlist as the allowed senders
+  # (pinned `login:id` reduced to `login`) unless DSH_SUPERAGENT_GITHUB_ALLOWED
+  # is set; without a client ID nothing is derived. `"${image}" true` runs
+  # `dsh true`, which fails after the entrypoint: only the logs count.
+  derive_log() {  # derive_log <name> <env args...>
+    local name="$1"; shift; containers+=("${name}")
+    docker run --name "${name}" "${hardening[@]}" --shm-size 1g \
+      --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+      --env DSH_SUPERAGENT_AUTO_CLONE=0 --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/smoke-repo \
+      "$@" "${image}" true >/dev/null 2>&1 || true
+  }
+  derive_log "dsh-augmented-smoke-sa-derive-${suffix}" \
+    --env DSH_GITHUB_AUTH_CLIENT_ID=Iv23liSmoke --env DSH_GITHUB_AUTH_ALLOWED_USERS='Alice:123, bob carol:7'
+  logged "dsh-augmented-smoke-sa-derive-${suffix}" -qF 'DSH_SUPERAGENT_GITHUB_ALLOWED defaults to the GitHub sign-in allowlist (Alice,bob,carol)' \
+    || { logs "dsh-augmented-smoke-sa-derive-${suffix}" >&2; fail "superagent: the sign-in allowlist did not seed the allowed senders"; }
+  derive_log "dsh-augmented-smoke-sa-derive-set-${suffix}" \
+    --env DSH_GITHUB_AUTH_CLIENT_ID=Iv23liSmoke --env DSH_GITHUB_AUTH_ALLOWED_USERS=alice:1 --env DSH_SUPERAGENT_GITHUB_ALLOWED=dave
+  derive_log "dsh-augmented-smoke-sa-derive-off-${suffix}" --env DSH_GITHUB_AUTH_ALLOWED_USERS=alice:1
+  for n in derive-set derive-off; do
+    if logged "dsh-augmented-smoke-sa-${n}-${suffix}" -qF 'defaults to the GitHub sign-in allowlist'; then
+      fail "superagent: the sign-in allowlist overrode an explicit DSH_SUPERAGENT_GITHUB_ALLOWED, or seeded without a client ID (${n})"
+    fi
+  done
+  pass "superagent: sign-in allowlist seeds the allowed senders only when DSH_SUPERAGENT_GITHUB_ALLOWED is unset and sign-in is configured"
+
   # A repository directory with a trailing slash, next to leftovers of an
   # interrupted clone (the entrypoint runs as PID 7 under tini on every start,
   # so a leftover of that PID would make `git clone` refuse): the directory is

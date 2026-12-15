@@ -446,6 +446,24 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
     sa_auto_clone="$(printf '%s\n' "${sa_fields}" | sed -n 3p)"
     sa_has_config="$(printf '%s\n' "${sa_fields}" | sed -n 4p)"
   }
+  # Sign-in users may also request work. When "Login with GitHub" is on
+  # (DSH_GITHUB_AUTH_CLIENT_ID), a fresh state is seeded with the sign-in
+  # allowlist as the GitHub Source's allowed senders, unless the operator set
+  # DSH_SUPERAGENT_GITHUB_ALLOWED (or a seed file, which an env value would
+  # override). Safe direction: a signed-in user is an owner and could do
+  # more than request work. The Superagent matches senders by bare login, so
+  # a pinned `login:id` entry is reduced to `login`. As with any allowed
+  # sender plus a repository, this enables the GitHub Source and starts
+  # unpaused (docs/superagent.md). Existing state is never touched.
+  if [ "${sa_fresh}" = 1 ] && [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] \
+    && [ -n "${DSH_GITHUB_AUTH_CLIENT_ID:-}" ] && [ -z "${DSH_SUPERAGENT_SEED_FILE:-}" ] \
+    && [ -z "$(printf '%s' "${DSH_SUPERAGENT_GITHUB_ALLOWED:-}" | tr -d '[:space:],')" ]; then
+    sa_signin_logins="$(printf '%s' "${DSH_GITHUB_AUTH_ALLOWED_USERS:-}" | tr -s ',[:space:]' '\n' | sed -e 's/:.*//' -e '/^$/d' | paste -sd, -)"
+    if [ -n "${sa_signin_logins}" ]; then
+      export DSH_SUPERAGENT_GITHUB_ALLOWED="${sa_signin_logins}"
+      echo "augmented: DSH_SUPERAGENT_GITHUB_ALLOWED defaults to the GitHub sign-in allowlist (${sa_signin_logins})" >&2
+    fi
+  fi
   # DSH_AUGMENTED_SEED=0 seeds nothing: no declarative settings, no clone, no
   # database (the gh login above still applies).
   if [ "${DSH_AUGMENTED_SEED:-1}" = 0 ]; then
