@@ -57,9 +57,12 @@
 #       environment:
 #         DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
 #         DSH_SUPERAGENT_GH_TOKEN_FILE: /run/secrets/superagent_gh_token
+#         # Optional "Login with GitHub" client secret (docs/github-login.md):
+#         # DSH_GITHUB_AUTH_CLIENT_SECRET_FILE: /run/secrets/dsh_github_client_secret
 #   secrets:
 #     deepseek_api_key:    { file: ./secrets/deepseek_api_key }
 #     superagent_gh_token: { file: ./secrets/superagent_gh_token }
+#     # dsh_github_client_secret: { file: ./secrets/dsh_github_client_secret }
 #
 # Needs Docker Compose >= 2.24 (`!override`).
 name: dsh-superagent

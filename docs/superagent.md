@@ -24,6 +24,7 @@ commits rather than a patch file, plus the changes below.
 | `DSH_SUPERAGENT_TRUSTED_HOSTS` | The panel API behind a reverse proxy name (e.g. tsdproxy) |
 | Model catalog on dsh 0.2.3+ | Reads `ctx.modelController.catalog()` with fallback to `sessionController.modelCatalog()` so model suggestions work on 0.2.3+ |
 | Declarative first-start seeding (`./seed`) & default workspace | Seeds `orchestrator.sqlite` from env vars and/or a YAML/JSON seed file, and registers the repo directory once in `workspaceRegistry` |
+| Pinned `login:id` GitHub allowed accounts | Pins allowed GitHub senders to their numeric account ID so a renamed or re-registered login cannot inherit access |
 | `Closes #<issue>` on the agent's PRs | A PR made for an Issue closes it on merge |
 | A seeded `pr-review` Policy rule | Reviews new PRs with `ocr` in delegation mode (in this image) |
 | A race-free Feishu consumer test | The fork's tests run in the image build |
@@ -119,8 +120,9 @@ Four settings cover a complete zero-UI GitHub deployment:
   (`DSH_SUPERAGENT_REPO_DIR=/workspace`), but upstream sets `HOME=/workspace`,
   so tools' dotfiles (`.local`, `.cache`, …) then land in the checkout as
   untracked files; the default `/workspace/<repo>` keeps them out of it.
-- `DSH_SUPERAGENT_GITHUB_ALLOWED`: comma-separated GitHub logins allowed to
-  request work. When **both** `REPOSITORY` and `ALLOWED` are set on a fresh
+- `DSH_SUPERAGENT_GITHUB_ALLOWED`: comma-separated GitHub logins (or
+  `login:id` to pin each account's numeric ID) allowed to request work. When
+  **both** `REPOSITORY` and `ALLOWED` are set on a fresh
   volume, the GitHub Source starts **enabled** and processing starts
   **unpaused** (proactive `eval.mode` still defaults to `off`; set
   `DSH_SUPERAGENT_PAUSED=true` to stay paused, or `DSH_SUPERAGENT_EVAL_MODE=observe|auto`
@@ -238,6 +240,29 @@ names the project `dsh-superagent` and mounts `dsh-superagent-home` and
 `DSH_SUPERAGENT_WORKSPACE` (default: the `dsh-superagent-workspace` volume)
 in place of `compose.yaml`'s home and `DSH_WORKSPACE`, so it can neither
 replace your personal Harness nor see its home or workspace.
+
+## Signing in to the Superagent panel
+
+The recommended way for collaborators to sign in to the Superagent web UI is
+**"Login with GitHub"** ([docs/github-login.md](github-login.md)), backed by a
+zero-permission GitHub App:
+
+- `DSH_GITHUB_AUTH_ALLOWED_USERS` lists the owners who may sign in (pin
+  `login:id`). A fresh state also takes it as the allowed senders of the GitHub
+  Source unless `DSH_SUPERAGENT_GITHUB_ALLOWED` or a seed file is set (with a
+  repository, that enables the Source; see
+  [github-login.md](github-login.md#superagent-variant-composesuperagentyaml)).
+- Configure `DSH_GITHUB_AUTH_CLIENT_ID`, `DSH_GITHUB_AUTH_CLIENT_SECRET_FILE`
+  (in `compose.superagent.secrets.yaml`) and `DSH_GITHUB_AUTH_PUBLIC_URL`, and
+  declare the public hostname in both `DSH_SUPERAGENT_TRUSTED_HOSTS` and
+  `--trusted-host`.
+- Works behind [compose.superagent-egress.yaml](../compose.superagent-egress.yaml)
+  with no allowlist changes (`github.com` and `api.github.com` are already
+  allowed).
+
+If you prefer a self-hosted OIDC provider instead of GitHub,
+`@louisremi/dsh-oidc-login` ([docs/pocket-id.md](pocket-id.md)) works as an
+alternative and its session is also accepted as an owner by the panel API.
 
 ## Prompt-injection threat model and hardening
 

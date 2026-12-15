@@ -37,8 +37,9 @@ anything under `/api` or `/connect`.
 Harness, as any link can. It cannot read the page, and every action the app
 takes goes through `/api`, which stays closed to it. A plugin route that
 changes something on a plain `GET` page load could be triggered that way;
-none that ships in this image does (the closest: dsh-oidc-login's
-`/auth/logout` can sign you out).
+none that ships in this image does (dsh-github-login uses `POST /auth/github/logout`
+and rejects `GET` with `405`; the closest is dsh-oidc-login's `GET /auth/logout`,
+which can sign you out).
 
 **How it is tested:** the build runs dsh's own check, unpatched and patched,
 over ~3.4 million requests and fails if any decision other than a cross-site

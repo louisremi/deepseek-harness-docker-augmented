@@ -1,4 +1,10 @@
-# Sign in with Pocket ID
+# Sign in with Pocket ID (OIDC alternative)
+
+> **Looking for the simplest setup?** The recommended way to sign in to DSH
+> Software Factory is **"Login with GitHub"**
+> ([docs/github-login.md](github-login.md)), which needs only a zero-permission
+> GitHub App and no extra container. Use Pocket ID below if you prefer a fully
+> self-hosted, passkey-only OIDC provider.
 
 By default you open dsh with the `?token=` link printed in the container logs.
 Since 0.2.3, dsh also offers **remote login** at `/`: paste that link, or

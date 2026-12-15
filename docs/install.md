@@ -159,7 +159,7 @@ command: ["web", "--patch", "/opt/deepseek-harness/plugins/dsh-always-on/cordis.
 Without the first `--patch`, dsh-always-on does not load.
 
 Since dsh 0.2.3 an undeclared name gets **403 on every route**, including the
-sign-in routes of dsh-oidc-login (before, only some routes checked it). A
+sign-in routes of dsh-github-login and dsh-oidc-login (before, only some routes checked it). A
 `forbidden` page *with* the name declared is a different check, the cross-site
 refusal this image patches: see
 [Is my image patched?](remote-browser.md#is-my-image-patched).
@@ -341,6 +341,7 @@ newer image does not add a newly bundled plugin to it. Instead the logs print
 the command for every bundled plugin it lacks, and for a plugin to remove:
 
 ```bash
+docker compose exec deepseek-harness dsh plugin --profile web add @louisremi/dsh-github-login@<version>
 docker compose exec deepseek-harness dsh plugin --profile web add @louisremi/dsh-oidc-login@<version>
 # seeded by images before 0.2.3-alpha.3-r2: upstream's copy now runs, a profile
 # copy would load the plugin twice
