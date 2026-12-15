@@ -533,12 +533,12 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
     if mkdir -p "${home}/state" && mkdir -m 0700 "${seed_stage}"; then
       if [ "${sa_has_config}" = 1 ]; then
         if [ -n "${seed_json_arg}" ]; then
-          node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite" --seed-json "${seed_json_arg}" && seed_ok=1 || true
+          if node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite" --seed-json "${seed_json_arg}"; then seed_ok=1; fi
         else
-          node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite" && seed_ok=1 || true
+          if node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite"; then seed_ok=1; fi
         fi
       else
-        cp "${superagent_defaults}" "${seed_stage}/orchestrator.sqlite" && seed_ok=1 || true
+        if cp "${superagent_defaults}" "${seed_stage}/orchestrator.sqlite"; then seed_ok=1; fi
       fi
     fi
     if [ "${seed_ok}" = 1 ] \
