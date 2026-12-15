@@ -190,6 +190,8 @@ try {
   assert.match(sessionLine, /;\s*SameSite=Lax\b/iu, 'session cookie missing SameSite=Lax');
   assert.match(sessionLine, /;\s*Path=\//iu, 'session cookie missing Path=/');
   assert.equal(cookieLine(done, 'dsh-auth-'), undefined, 'launch token cookie was set unexpectedly');
+  // The plugin may revoke after answering: allow a short, bounded wait.
+  for (let i = 0; i < 50 && revoked.length < revokedBefore + 1; i += 1) await new Promise((r) => setTimeout(r, 100));
   assert.equal(revoked.length, revokedBefore + 1, 'GitHub OAuth access token was not revoked after /user lookup');
   const session = cookiePair(sessionLine);
   ok(`${allowedLogin}:${allowedId} signed in (200 meta-refresh, __Host- Secure cookie, GitHub token revoked)`);

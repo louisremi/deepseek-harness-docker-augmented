@@ -1475,6 +1475,8 @@ in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile
 # the image has the tarball in its store but no registry metadata cache.
 in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web add --prefer-offline --ignore-scripts @louisremi/dsh-oidc-login@'"$(plugin_version @louisremi/dsh-oidc-login)" >/dev/null 2>&1 \
   || fail "dsh plugin add fails on a relocated DSH_HOME"
+in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web add --prefer-offline --ignore-scripts @louisremi/dsh-github-login@'"$(plugin_version @louisremi/dsh-github-login)" >/dev/null 2>&1 \
+  || fail "dsh plugin add of dsh-github-login fails on a relocated DSH_HOME"
 if [[ "${variant}" == superagent ]]; then
   in_container "${relocated}" "test \"\$(readlink -f \"\$DSH_HOME/profiles/web/node_modules/dsh-superagent\")\" = '${superagent_dir}'" \
     || fail "superagent: after dsh plugin install/add in a relocated DSH_HOME, dsh-superagent no longer links to ${superagent_dir}"
@@ -1531,7 +1533,7 @@ else
   logged "${old}" -q 'augmented: this image runs the @louisremi/dsh-always-on bundled by upstream' \
     || fail "no hint for an existing profile that still has its own dsh-always-on (seeded by an older image)"
   ! logged "${old}" -q 'augmented: seeded' || fail "entrypoint overwrote an existing profile"
-  in_container "${old}" '! grep -q dsh-oidc-login "$DSH_HOME/profiles/web/package.json" && grep -q "\"@louisremi/dsh-always-on\":\"0.7.0\"" "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' || fail "existing profile was modified"
+  in_container "${old}" '! grep -q dsh-oidc-login "$DSH_HOME/profiles/web/package.json" && ! grep -q dsh-github-login "$DSH_HOME/profiles/web/package.json" && grep -q "\"@louisremi/dsh-always-on\":\"0.7.0\"" "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' || fail "existing profile was modified"
   pass "existing profile left untouched, missing plugins and its stale dsh-always-on reported"
 fi
 
