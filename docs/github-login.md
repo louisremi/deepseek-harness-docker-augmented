@@ -109,8 +109,10 @@ logins must be unique in the list, or the Superagent refuses to start. With
 `DSH_SUPERAGENT_GITHUB_REPOSITORY` set, this enables the GitHub Source and
 starts unpaused, as any allowed sender does; set `DSH_SUPERAGENT_GITHUB_ALLOWED`
 yourself to choose another list. It only seeds: later edits to either list do
-not follow the other, and removing an owner does not end a session already
-issued (up to `DSH_GITHUB_AUTH_SESSION_DAYS`).
+not follow the other (removing an owner from `DSH_GITHUB_AUTH_ALLOWED_USERS`
+and restarting revokes their sign-in session, as below, but does not remove
+them from an already-seeded Superagent's allowed senders — edit the
+Superagent panel too).
 
 Put the client secret in `compose.superagent.secrets.yaml` (git-ignored; see
 [Declarative setup](superagent.md#declarative-setup-from-docker-compose)), set

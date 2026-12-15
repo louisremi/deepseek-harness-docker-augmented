@@ -24,6 +24,7 @@ commits rather than a patch file, plus the changes below.
 | `DSH_SUPERAGENT_TRUSTED_HOSTS` | The panel API behind a reverse proxy name (e.g. tsdproxy) |
 | Model catalog on dsh 0.2.3+ | Reads `ctx.modelController.catalog()` with fallback to `sessionController.modelCatalog()` so model suggestions work on 0.2.3+ |
 | Declarative first-start seeding (`./seed`) & default workspace | Seeds `orchestrator.sqlite` from env vars and/or a YAML/JSON seed file, and registers the repo directory once in `workspaceRegistry` |
+| Pinned `login:id` GitHub allowed accounts | Pins allowed GitHub senders to their numeric account ID so a renamed or re-registered login cannot inherit access |
 | `Closes #<issue>` on the agent's PRs | A PR made for an Issue closes it on merge |
 | A seeded `pr-review` Policy rule | Reviews new PRs with `ocr` in delegation mode (in this image) |
 | A race-free Feishu consumer test | The fork's tests run in the image build |
@@ -119,8 +120,9 @@ Four settings cover a complete zero-UI GitHub deployment:
   (`DSH_SUPERAGENT_REPO_DIR=/workspace`), but upstream sets `HOME=/workspace`,
   so tools' dotfiles (`.local`, `.cache`, …) then land in the checkout as
   untracked files; the default `/workspace/<repo>` keeps them out of it.
-- `DSH_SUPERAGENT_GITHUB_ALLOWED`: comma-separated GitHub logins allowed to
-  request work. When **both** `REPOSITORY` and `ALLOWED` are set on a fresh
+- `DSH_SUPERAGENT_GITHUB_ALLOWED`: comma-separated GitHub logins (or
+  `login:id` to pin each account's numeric ID) allowed to request work. When
+  **both** `REPOSITORY` and `ALLOWED` are set on a fresh
   volume, the GitHub Source starts **enabled** and processing starts
   **unpaused** (proactive `eval.mode` still defaults to `off`; set
   `DSH_SUPERAGENT_PAUSED=true` to stay paused, or `DSH_SUPERAGENT_EVAL_MODE=observe|auto`
@@ -230,8 +232,7 @@ DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
 [compose.superagent.yaml](../compose.superagent.yaml) selects the `superagent`
 tag, switches off the desktop/noVNC/Chromium CDP stack by default
 (`DSH_DESKTOP_ENABLED=0`, web-only healthcheck, no port `6080`), bounds CPU and
-memory (`DSH_SUPERAGENT_CPUS=2`, `DSH_SUPERAGENT_MEM_LIMIT=4g`), defaults
-and sets
+memory (`DSH_SUPERAGENT_CPUS=2`, `DSH_SUPERAGENT_MEM_LIMIT=4g`), and sets
 `DSH_SUPERAGENT_PUBLIC_PORT` to `DSH_PORT`; set `DSH_SUPERAGENT_TRUSTED_HOSTS`
 (and `--trusted-host`, see [Behind a reverse proxy](install.md#behind-a-reverse-proxy))
 for a proxy name. It is a **separate project with its own volumes**: the overlay
