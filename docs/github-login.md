@@ -35,11 +35,25 @@ also ships enabled in every variant — see [Sign in with Pocket ID](pocket-id.m
    - **GitHub App name**: any unique name (for example `my-dsh-login`).
    - **Homepage URL**: your `DSH_GITHUB_AUTH_PUBLIC_URL` (for example
      `https://dsh.example.com`).
-   - **Callback URL**: `<DSH_GITHUB_AUTH_PUBLIC_URL>/auth/github/callback`
-     (for example `https://dsh.example.com/auth/github/callback`).
+   - **Redirect URI** (under *Identifying and authorizing users*; older
+     GitHub screens and API docs call it the callback URL):
+     `<DSH_GITHUB_AUTH_PUBLIC_URL>/auth/github/callback` (for example
+     `https://dsh.example.com/auth/github/callback`). Leave **Allow wildcard
+     matching** unticked.
    - **Webhook**: uncheck **Active** (no webhook is used).
    - **Permissions**: leave **all** Repository, Organization and Account
      permissions at **No access**.
+   - **Where can this GitHub App be installed?** (last field): choose **Any
+     account** as soon as anybody other than the app's owner will sign in
+     (every Superagent with several owners). With *Only on this account*,
+     GitHub refuses other accounts at its authorize step. This does not open
+     access: the app is never installed, and `DSH_GITHUB_AUTH_ALLOWED_USERS`
+     decides who gets in. *Only on this account* is enough when the owner is
+     the only person who signs in.
+   - Leave the other boxes of that section at their defaults: **Expire user
+     authorization tokens** (the plugin uses the token once, then revokes it),
+     **Request user authorization (OAuth) during installation**, **Enable
+     Device Flow** and **Setup URL**.
 3. Create the app. Do **not** generate a private key and do **not** install the
    app on any account or repository.
 4. Copy the **Client ID** and click **Generate a new client secret** to create
