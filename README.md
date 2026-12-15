@@ -2,11 +2,11 @@
 
 # DSH Software Factory
 
-[![CI](https://github.com/louisremi/deepseek-harness-docker-augmented/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/louisremi/deepseek-harness-docker-augmented/actions/workflows/ci.yml)
-[![Docker pulls](https://img.shields.io/docker/pulls/louisremi/deepseek-harness-augmented)](https://hub.docker.com/r/louisremi/deepseek-harness-augmented)
+[![CI](https://github.com/louisremi/dsh-software-factory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/louisremi/dsh-software-factory/actions/workflows/ci.yml)
+[![Docker pulls](https://img.shields.io/docker/pulls/louisremi/dsh-software-factory)](https://hub.docker.com/r/louisremi/dsh-software-factory)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**An always-on harness for individual developers AND a software factory for an entire team.** `docker.io/louisremi/deepseek-harness-augmented` is a drop-in
+**An always-on harness for individual developers AND a software factory for an entire team.** `docker.io/louisremi/dsh-software-factory` is a drop-in
 derivative of [runzhliu/deepseek-harness-docker](https://github.com/runzhliu/deepseek-harness-docker),
 the community container of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with built-in [Superagent](https://github.com/deepseek-ai/dsh-superagent-prototype).
 It adds a full developer toolbox, curated
@@ -16,7 +16,7 @@ rebuilds itself whenever upstream, a tool or a plugin releases.
 ## Quick start
 
 ```bash
-git clone https://github.com/louisremi/deepseek-harness-docker-augmented && cd deepseek-harness-docker-augmented
+git clone https://github.com/louisremi/dsh-software-factory && cd dsh-software-factory
 DSH_WORKSPACE=/abs/path/to/project docker compose up -d
 docker compose logs deepseek-harness | grep 'dsh web:'   # open the link it prints
 ```
@@ -203,7 +203,7 @@ from your personal Harness. Setup, hardening and threat model:
 Each immutable tag is the upstream tag it is built from plus
 `-augmented.<N>`, where `N` counts publishes of that upstream release. Images
 are linux/amd64 and linux/arm64, and each publish has a
-[GitHub Release](https://github.com/louisremi/deepseek-harness-docker-augmented/releases).
+[GitHub Release](https://github.com/louisremi/dsh-software-factory/releases).
 Upstream's `-market` image is not derived: its plugin market ships here as a
 plugin.
 
@@ -265,7 +265,7 @@ branch protection): see [SETUP.md](SETUP.md).
 
 ## Contributing
 
-Contributions are welcome through [issues](https://github.com/louisremi/deepseek-harness-docker-augmented/issues) and [pull requests](https://github.com/louisremi/deepseek-harness-docker-augmented/pulls).
+Contributions are welcome through [issues](https://github.com/louisremi/dsh-software-factory/issues) and [pull requests](https://github.com/louisremi/dsh-software-factory/pulls).
 
 ## License
 

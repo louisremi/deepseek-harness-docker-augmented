@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 #
-# louisremi/deepseek-harness-augmented
+# louisremi/dsh-software-factory
 #
 # One Dockerfile, four variants, each built FROM the matching upstream
 # runzhliu/deepseek-harness image (https://github.com/runzhliu/deepseek-harness-docker):
@@ -577,9 +577,9 @@ CMD ["web", "--patch", "/opt/deepseek-harness/plugins/dsh-always-on/cordis.patch
 ARG IMAGE_VERSION=dev
 ARG IMAGE_REVISION=unknown
 LABEL org.opencontainers.image.title="DeepSeek Harness, augmented (${VARIANT})" \
-      org.opencontainers.image.description="The ${VARIANT} variant of deepseek-harness-augmented: the upstream runzhliu/deepseek-harness image in the ...base label, with a SameSite=Lax session cookie, cross-site page loads admitted, developer tooling, pre-installed dsh plugins and a model-facing AGENTS.md; the superagent variant adds our dsh-superagent fork (...superagent.* labels)" \
-      org.opencontainers.image.source="https://github.com/louisremi/deepseek-harness-docker-augmented" \
-      org.opencontainers.image.url="https://github.com/louisremi/deepseek-harness-docker-augmented" \
+      org.opencontainers.image.description="The ${VARIANT} variant of dsh-software-factory: the upstream runzhliu/deepseek-harness image in the ...base label, with a SameSite=Lax session cookie, cross-site page loads admitted, developer tooling, pre-installed dsh plugins and a model-facing AGENTS.md; the superagent variant adds our dsh-superagent fork (...superagent.* labels)" \
+      org.opencontainers.image.source="https://github.com/louisremi/dsh-software-factory" \
+      org.opencontainers.image.url="https://github.com/louisremi/dsh-software-factory" \
       org.opencontainers.image.licenses="MIT" \
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.revision="${IMAGE_REVISION}" \

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Entrypoint of louisremi/deepseek-harness-augmented: seed the `web` profile,
+# Entrypoint of louisremi/dsh-software-factory: seed the `web` profile,
 # resolve optional file-backed secrets and declarative Superagent setup, then
 # hand over to upstream's entrypoint unchanged.
 #

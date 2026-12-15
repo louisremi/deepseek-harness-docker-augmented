@@ -13,7 +13,7 @@
 # Renaming the scheme? Change it here, then the docs and IMAGE in ci.yml
 # (static-check.sh checks that ci.yml agrees with IMAGE_REPO and VARIANTS).
 # shellcheck disable=SC2034 # used by the scripts that source this file
-IMAGE_REPO=louisremi/deepseek-harness-augmented
+IMAGE_REPO=louisremi/dsh-software-factory
 TAG_SUFFIX=augmented
 VARIANTS=(default bwrap ungoogled superagent)
 declare -A MOVING_TAGS=([default]=latest [bwrap]=bwrap [ungoogled]=ungoogled [superagent]=superagent)

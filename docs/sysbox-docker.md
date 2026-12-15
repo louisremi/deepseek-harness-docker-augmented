@@ -390,7 +390,7 @@ The Harness keeps its own network and ports, so
   `docker compose` work without it.
 - **Why `docker:29.x-dind`, and not a newer line?** Engine 29 was tested on
   a live Sysbox host (Sysbox CE 0.7.2, Ubuntu 26.04, Linux 7.0;
-  [#292](https://github.com/louisremi/deepseek-harness-docker-augmented/issues/292)),
+  [#292](https://github.com/louisremi/dsh-software-factory/issues/292)),
   on a new `dind-data` volume and on one upgraded in place from 27.x. Renovate
   keeps the pin within `<30`; Engine 30 needs the same test before the pin
   moves. (The overlay first pinned 27.x, which is end of life and whose
@@ -398,4 +398,4 @@ The Harness keeps its own network and ports, so
 - **Live Sysbox verification:** this topology was tested with a privileged
   `dind` standing in for Sysbox. What remains to check on a Sysbox host
   (sandboxed sessions, TLS certificate ownership, the firewall) is tracked in
-  [#293](https://github.com/louisremi/deepseek-harness-docker-augmented/issues/293).
+  [#293](https://github.com/louisremi/dsh-software-factory/issues/293).

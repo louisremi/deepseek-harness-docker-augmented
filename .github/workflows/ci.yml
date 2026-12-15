@@ -57,7 +57,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: docker.io/louisremi/deepseek-harness-augmented
+  IMAGE: docker.io/louisremi/dsh-software-factory
 
 jobs:
   validate:
