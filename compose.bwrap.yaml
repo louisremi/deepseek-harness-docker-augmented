@@ -8,7 +8,7 @@
 # rootfs and the non-root user all stay.
 services:
   deepseek-harness:
-    image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-bwrap}
+    image: docker.io/louisremi/dsh-software-factory:${DSH_AUGMENTED_TAG:-bwrap}
     security_opt:
       # no-new-privileges:true is inherited from compose.yaml (repeating it
       # here causes Docker Compose to reject duplicate security_opt entries).

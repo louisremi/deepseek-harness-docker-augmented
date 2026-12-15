@@ -1,4 +1,4 @@
-# AGENTS.md: working on deepseek-harness-docker-augmented
+# AGENTS.md: working on dsh-software-factory
 
 Read this before changing anything, whether you are a human or a coding
 agent. Procedures for recurring work are in `docs/maintenance/` (last
@@ -6,7 +6,7 @@ section).
 
 ## What this repository is
 
-It builds `docker.io/louisremi/deepseek-harness-augmented`: a derivative of
+It builds `docker.io/louisremi/dsh-software-factory`: a derivative of
 **every upstream `runzhliu/deepseek-harness` image except `-market`**, kept as
 close to upstream as possible. One Dockerfile, four variants (`VARIANT` build
 arg), each `FROM` the matching upstream image of the same release `<X-rN>`:

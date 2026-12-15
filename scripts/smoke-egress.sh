@@ -25,7 +25,7 @@ suffix="${RANDOM}-$$"
 project="dsh-augmented-smoke-egress-${suffix}"
 # The overlay names its image by tag; give the image under test that name.
 tag="smoke-egress-${suffix}"
-local_ref="docker.io/louisremi/deepseek-harness-augmented:${tag}"
+local_ref="docker.io/louisremi/dsh-software-factory:${tag}"
 
 pass() { printf 'ok   %s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }

@@ -68,7 +68,7 @@
 name: dsh-superagent
 services:
   deepseek-harness:
-    image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-superagent}
+    image: docker.io/louisremi/dsh-software-factory:${DSH_AUGMENTED_TAG:-superagent}
     # Desktop/noVNC/Chromium CDP (:6080, :9222) are off by default so
     # prompt-injected Executors have no unauthenticated browser/CDP surface.
     ports: !override

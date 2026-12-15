@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke-test a built louisremi/deepseek-harness-augmented image.
+# Smoke-test a built louisremi/dsh-software-factory image.
 #
 #   scripts/smoke.sh <image> [default|bwrap|ungoogled|superagent]
 #
