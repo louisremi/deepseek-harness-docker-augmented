@@ -451,14 +451,14 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
   # allowlist as the GitHub Source's allowed senders, unless the operator set
   # DSH_SUPERAGENT_GITHUB_ALLOWED (or a seed file, which an env value would
   # override). Safe direction: a signed-in user is an owner and could do
-  # more than request work. The Superagent matches senders by bare login, so
-  # a pinned `login:id` entry is reduced to `login`. As with any allowed
-  # sender plus a repository, this enables the GitHub Source and starts
-  # unpaused (docs/superagent.md). Existing state is never touched.
+  # more than request work. Pinned `login:id` entries pass through: the
+  # Superagent pins the numeric id too (fork v0.1.0-augmented.4). As with any
+  # allowed sender plus a repository, this enables the GitHub Source and
+  # starts unpaused (docs/superagent.md). Existing state is never touched.
   if [ "${sa_fresh}" = 1 ] && [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] \
     && [ -n "${DSH_GITHUB_AUTH_CLIENT_ID:-}" ] && [ -z "${DSH_SUPERAGENT_SEED_FILE:-}" ] \
     && [ -z "$(printf '%s' "${DSH_SUPERAGENT_GITHUB_ALLOWED:-}" | tr -d '[:space:],')" ]; then
-    sa_signin_logins="$(printf '%s' "${DSH_GITHUB_AUTH_ALLOWED_USERS:-}" | tr -s ',[:space:]' '\n' | sed -e 's/:.*//' -e '/^$/d' | paste -sd, -)"
+    sa_signin_logins="$(printf '%s' "${DSH_GITHUB_AUTH_ALLOWED_USERS:-}" | tr -s ',[:space:]' '\n' | sed -e '/^$/d' | paste -sd, -)"
     if [ -n "${sa_signin_logins}" ]; then
       export DSH_SUPERAGENT_GITHUB_ALLOWED="${sa_signin_logins}"
       echo "augmented: DSH_SUPERAGENT_GITHUB_ALLOWED defaults to the GitHub sign-in allowlist (${sa_signin_logins})" >&2

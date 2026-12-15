@@ -976,7 +976,7 @@ YAML
   pass "superagent: a clone that fails on a fresh home stops the container before seeding (fail closed)"
 
   # A fresh state takes the GitHub sign-in allowlist as the allowed senders
-  # (pinned `login:id` reduced to `login`) unless DSH_SUPERAGENT_GITHUB_ALLOWED
+  # (pinned `login:id` entries kept) unless DSH_SUPERAGENT_GITHUB_ALLOWED
   # is set; without a client ID nothing is derived. `"${image}" true` runs
   # `dsh true`, which fails after the entrypoint: only the logs count.
   derive_log() {  # derive_log <name> <env args...>
@@ -988,7 +988,7 @@ YAML
   }
   derive_log "dsh-augmented-smoke-sa-derive-${suffix}" \
     --env DSH_GITHUB_AUTH_CLIENT_ID=Iv23liSmoke --env DSH_GITHUB_AUTH_ALLOWED_USERS='Alice:123, bob carol:7'
-  logged "dsh-augmented-smoke-sa-derive-${suffix}" -qF 'DSH_SUPERAGENT_GITHUB_ALLOWED defaults to the GitHub sign-in allowlist (Alice,bob,carol)' \
+  logged "dsh-augmented-smoke-sa-derive-${suffix}" -qF 'DSH_SUPERAGENT_GITHUB_ALLOWED defaults to the GitHub sign-in allowlist (Alice:123,bob,carol:7)' \
     || { logs "dsh-augmented-smoke-sa-derive-${suffix}" >&2; fail "superagent: the sign-in allowlist did not seed the allowed senders"; }
   derive_log "dsh-augmented-smoke-sa-derive-set-${suffix}" \
     --env DSH_GITHUB_AUTH_CLIENT_ID=Iv23liSmoke --env DSH_GITHUB_AUTH_ALLOWED_USERS=alice:1 --env DSH_SUPERAGENT_GITHUB_ALLOWED=dave
