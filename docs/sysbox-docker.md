@@ -120,7 +120,9 @@ added by an overlay on top of the stack you already run:
 
 1. **Supported Linux host with `systemd`:** Ubuntu 22.04 / 24.04 or Debian 12 /
    13 (official `.deb` packages exist for `amd64` and `arm64`; other systemd
-   distros require building Sysbox from source).
+   distros require building Sysbox from source). Ubuntu 25.04 and later, tested
+   on 26.04, need one extra AppArmor rule
+   ([step 1](#1-install-sysbox-ce-on-the-host)).
 2. **Linux kernel ≥ 5.19**, for native VFS idmapped mounts. `dind` (in
    Sysbox's user namespace) and the Harness (`node`, uid 1000, no user
    namespace) share `/workspace` and the TLS client certificates; idmapped
@@ -166,9 +168,23 @@ df -T /var/lib/docker                     # ext4 or xfs
 docker compose version                    # v2
 ```
 
-Stop running Docker containers if the Sysbox installer asks (Sysbox restarts
-`dockerd` while registering `sysbox-runc`), then download and install the latest
-**Sysbox CE ≥ v0.7.1** `.deb` for your architecture from the
+**Remove** the host's Docker containers first; stopping them is not enough.
+The package's post-install step (Sysbox restarts `dockerd` while registering
+`sysbox-runc`) aborts if **any** container exists, even a stopped one, and asks
+you to `docker rm` them all. With an existing compose stack, run
+`docker compose down` in each project (it removes the containers and keeps the
+named volumes; never add `-v`), and `docker ps -a` should then list nothing.
+Back up `/etc/docker/daemon.json` too, because the installer rewrites it (see
+below):
+
+```bash
+sudo cp -a /etc/docker/daemon.json /etc/docker/daemon.json.bak 2>/dev/null || true
+docker compose down        # in every compose project; keeps volumes
+docker ps -a               # must list no container at all
+```
+
+Then download and install the latest **Sysbox CE ≥ v0.7.1** `.deb` for your
+architecture from the
 [Sysbox releases page](https://github.com/nestybox/sysbox/releases):
 
 ```bash
@@ -180,6 +196,17 @@ sudo apt-get update
 sudo apt-get install -y jq "./sysbox-ce_${SYSBOX_VER}.linux_${ARCH}.deb"
 ```
 
+If the installation was aborted by a leftover container, remove it and run
+`sudo dpkg --configure -a` (or repeat the `apt-get install`), then
+`docker compose up -d` for your stacks again.
+
+**The installer rewrites `/etc/docker/daemon.json`.** Besides registering the
+`sysbox-runc` runtime, on a tested host it also set `"bip": "172.20.0.1/16"` and
+a `default-address-pools` entry (`172.25.0.0/16`). Compose networks then get new
+subnets on the next `up`, which matters for firewall rules or anything that
+hard-codes a container address. Compare the file with your backup and put back
+what you need.
+
 Verify that `sysbox-runc` is registered in `/etc/docker/daemon.json` and that a
 basic Sysbox container starts:
 
@@ -188,6 +215,26 @@ sudo systemctl status sysbox-mgr sysbox-fs --no-pager
 grep -A4 sysbox-runc /etc/docker/daemon.json
 docker run --rm --runtime=sysbox-runc hello-world
 ```
+
+**Ubuntu 25.04 and later (tested on 26.04): AppArmor blocks `sysbox-fs`.** If
+the `hello-world` run fails with `failed to pre-register with sysbox-fs … FuseServer
+InitWait error`, `dmesg` shows Ubuntu's `fusermount3` AppArmor profile denying
+the FUSE mount on `/var/lib/sysboxfs/<id>/`. Ubuntu 22.04 and 24.04 ship no
+such profile. Allow it in the profile's local override and reload it:
+
+```bash
+sudo tee -a /etc/apparmor.d/local/fusermount3 <<'AA'
+mount fstype=fuse options=(nosuid,nodev) options in (rw) sysboxfs -> /var/lib/sysboxfs/*/,
+umount /var/lib/sysboxfs/*/,
+AA
+sudo apparmor_parser -r /etc/apparmor.d/fusermount3
+docker run --rm --runtime=sysbox-runc hello-world
+```
+
+With this rule every check in [step 3](#3-verify) passes on Ubuntu 26.04
+(Sysbox CE 0.7.2, Linux 7.0): `overlay2`, PostgreSQL through `dind`, the shared
+`/workspace`, inner containers blocked from the Harness, and no Harness home in
+`dind`.
 
 ## 2. Start the stack with the overlay
 
@@ -361,6 +408,10 @@ The Harness keeps its own network and ports, so
 
 ## Troubleshooting
 
+- **`docker run --runtime=sysbox-runc` fails with `failed to pre-register with
+  sysbox-fs … FuseServer InitWait error` (Ubuntu 25.04 and later):** the
+  `fusermount3` AppArmor rule from [step 1](#1-install-sysbox-ce-on-the-host)
+  is missing.
 - **`driver=vfs` in `docker info` (slow image pulls/starts):** Check
   `df -T /var/lib/docker /var/lib/sysbox` and `sudo journalctl -u sysbox-mgr`.
   Sysbox needs `ext4` or `xfs` with `d_type=true` and kernel ≥ 5.15 (≥ 5.19 for
