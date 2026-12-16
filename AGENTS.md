@@ -15,12 +15,16 @@ kernels without Landlock; runzhliu/deepseek-harness-docker#35), `ungoogled`
 (`<X-rN>-ungoogled.<U>`) and `superagent` (`FROM` the bwrap base; item 6
 below). On top of each base it adds only:
 
-1. two guarded patches to dsh's compiled code, both for the browser that
-   reaches a remote Harness (the Android PWA launch path needs both): the
+1. three guarded patches to dsh's compiled code: two for the browser that
+   reaches a remote Harness (the Android PWA launch path needs both) — the
    session cookie rewritten from **`SameSite=Strict` to `SameSite=Lax`**, and
    **cross-site top-level page loads** let through the request-source fence
    (`scripts/patch-dsh-fence.mjs`; 0.2.3 refuses them on every route, reported
-   as runzhliu/deepseek-harness-docker#52);
+   as runzhliu/deepseek-harness-docker#52) — plus **`job_output` wait
+   visibility** (`scripts/patch-dsh-tool-jobs.mjs`; issue #365: discloses the
+   configured `waitDefault`/`waitCap` in the `timeout_ms` schema and reports
+   `wait timed out after <ms>ms` when a `wait: true` call expires while the job
+   is still running);
 2. **developer tooling**: apt tools, release binaries (yq, fzf, atuin, ocr),
    npm CLIs and a Python library venv, listed with what each does in the
    "Developer tools" section of `README.md` (AI coding-agent CLIs are out of
@@ -81,13 +85,15 @@ short; do not put repository instructions there.
 
 | Path | Purpose |
 | --- | --- |
-| `Dockerfile` | The image (all variants). Base pins and contract assertions, the superagent builder stage, Lax and cross-site page-load patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment (`# renovate-git-refs:` for the superagent commit). |
+| `Dockerfile` | The image (all variants). Base pins and contract assertions, the superagent builder stage, Lax, cross-site page-load and `job_output` wait-visibility patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment (`# renovate-git-refs:` for the superagent commit). |
 | `agents/AGENTS.md` | Model-facing instructions baked at `$DSH_AGENTS_HOME`. Its `<!-- commands -->` table is smoke-tested. |
 | `tools/dsh-plugins/package.json` | dsh plugins of the seed profile (exact pins) and which start enabled (`dshPlugins.enabled`). Not an npm project. |
 | `tools/npm/package.json` + `package-lock.json` | npm CLIs (exact versions) and the `allowScripts` install-script policy. |
 | `tools/python/requirements.txt` | Python libraries (exact `==` pins, wheels only). |
 | `scripts/patch-dsh-fence.mjs` | Build-time: the cross-site page-load patch of `dsh-client-connection` (two guarded text replacements; `PATCH GUARD:` on any upstream change). |
 | `scripts/test-dsh-fence.mjs` | Its test: runs dsh's own fence unpatched and patched over ~3.4M requests and fails if any decision other than a cross-site top-level page load outside `/api` and `/connect` changes. Run by the build (on the base's file) and by `static-check.sh --online` (on npm). |
+| `scripts/patch-dsh-tool-jobs.mjs` | Build-time: the `job_output` wait-visibility patch of `dsh-tool-jobs` (guarded replacements disclosing `waitDefault`/`waitCap` in the `timeout_ms` schema and reporting timed-out waits on running/stopping jobs; `PATCH GUARD:` on any upstream change). |
+| `scripts/test-dsh-tool-jobs.mjs` | Its test: runs dsh's own `dsh-tool-jobs` unpatched and patched over schema, timeout, clamping, steer, settlement, abort and `finalizeContent` cases plus anchor guards. Run by the build (on the base's file) and by `static-check.sh --online` (on npm). |
 | `scripts/check-superagent-deps.mjs` | Build-time (superagent builder stage): fails with `SUPERAGENT GUARD:` unless the plugin's installed production dependencies are exactly the fork's locked ones (names, versions, nothing extra). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules and the why; `docs/install.md` what users with their own `BASH_ENV` must do. |
@@ -163,6 +169,16 @@ short; do not put repository instructions there.
   patch in the build; never weaken its expectations to make a build pass. If
   upstream itself stops refusing page loads, the test reports that the patch
   may be obsolete: remove the patch in a PR rather than relaxing the test.
+- **The `job_output` wait-visibility patch stays narrow, tested and guarded.**
+  It is visibility-only: it discloses the preset's `waitDefault` and `waitCap`
+  in the `timeout_ms` parameter description and appends `wait timed out after
+  <ms>ms` (plus `(capped from <requested>ms)` when clamped) to `body.job.detail`
+  when `wait: true` expires on a still-running or stopping job. It never
+  changes wait durations, cancellation, steer handling, or settlement
+  suppression. `test-dsh-tool-jobs.mjs` must run before the patch in the build;
+  if upstream starts disclosing the cap or reporting timed-out waits itself,
+  the test reports that the patch may be obsolete: remove the patch in a PR
+  rather than relaxing the test.
 - **The Lax patch stays, with its guard; the base contract stays asserted.**
   The Lax step asserts the cookie string exists. The contract step installs
   nothing: it asserts that the sandbox chain still prefers bwrap, that dsh

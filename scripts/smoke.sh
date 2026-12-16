@@ -194,6 +194,12 @@ run '
   test "$(grep -c "deepseek-harness-augmented: cross-site page loads" "$f")" = 1
 ' || fail "cross-site page-load patch missing from dsh-client-connection"
 pass "cross-site page-load patch present in dsh-client-connection"
+run '
+  f=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-tool-jobs/lib/index.js
+  test "$(grep -c "deepseek-harness-augmented: job_output wait visibility" "$f")" = 1
+  node --input-type=module -e "await import(process.argv[1])" "$f"
+' || fail "job_output wait-visibility patch missing or broken in dsh-tool-jobs"
+pass "job_output wait-visibility patch present in dsh-tool-jobs"
 
 # --- 4. tools ----------------------------------------------------------------
 yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"; ocr_v="$(arg OCR_VERSION)"

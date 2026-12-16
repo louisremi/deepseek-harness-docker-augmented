@@ -71,6 +71,12 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
   session from your sandbox: that error is expected, and the findings above
   the `Review complete:` line are valid.
 - Use `tmux` for long-running tasks you need to keep alive while you work.
+- Do not pipe long or background commands through `tail` (e.g. `cmd | tail -50`):
+  `tail` buffers all output until the command exits, hiding live progress. The
+  harness already streams background job output incrementally, bounds output to
+  its tail, and spills full logs to a file. For quiet tools (such as `eslint`),
+  emit progress markers or write to a log file under `$TMPDIR` if you need
+  mid-run visibility.
 
 ## Python: `python` vs `python3`
 

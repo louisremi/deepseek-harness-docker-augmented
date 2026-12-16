@@ -63,6 +63,14 @@ fence_patch() {
     && grep -qF "grep -c 'deepseek-harness-augmented: cross-site page loads'" Dockerfile \
     && grep -qF 'PATCH GUARD:' scripts/patch-dsh-fence.mjs
 }
+tool_jobs_patch() {
+  grep -qxF 'COPY scripts/patch-dsh-tool-jobs.mjs scripts/test-dsh-tool-jobs.mjs /usr/local/lib/deepseek-harness-augmented/' Dockerfile \
+    && grep -qF 'f="${DSH_MODULES}/dsh-tool-jobs/lib/index.js"' Dockerfile \
+    && grep -qF 'node /usr/local/lib/deepseek-harness-augmented/test-dsh-tool-jobs.mjs "$f"' Dockerfile \
+    && grep -qF 'node /usr/local/lib/deepseek-harness-augmented/patch-dsh-tool-jobs.mjs "$f"' Dockerfile \
+    && grep -qF "grep -c 'deepseek-harness-augmented: job_output wait visibility'" Dockerfile \
+    && grep -qF 'PATCH GUARD:' scripts/patch-dsh-tool-jobs.mjs
+}
 agents_home() {
   grep -qF "grep -q '\"DSH_AGENTS_HOME\"'" Dockerfile \
     && grep -qE '^    DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents \\$' Dockerfile \
@@ -86,6 +94,7 @@ copy_sources_in_context() {
 check "bubblewrap contract assertion (bwrap variant) + sandbox-chain guard present, no local install, no setuid" bwrap_contract
 check "SameSite=Lax patch + guard present" lax_patch
 check "cross-site page-load patch: test, then guarded patch, of dsh-client-connection" fence_patch
+check "job_output wait-visibility patch: test, then guarded patch, of dsh-tool-jobs" tool_jobs_patch
 check "model-facing AGENTS.md wired through DSH_AGENTS_HOME (with guard)" agents_home
 check "BASH_ENV script baked, wired and syntax-checked in the build; compose sets no TMPDIR" bash_env
 check "every COPY source is allowed by the .dockerignore allow-list" copy_sources_in_context
@@ -950,6 +959,8 @@ check "smoke-github-login.mjs parses" node --check scripts/smoke-github-login.mj
 check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
 check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs
+check "patch-dsh-tool-jobs.mjs parses" node --check scripts/patch-dsh-tool-jobs.mjs
+check "test-dsh-tool-jobs.mjs parses" node --check scripts/test-dsh-tool-jobs.mjs
 check "check-superagent-deps.mjs parses" node --check scripts/check-superagent-deps.mjs
 check "test-renovate-versioning.mjs parses" node --check scripts/test-renovate-versioning.mjs
 superagent_deps_checked() {
@@ -1055,6 +1066,19 @@ if (( online )); then
     return "${rc}"
   }
   check "test-dsh-fence.mjs passes on dsh-client-connection of the pinned dsh" fence_test
+
+  step "job_output wait-visibility patch against the pinned dsh"
+  tool_jobs_test() {
+    local version tmp rc=0
+    version="$(base_dsh_version_of "$(base_tag_of "$(base_pin DEFAULT)")")"
+    tmp="$(mktemp -d)"
+    { curl -fsSL "https://registry.npmjs.org/@deepseek-ai/dsh-tool-jobs/-/dsh-tool-jobs-${version}.tgz" \
+        | tar -xz -C "${tmp}" \
+        && node scripts/test-dsh-tool-jobs.mjs "${tmp}/package/lib/index.js"; } || rc=$?
+    rm -rf "${tmp}"
+    return "${rc}"
+  }
+  check "test-dsh-tool-jobs.mjs passes on dsh-tool-jobs of the pinned dsh" tool_jobs_test
 
   step "release binary checksums (download + cross-check)"
   check "checksums match downloads and upstream-published sums" python3 scripts/refresh-checksums.py --verify
