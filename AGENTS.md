@@ -91,7 +91,7 @@ short; do not put repository instructions there.
 | `scripts/check-superagent-deps.mjs` | Build-time (superagent builder stage): fails with `SUPERAGENT GUARD:` unless the plugin's installed production dependencies are exactly the fork's locked ones (names, versions, nothing extra). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules and the why; `docs/install.md` what users with their own `BASH_ENV` must do. |
-| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, reads optional `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_<NAME>_FILE` secrets, then execs upstream's entrypoint. Superagent variant: refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN[_FILE]` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state; with sign-in configured and no explicit allowed senders, the sign-in allowlist, `login:id` kept, becomes the GitHub Source's), and exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`. |
+| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, reads optional `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_<NAME>_FILE` secrets, then execs upstream's entrypoint. Superagent variant: refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN_FILE` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state; with sign-in configured and no explicit allowed senders, the sign-in allowlist, `login:id` kept, becomes the GitHub Source's), and exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`. |
 | `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
@@ -148,6 +148,10 @@ short; do not put repository instructions there.
   least one `allowed` GitHub account declaratively (via `DSH_SUPERAGENT_*` or
   `DSH_SUPERAGENT_SEED_FILE`) enables the GitHub Source and starts unpaused
   with `eval.mode` still `off` unless set (maintainer decision, issue #285).
+  New Superagent settings are added to the seed file schema
+  (`DSH_SUPERAGENT_SEED_FILE`) only, unless they belong in the quick start
+  (needed for a working zero-UI deployment, as the repository and allowed
+  accounts are); existing `DSH_SUPERAGENT_*` variables stay (issue #336).
   Sign-in owners (`DSH_GITHUB_AUTH_ALLOWED_USERS`) may also request work: when
   `DSH_GITHUB_AUTH_CLIENT_ID` is set and neither `DSH_SUPERAGENT_GITHUB_ALLOWED`
   nor a seed file is, a fresh state takes that list as the allowed senders (never

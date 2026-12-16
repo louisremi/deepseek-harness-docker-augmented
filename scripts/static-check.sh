@@ -454,6 +454,7 @@ superagent_overlay() {
     && [[ -n "$(yq '.services.deepseek-harness.mem_limit // ""' "${o}")" ]] \
     && [[ -n "$(yq '.services.deepseek-harness.cpus // ""' "${o}")" ]] \
     && [[ "$(yq '.services.deepseek-harness.environment.DSH_GITHUB_AUTH_ALLOWED_USERS // ""' "${o}")" == '' ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DSH_SUPERAGENT_GH_TOKEN // ""' "${o}")" == '' ]] \
     && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}" \
     && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN|DSH_GITHUB_AUTH_CLIENT_SECRET):[[:space:]]+[^[:space:]$]' "${o}" compose.yaml
 }

@@ -45,8 +45,9 @@
 #   the container before anything is seeded; the next start tries again.
 #   Afterwards the same problems only log a warning.
 #
-# Prefer Docker secrets (*_FILE) over inline tokens in production, in a file
-# of its own, compose.superagent.secrets.yaml (git-ignored, like secrets/), added
+# Pass the agent's GitHub token (DSH_SUPERAGENT_GH_TOKEN_FILE) and, in
+# production, model/auth keys as Docker secrets in a file of its own,
+# compose.superagent.secrets.yaml (git-ignored, like secrets/), added
 # to the command above with `-f compose.superagent.secrets.yaml` after this
 # overlay. Not compose.override.yaml: Compose ignores it as soon as -f is
 # given, and a plain `docker compose up` of the personal Harness would load
@@ -102,10 +103,10 @@ services:
       # UI-saved keys in $DSH_HOME/.credentials.yaml take precedence over env.
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_API_KEY_FILE: ${DEEPSEEK_API_KEY_FILE:-}
-      # Agent GitHub PAT (set at most one of _TOKEN / _TOKEN_FILE). Persisted
-      # into $GH_CONFIG_DIR via `gh auth login --with-token` and unset before dsh
-      # starts (dsh-superagent strips GH_TOKEN/GITHUB_TOKEN from workers).
-      DSH_SUPERAGENT_GH_TOKEN: ${DSH_SUPERAGENT_GH_TOKEN:-}
+      # Agent GitHub PAT file (Docker secret via compose.superagent.secrets.yaml;
+      # see the header above). Persisted into $GH_CONFIG_DIR via
+      # `gh auth login --with-token` and unset before dsh starts
+      # (dsh-superagent strips GH_TOKEN/GITHUB_TOKEN from workers).
       DSH_SUPERAGENT_GH_TOKEN_FILE: ${DSH_SUPERAGENT_GH_TOKEN_FILE:-}
       # Optional mounted YAML or JSON seed file for advanced rules, admission
       # tables, Feishu, or custom prompt sections (env vars override it).

@@ -79,17 +79,20 @@ completely, copy [.env.superagent.example](../.env.superagent.example) to its ow
 file, `.env.superagent` (git-ignored), and pass it with `--env-file`. Do not
 copy it to `.env`: that file is read by the personal Harness (and the Pocket
 ID overlay) in the same directory, which would then move to the Superagent's
-ports. For Docker secrets (`*_FILE`), add a `compose.superagent.secrets.yaml`
-(git-ignored; the example is in the header of
+ports. Write the agent's GitHub token to `./secrets/superagent_gh_token` (and,
+recommended, your model/auth keys under `./secrets/`) and mount them through
+`compose.superagent.secrets.yaml` (git-ignored; the example is in the header of
 [compose.superagent.yaml](../compose.superagent.yaml)) with one more `-f`, not a
 `compose.override.yaml`: Compose ignores that one whenever `-f` is given, and
 loads it into the personal Harness.
 
 ```bash
 cp .env.superagent.example .env.superagent && $EDITOR .env.superagent
+mkdir -p secrets && (umask 077 && cat > secrets/superagent_gh_token)  # paste PAT, then Ctrl-D
+# Create compose.superagent.secrets.yaml from the header of compose.superagent.yaml, then:
 # Hosts WITH Landlock (add -f compose.bwrap.yaml before compose.superagent.yaml on hosts without Landlock):
 docker compose --env-file .env.superagent \
-  -f compose.yaml -f compose.superagent.yaml up -d
+  -f compose.yaml -f compose.superagent.yaml -f compose.superagent.secrets.yaml up -d
 ```
 
 Four settings cover a complete zero-UI GitHub deployment:
@@ -100,16 +103,19 @@ Four settings cover a complete zero-UI GitHub deployment:
   resolver (a key saved later in **Settings → Models** still takes precedence,
   and rotating the secret takes effect on restart). For non-DeepSeek providers,
   use `DSH_SECRET_<NAME>_FILE` (below).
-- `DSH_SUPERAGENT_GH_TOKEN_FILE` (Docker secret, recommended) or
-  `DSH_SUPERAGENT_GH_TOKEN`: authenticates `gh` into `$GH_CONFIG_DIR` via
-  `gh auth login --with-token` and is unset before `dsh` starts (because
+- `DSH_SUPERAGENT_GH_TOKEN_FILE` (Docker secret, mounted via
+  `compose.superagent.secrets.yaml`): authenticates `gh` into `$GH_CONFIG_DIR`
+  via `gh auth login --with-token` and is unset before `dsh` starts (because
   dsh-superagent strips `GH_TOKEN`/`GITHUB_TOKEN` from worker shells). Use a
   **classic** personal access token of the agent account with the `repo`,
   `read:org` and `notifications` scopes: gh refuses a classic token without
   `read:org`, and the GitHub Source polls notifications, which fine-grained
   tokens cannot read. If gh cannot log in with it, the container stops with a
   message. A rotated secret re-authenticates automatically; a manual
-  `gh auth login` is left untouched.
+  `gh auth login` is left untouched. Plain-text `DSH_SUPERAGENT_GH_TOKEN` has
+  been removed (setting it refuses to start); migrate by moving the token to
+  `./secrets/superagent_gh_token` and setting `DSH_SUPERAGENT_GH_TOKEN_FILE` —
+  the stored login hash marker keeps an unchanged token from logging in again.
 - `DSH_SUPERAGENT_GITHUB_REPOSITORY`: `owner/name` of the repository to watch.
   When no checkout exists yet, the entrypoint atomically clones it into
   `/workspace/<repo>` (or reuses `/workspace` if it already has `.git`) using a

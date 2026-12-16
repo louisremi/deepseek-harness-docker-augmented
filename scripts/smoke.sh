@@ -1053,9 +1053,9 @@ YAML
     || fail "superagent: DSH_AUGMENTED_SEED=0 still validated the declarative settings"
   pass "superagent: DSH_AUGMENTED_SEED=0 skips the declarative settings and the clone"
 
-  # The agent's gh token, without network: conflicting or broken settings
-  # refuse to start with their own message; a manual login is left alone, the
-  # token never reaches dsh, and GH_CONFIG_DIR follows a relocated DSH_HOME.
+  # The agent's gh token, without network: removed plain-text token, missing
+  # or empty file refuse to start with their own message; a manual login is
+  # left alone, the token never reaches dsh, and GH_CONFIG_DIR follows a relocated DSH_HOME.
   gh_token_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-ghtoken.XXXXXX")"; tmpfiles+=("${gh_token_file}")
   printf 'ghp_smoke_not_a_token\n' > "${gh_token_file}"
   gh_empty_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-ghempty.XXXXXX")"; tmpfiles+=("${gh_empty_file}")
@@ -1068,9 +1068,8 @@ YAML
       && fail "superagent: container started despite ${expected}"
     logged "${c}" -qF "${expected}" || { logs "${c}" >&2; fail "superagent: no '${expected}' message"; }
   }
-  gh_case both 'both DSH_SUPERAGENT_GH_TOKEN and DSH_SUPERAGENT_GH_TOKEN_FILE are set; set only one' \
-    --volume "${gh_token_file}:/run/smoke-gh-token:ro" \
-    --env DSH_SUPERAGENT_GH_TOKEN=ghp_smoke --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-token
+  gh_case removed 'DSH_SUPERAGENT_GH_TOKEN has been removed; move the token to a file and set DSH_SUPERAGENT_GH_TOKEN_FILE' \
+    --env DSH_SUPERAGENT_GH_TOKEN=ghp_smoke
   gh_case missing 'DSH_SUPERAGENT_GH_TOKEN_FILE (/run/smoke-gh-missing) is missing or unreadable' \
     --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-missing
   gh_case empty 'DSH_SUPERAGENT_GH_TOKEN_FILE (/run/smoke-gh-empty) is empty' \
@@ -1113,11 +1112,12 @@ YAML
   gh_empty_c="dsh-augmented-smoke-sa-gh-emptydir-${suffix}"; containers+=("${gh_empty_c}")
   docker run --name "${gh_empty_c}" "${hardening[@]}" --shm-size 1g \
     --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
-    --env GH_CONFIG_DIR= --env DSH_SUPERAGENT_GH_TOKEN=ghp_smoke --entrypoint sh "${image}" \
+    --volume "${gh_token_file}:/run/smoke-gh-token:ro" \
+    --env GH_CONFIG_DIR= --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-token --entrypoint sh "${image}" \
     -c '/usr/local/bin/augmented-entrypoint --version >/dev/null && mkdir -p "$DSH_HOME/gh" && echo "github.com: {}" > "$DSH_HOME/gh/hosts.yml" && exec /usr/local/bin/augmented-entrypoint true' >/dev/null 2>&1 || true
   logged "${gh_empty_c}" -qF 'augmented: /home/node/.dsh/gh/hosts.yml already exists from a manual login' \
     || { logs "${gh_empty_c}" >&2; fail "superagent: an empty GH_CONFIG_DIR did not resolve to the Harness home"; }
-  pass "superagent gh token: conflicting, missing or empty settings refuse to start; a manual login is kept, the token never reaches dsh, GH_CONFIG_DIR follows DSH_HOME (and an empty one)"
+  pass "superagent gh token: removed plain-text token, missing or empty file refuse to start; a manual login is kept, the token never reaches dsh, GH_CONFIG_DIR follows DSH_HOME (and an empty one)"
 
   # Fail closed on invalid declarative config. Each case here and below checks
   # its own message: `"${image}" true` runs `dsh true`, so
