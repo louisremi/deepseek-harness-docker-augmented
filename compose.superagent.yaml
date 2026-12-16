@@ -57,15 +57,35 @@
 #       environment:
 #         DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
 #         DSH_SUPERAGENT_GH_TOKEN_FILE: /run/secrets/superagent_gh_token
+#         # Optional "Login with GitHub" client secret (docs/github-login.md):
+#         # DSH_GITHUB_AUTH_CLIENT_SECRET_FILE: /run/secrets/dsh_github_client_secret
 #   secrets:
 #     deepseek_api_key:    { file: ./secrets/deepseek_api_key }
 #     superagent_gh_token: { file: ./secrets/superagent_gh_token }
+#     # dsh_github_client_secret: { file: ./secrets/dsh_github_client_secret }
+#
+# A model provider other than DeepSeek (docs/superagent.md, "Provider overlay
+# example"): copy superagent/provider.example.patch.yml, then in the same
+# compose.superagent.secrets.yaml:
+#   services:
+#     deepseek-harness:
+#       command:
+#         - web
+#         - --patch
+#         - /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml
+#         - --patch
+#         - /opt/deepseek-harness/web.cordis.patch.yml
+#         - --patch
+#         - /opt/superagent/myprovider.patch.yml
+#         - --no-open
+#       volumes:
+#         - ./superagent/myprovider.patch.yml:/opt/superagent/myprovider.patch.yml:ro
 #
 # Needs Docker Compose >= 2.24 (`!override`).
 name: dsh-superagent
 services:
   deepseek-harness:
-    image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-superagent}
+    image: docker.io/louisremi/dsh-software-factory:${DSH_AUGMENTED_TAG:-superagent}
     # Desktop/noVNC/Chromium CDP (:6080, :9222) are off by default so
     # prompt-injected Executors have no unauthenticated browser/CDP surface.
     ports: !override
@@ -110,6 +130,7 @@ services:
       DSH_SUPERAGENT_REPO_DIR: ${DSH_SUPERAGENT_REPO_DIR:-}
       DSH_SUPERAGENT_AUTO_CLONE: ${DSH_SUPERAGENT_AUTO_CLONE:-}
       DSH_SUPERAGENT_PREPARE_COMMAND: ${DSH_SUPERAGENT_PREPARE_COMMAND:-}
+      DSH_SUPERAGENT_TICKET_ROOT: ${DSH_SUPERAGENT_TICKET_ROOT:-}
       DSH_SUPERAGENT_BLOCKED_COMMANDS: ${DSH_SUPERAGENT_BLOCKED_COMMANDS:-}
       DSH_SUPERAGENT_COMMIT_AUTHOR: ${DSH_SUPERAGENT_COMMIT_AUTHOR:-}
       DSH_SUPERAGENT_DISCLOSURE_LINE: ${DSH_SUPERAGENT_DISCLOSURE_LINE:-}

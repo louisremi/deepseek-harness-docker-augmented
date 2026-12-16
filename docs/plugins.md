@@ -40,13 +40,23 @@ notes). Two environment variables, both read at start-up (also in
 Its patch is an argument of the image's `CMD`, so a `command:` of your own
 must keep it (see [Behind a reverse proxy](install.md#behind-a-reverse-proxy)).
 
+## dsh-github-login (on)
+
+[@louisremi/dsh-github-login](https://github.com/louisremi/dsh-github-login).
+**Recommended sign-in** for DSH Software Factory (all variants): adds a
+**"Login with GitHub"** button on `/` backed by a zero-permission GitHub App
+(OAuth 2.0 + PKCE `S256`) and a static allowlist of GitHub accounts (with
+optional `login:id` pinning). It does nothing until `DSH_GITHUB_AUTH_CLIENT_ID`
+is set, and dsh's native token, QR and pairing sign-in (`/?login=native`)
+always keeps working. Setup: [github-login.md](github-login.md).
+
 ## dsh-oidc-login (on)
 
-[@louisremi/dsh-oidc-login](https://github.com/louisremi/dsh-oidc-login). Sign
-in with an OpenID Connect provider (for example a self-hosted, passkey-only
-Pocket ID) instead of the launch-token link. It does nothing until
-`DSH_OIDC_ISSUER` is set, and the token link always keeps working. Setup:
-[pocket-id.md](pocket-id.md).
+[@louisremi/dsh-oidc-login](https://github.com/louisremi/dsh-oidc-login).
+Alternative sign-in through a self-hosted OpenID Connect provider (for example
+a passkey-only Pocket ID) instead of GitHub or the launch-token link. It does
+nothing until `DSH_OIDC_ISSUER` is set, and the token link always keeps
+working. Setup: [pocket-id.md](pocket-id.md).
 
 ## dshmarket (off)
 

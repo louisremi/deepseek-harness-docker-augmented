@@ -51,14 +51,28 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
   assuming containers are available: it works when the deployment attaches a
   Docker daemon through `DOCKER_HOST`. Containers' published ports are then on
   that host (e.g. `dind:<port>`), not on `127.0.0.1`: publish with `-p <port>`,
-  not `-p 127.0.0.1::<port>`. If `docker build` fails with `read-only file
-  system`, rerun it with `DOCKER_CONFIG="$TMPDIR/.docker"`.
-- `ocr` runs in delegation mode: `ocr delegate preview --format json` selects
-  the files to review and `ocr delegate rule --format json <path...>` gives
-  their review rules; you review the diffs with your own model. It needs no
-  key and makes no network calls. Native `ocr review` calls an LLM itself and
-  spends API tokens: it works only if the deployment configured it (`ocr llm
-  test` succeeds), and you should run it only when asked.
+  not `-p 127.0.0.1::<port>`. Bind mounts resolve on that host too: only
+  paths under `/workspace` exist there, at the same path; `docker cp` anything
+  else. If `docker build` fails with `read-only file system`, rerun it with
+  `DOCKER_CONFIG="$TMPDIR/.docker"`. Tests that hardcode `127.0.0.1` and have
+  no host setting can run, from under `/workspace`, in a container on the
+  daemon's host network: `docker run --rm --network host --user
+  "$(id -u):$(id -g)" --group-add 2375 -e HOME=/tmp -v
+  /var/run/docker.sock:/var/run/docker.sock -v
+  /usr/local/bin/docker:/usr/local/bin/docker:ro -v "$PWD:$PWD" -w "$PWD"
+  node:22 <test command>`.
+- Whenever you review code (a pull request, a branch, a diff), start with
+  `ocr` in delegation mode, without asking: `ocr delegate preview --format
+  json` (add `--from <base> --to <head>` for a range) selects the files to
+  review, `ocr delegate rule --format json <path...>` gives their review
+  rules, and you review the diffs with your own model against those rules.
+  It needs no key and makes no network calls.
+- Native `ocr review` is different: it calls an LLM itself and spends API
+  tokens. It works only if the deployment configured it (`ocr llm test`
+  succeeds); run it only when asked. It exits 1 with
+  `finalize session: … read-only file system` because it cannot save its
+  session from your sandbox: that error is expected, and the findings above
+  the `Review complete:` line are valid.
 - Use `tmux` for long-running tasks you need to keep alive while you work.
 
 ## Python: `python` vs `python3`
@@ -107,6 +121,12 @@ right-click menu. Deletes go to
 `<workspace>/.tmp/deleted/` (kept 30 days). To hand the user
 a file, write it under `/workspace` and present it (file card), so they can
 download it. Do not tell them to "open" a path on their computer.
+
+## Images in GitHub PRs and issues
+
+Upload screenshots with `gh ... --attach <file>` (`gh pr create|edit|comment`,
+`gh issue create|comment`). `![alt](./shot.png)` in the body is rewritten to
+the uploaded URL, which works in private repos.
 
 ## Optional plugins
 

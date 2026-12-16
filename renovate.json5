@@ -1,4 +1,4 @@
-// Renovate repository config for louisremi/deepseek-harness-docker-augmented.
+// Renovate repository config for louisremi/dsh-software-factory.
 //
 // Renovate (self-hosted, .github/workflows/renovate.yml) is the update
 // detector: it watches the upstream DSH image and every tool baked into our
@@ -111,12 +111,12 @@
       commitMessageTopic: 'Squid egress proxy image',
     },
     {
-      description: 'Docker-in-Docker sidecar (compose.dind-sysbox.yaml): 27.x only, tag + digest',
+      description: 'Docker-in-Docker sidecar (compose.dind-sysbox.yaml): 29.x only, tag + digest',
       matchManagers: ['docker-compose'],
       matchPackageNames: ['docker', 'library/docker', 'docker.io/library/docker'],
-      // Pinned to the 27.x line for Sysbox stability; moving to 28+ is a
-      // deliberate change tested on a live Sysbox host.
-      allowedVersions: '<28',
+      // Pinned to the 29.x line, tested on a live Sysbox host (#292); moving
+      // to 30+ is a deliberate change tested on a live Sysbox host.
+      allowedVersions: '<30',
       pinDigests: true,
       commitMessageTopic: 'docker:dind sidecar image',
       prBodyNotes: [

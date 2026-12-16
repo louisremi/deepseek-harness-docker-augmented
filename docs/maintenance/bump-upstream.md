@@ -162,14 +162,15 @@ Without Docker, `npm pack` the candidates (`dsh-host-authentication-token`,
   sed *and* the guard to the new literal so the result is Lax. Keep the "fail
   if Strict remains" assertion.
 - **Upstream now ships Lax:** the step passes on its own. Nothing to do.
-- If the move also changed the API `@louisremi/dsh-oidc-login` calls, the
-  configured-OIDC block of `smoke.sh` fails, or the logs show `oidc-login:`
-  errors or `did not activate`. The plugin registers anonymous `/auth/*`
-  routes and an `AuthenticationProvider` through `connection.authentication`,
-  and must never claim a route dsh owns (such as `/`). That plugin ships
-  enabled: fix it in its own repo (its CI runs the e2e on the newest dsh),
-  release it, then bump the pin here. Never disable it here (a human
-  decision).
+- If the move also changed the API `@louisremi/dsh-github-login` or
+  `@louisremi/dsh-oidc-login` calls, the configured auth blocks of `smoke.sh`
+  fail, or the logs show `github-login:` / `oidc-login:` errors or
+  `did not activate`. Both plugins register `/auth/*` routes and an
+  `AuthenticationProvider` through `connection.authentication` without
+  colliding with dsh's exact `/` route (`dsh-github-login` uses a
+  `webserver/request` hook). Both plugins ship enabled: fix them in their own
+  repos (their CI runs e2e on the newest dsh), release them, then bump the pin
+  here. Never disable them here (a human decision).
 - A **403** there instead (e.g. `browser GET / gave 403`) is dsh's Host/Origin
   fence, not the plugin: since 0.2.3 it applies to every route. The smoke
   test declares its name with `-- --trusted-host dsh.smoke.test` on

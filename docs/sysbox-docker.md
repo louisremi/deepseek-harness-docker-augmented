@@ -6,7 +6,7 @@ can then run disposable containers: `postgres:16-alpine` test databases,
 `--privileged` and **without** the host's `/var/run/docker.sock`.
 
 The image ships only the Docker client (`docker`, `docker compose`,
-`docker buildx`). The daemon is a pinned `docker:27-dind` sidecar run by
+`docker buildx`). The daemon is a pinned `docker:29-dind` sidecar run by
 [Nestybox Sysbox](https://github.com/nestybox/sysbox) (`runtime: sysbox-runc`),
 added by an overlay on top of the stack you already run:
 
@@ -48,7 +48,11 @@ added by an overlay on top of the stack you already run:
 - **Same `/workspace` in both.** `dind` mounts the Harness's workspace at the
   same path, so `docker run -v /workspace/myproject:/src …` mounts the files
   the agent sees. On Linux ≥ 5.19, Sysbox's idmapped mounts translate UIDs
-  across its user namespace.
+  across its user namespace. Only `/workspace`: a path elsewhere in the
+  Harness, such as its home, mounts an empty directory of `dind`'s. The
+  Superagent's Ticket directories are under `/workspace` on volumes seeded
+  by current images; an older deployment must move their root
+  ([superagent.md](superagent.md#moving-the-ticket-directory-root)).
 - **Published ports are on the host `dind`, not on `127.0.0.1`.** The daemon
   has its own network namespace. A container started with `-p 5432` (or
   `-p 0:5432`) is reached at `dind:<port>`. One started with
@@ -72,7 +76,9 @@ added by an overlay on top of the stack you already run:
   containers, and `dind` itself. Replies to connections the Harness opens
   still pass. The rules also keep the Docker API off the inner bridges. If a
   rule cannot be applied, `dind` does not start, and its healthcheck fails if
-  the rules disappear.
+  the rules disappear. The guard holds against what runs in containers, not
+  against whoever starts them (see "Docker access can remove the guard"
+  below).
 - **Harness credentials stay out of `dind`.** `dind` mounts the workspace,
   never the Harness home (`/home/node/.dsh`: `gh` tokens, dsh session
   secrets, `orchestrator.sqlite`).
@@ -87,6 +93,23 @@ added by an overlay on top of the stack you already run:
   containers of the stack), not the Harness's own processes. Add this overlay only to a
   Harness whose sessions you would trust with the whole workspace. Keep that
   workspace scoped to what they work on: one repository for the Superagent.
+- **Docker access can remove the guard.** A container started with
+  `--network host` and either `--privileged` or `--cap-add NET_ADMIN` can
+  change the netfilter rules in `dind`'s network namespace, so it can delete
+  or bypass `dind-guard.sh`'s rules. After that, every inner container can
+  reach the Harness's dsh and noVNC. Only something with Docker access can
+  start such a container: an agent session, or code to which it gives the
+  daemon's socket. We accept this. Such a session already controls the daemon
+  and the workspace (see the previous point), and it can already reach dsh and
+  noVNC from inside the Harness. Preventing it would mean filtering
+  `docker run` options. `dockerd` has no setting for that, so it would need an
+  authorization plugin that refuses every route to that namespace and those
+  capabilities, which would also break legitimate privileged workloads.
+  The healthcheck does not protect against this. It notices rules that
+  disappeared, but not rules bypassed while still present (for example an
+  `ACCEPT` inserted before the jump to the guard), and nothing restarts an
+  unhealthy `dind`. If `dind` is unhealthy, `docker compose restart dind`
+  applies the rules again.
 - **What remains shared:** the host's Linux kernel (Sysbox is OS-level
   virtualization, not a hypervisor), outbound network access (inner
   containers reach whatever `dind` can reach, including your LAN, unless the
@@ -97,7 +120,9 @@ added by an overlay on top of the stack you already run:
 
 1. **Supported Linux host with `systemd`:** Ubuntu 22.04 / 24.04 or Debian 12 /
    13 (official `.deb` packages exist for `amd64` and `arm64`; other systemd
-   distros require building Sysbox from source).
+   distros require building Sysbox from source). Ubuntu 25.04 and later, tested
+   on 26.04, need one extra AppArmor rule
+   ([step 1](#1-install-sysbox-ce-on-the-host)).
 2. **Linux kernel ≥ 5.19**, for native VFS idmapped mounts. `dind` (in
    Sysbox's user namespace) and the Harness (`node`, uid 1000, no user
    namespace) share `/workspace` and the TLS client certificates; idmapped
@@ -143,9 +168,23 @@ df -T /var/lib/docker                     # ext4 or xfs
 docker compose version                    # v2
 ```
 
-Stop running Docker containers if the Sysbox installer asks (Sysbox restarts
-`dockerd` while registering `sysbox-runc`), then download and install the latest
-**Sysbox CE ≥ v0.7.1** `.deb` for your architecture from the
+**Remove** the host's Docker containers first; stopping them is not enough.
+The package's post-install step (Sysbox restarts `dockerd` while registering
+`sysbox-runc`) aborts if **any** container exists, even a stopped one, and asks
+you to `docker rm` them all. With an existing compose stack, run
+`docker compose down` in each project (it removes the containers and keeps the
+named volumes; never add `-v`), and `docker ps -a` should then list nothing.
+Back up `/etc/docker/daemon.json` too, because the installer rewrites it (see
+below):
+
+```bash
+sudo cp -a /etc/docker/daemon.json /etc/docker/daemon.json.bak 2>/dev/null || true
+docker compose down        # in every compose project; keeps volumes
+docker ps -a               # must list no container at all
+```
+
+Then download and install the latest **Sysbox CE ≥ v0.7.1** `.deb` for your
+architecture from the
 [Sysbox releases page](https://github.com/nestybox/sysbox/releases):
 
 ```bash
@@ -157,6 +196,17 @@ sudo apt-get update
 sudo apt-get install -y jq "./sysbox-ce_${SYSBOX_VER}.linux_${ARCH}.deb"
 ```
 
+If the installation was aborted by a leftover container, remove it and run
+`sudo dpkg --configure -a` (or repeat the `apt-get install`), then
+`docker compose up -d` for your stacks again.
+
+**The installer rewrites `/etc/docker/daemon.json`.** Besides registering the
+`sysbox-runc` runtime, on a tested host it also set `"bip": "172.20.0.1/16"` and
+a `default-address-pools` entry (`172.25.0.0/16`). Compose networks then get new
+subnets on the next `up`, which matters for firewall rules or anything that
+hard-codes a container address. Compare the file with your backup and put back
+what you need.
+
 Verify that `sysbox-runc` is registered in `/etc/docker/daemon.json` and that a
 basic Sysbox container starts:
 
@@ -165,6 +215,26 @@ sudo systemctl status sysbox-mgr sysbox-fs --no-pager
 grep -A4 sysbox-runc /etc/docker/daemon.json
 docker run --rm --runtime=sysbox-runc hello-world
 ```
+
+**Ubuntu 25.04 and later (tested on 26.04): AppArmor blocks `sysbox-fs`.** If
+the `hello-world` run fails with `failed to pre-register with sysbox-fs … FuseServer
+InitWait error`, `dmesg` shows Ubuntu's `fusermount3` AppArmor profile denying
+the FUSE mount on `/var/lib/sysboxfs/<id>/`. Ubuntu 22.04 and 24.04 ship no
+such profile. Allow it in the profile's local override and reload it:
+
+```bash
+sudo tee -a /etc/apparmor.d/local/fusermount3 <<'AA'
+mount fstype=fuse options=(nosuid,nodev) options in (rw) sysboxfs -> /var/lib/sysboxfs/*/,
+umount /var/lib/sysboxfs/*/,
+AA
+sudo apparmor_parser -r /etc/apparmor.d/fusermount3
+docker run --rm --runtime=sysbox-runc hello-world
+```
+
+With this rule every check in [step 3](#3-verify) passes on Ubuntu 26.04
+(Sysbox CE 0.7.2, Linux 7.0): `overlay2`, PostgreSQL through `dind`, the shared
+`/workspace`, inner containers blocked from the Harness, and no Harness home in
+`dind`.
 
 ## 2. Start the stack with the overlay
 
@@ -218,7 +288,10 @@ docker compose exec deepseek-harness bash -ec '
 '
 ```
 
-You should see `driver=overlay2` (not `vfs`) and `SELECT 1` succeed.
+You should see `driver=overlay2` or `driver=overlayfs` (not `vfs`) and
+`SELECT 1` succeed. Engine 29 uses the containerd image store, whose
+snapshotter reports `overlayfs`, on a new `dind-data` volume; a volume first
+used by an older Engine keeps `overlay2`. Both are native overlay storage.
 
 **The same workspace on both sides** (the listing must match `ls /workspace`
 in the Harness):
@@ -270,6 +343,39 @@ docker compose exec dind sh -c 'test ! -e /home/node/.dsh && echo isolated'
   to `dind` with no change. If a library or version does not, set its host
   override to `dind` (`TESTCONTAINERS_HOST_OVERRIDE`, or `TC_HOST` for
   Python). Ryuk mounts the daemon's own socket, which exists in `dind`.
+- **Tests that hardcode `127.0.0.1` and have no host setting** (for example
+  `docker run -p 127.0.0.1::5432` followed by a connection to
+  `127.0.0.1:<port>`): run the whole suite in a container on the daemon's
+  host network. There, `127.0.0.1` is `dind`'s loopback, where the port is
+  published. Give that container the daemon's Unix socket and `dind`'s static
+  `docker` CLI, so the suite can still start its containers. The TCP API is
+  firewalled on loopback, but the socket is not. Run it from a directory
+  under `/workspace`, since bind mounts resolve in `dind`:
+
+  ```bash
+  docker run --rm --network host \
+    --user "$(id -u):$(id -g)" --group-add 2375 -e HOME=/tmp \
+    -v /var/run/docker.sock:/var/run/docker.sock \
+    -v /usr/local/bin/docker:/usr/local/bin/docker:ro \
+    -v "$PWD:$PWD" -w "$PWD" node:22 npm test
+  ```
+
+  - `--user` and `--group-add 2375` make the files the suite writes belong to
+    `node`. 2375 is the group of `/var/run/docker.sock` in `docker:dind`.
+    Without them, the files belong to root, and `node` cannot change them
+    (only delete them from its own directories).
+  - Install dependencies in the Harness first (`npm ci`, then any code
+    generation such as `npx prisma generate`). Native modules built there
+    (Debian trixie) loaded in the Debian bookworm `node:22` image in our test.
+    If yours do not, run `npm ci` in the runner container, or use a trixie
+    `node` tag.
+  - **Security cost:** the container holding the socket has the same full
+    control of the daemon as the agent itself. Use it only for code the agent
+    would run in the Harness anyway. Like any `--network host` container, it
+    reaches `dind`'s loopback, and `dind-guard.sh` keeps it from the Harness
+    and the rest of the stack's network. That holds only while it starts no
+    privileged container on the host network (see "Docker access can remove
+    the guard" in "Security model").
 
 ## Resource limits
 
@@ -302,6 +408,10 @@ The Harness keeps its own network and ports, so
 
 ## Troubleshooting
 
+- **`docker run --runtime=sysbox-runc` fails with `failed to pre-register with
+  sysbox-fs … FuseServer InitWait error` (Ubuntu 25.04 and later):** the
+  `fusermount3` AppArmor rule from [step 1](#1-install-sysbox-ce-on-the-host)
+  is missing.
 - **`driver=vfs` in `docker info` (slow image pulls/starts):** Check
   `df -T /var/lib/docker /var/lib/sysbox` and `sudo journalctl -u sysbox-mgr`.
   Sysbox needs `ext4` or `xfs` with `d_type=true` and kernel ≥ 5.15 (≥ 5.19 for
@@ -329,13 +439,14 @@ The Harness keeps its own network and ports, so
   it at a writable directory, for example the project's scratch directory:
   `DOCKER_CONFIG="$TMPDIR/.docker" docker build …`. `docker run` and
   `docker compose` work without it.
-- **Why `docker:27.5.1-dind`?** The `27.x` line is widely reported to work
-  under Sysbox; newer Engine releases are untested with this overlay. Docker
-  Engine 27 is end of life and its bundled runc lacks the late-2025
-  container-escape fixes. Moving to 29.x after a test on a live Sysbox host
-  is tracked in
-  [#292](https://github.com/louisremi/deepseek-harness-docker-augmented/issues/292).
+- **Why `docker:29.x-dind`, and not a newer line?** Engine 29 was tested on
+  a live Sysbox host (Sysbox CE 0.7.2, Ubuntu 26.04, Linux 7.0;
+  [#292](https://github.com/louisremi/dsh-software-factory/issues/292)),
+  on a new `dind-data` volume and on one upgraded in place from 27.x. Renovate
+  keeps the pin within `<30`; Engine 30 needs the same test before the pin
+  moves. (The overlay first pinned 27.x, which is end of life and whose
+  bundled runc lacks the late-2025 container-escape fixes.)
 - **Live Sysbox verification:** this topology was tested with a privileged
   `dind` standing in for Sysbox. What remains to check on a Sysbox host
   (sandboxed sessions, TLS certificate ownership, the firewall) is tracked in
-  [#293](https://github.com/louisremi/deepseek-harness-docker-augmented/issues/293).
+  [#293](https://github.com/louisremi/dsh-software-factory/issues/293).

@@ -1,21 +1,22 @@
-# deepseek-harness-docker-augmented
+<img src="docs/logo.svg" alt="DSH Software Factory" width="128">
 
-[![CI](https://github.com/louisremi/deepseek-harness-docker-augmented/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/louisremi/deepseek-harness-docker-augmented/actions/workflows/ci.yml)
-[![Docker pulls](https://img.shields.io/docker/pulls/louisremi/deepseek-harness-augmented)](https://hub.docker.com/r/louisremi/deepseek-harness-augmented)
+# DSH Software Factory
+
+[![CI](https://github.com/louisremi/dsh-software-factory/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/louisremi/dsh-software-factory/actions/workflows/ci.yml)
+[![Docker pulls](https://img.shields.io/docker/pulls/louisremi/dsh-software-factory)](https://hub.docker.com/r/louisremi/dsh-software-factory)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**DeepSeek Harness (dsh) in Docker, ready to use from any browser, phone
-included.** `docker.io/louisremi/deepseek-harness-augmented` is a drop-in
+**An always-on harness for individual developers AND a software factory for an entire team.** `docker.io/louisremi/dsh-software-factory` is a drop-in
 derivative of [runzhliu/deepseek-harness-docker](https://github.com/runzhliu/deepseek-harness-docker),
-the community container of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
-It adds file handling for remote browsers, a full developer toolbox, curated
-plugins and passkey sign-in, changes upstream only where it has to, and
+the community container of [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) with built-in [Superagent](https://github.com/deepseek-ai/dsh-superagent-prototype).
+It adds a full developer toolbox, curated
+plugins and GitHub sign-in (with self-hosted passkey OIDC as an alternative), changes upstream only where it has to, and
 rebuilds itself whenever upstream, a tool or a plugin releases.
 
 ## Quick start
 
 ```bash
-git clone https://github.com/louisremi/deepseek-harness-docker-augmented && cd deepseek-harness-docker-augmented
+git clone https://github.com/louisremi/dsh-software-factory && cd dsh-software-factory
 DSH_WORKSPACE=/abs/path/to/project docker compose up -d
 docker compose logs deepseek-harness | grep 'dsh web:'   # open the link it prints
 ```
@@ -50,9 +51,13 @@ running as another user, updating: [docs/install.md](docs/install.md).
   `forbidden` page, and its `Strict` cookie keeps the PWA signed out. Two small
   patches, tested against millions of requests, fix both without opening the
   API to other sites ([docs/remote-browser.md](docs/remote-browser.md)).
-- **Sign in with a passkey from any device**, through a self-hosted Pocket ID,
-  instead of copying a token link around. The plugin ships switched on and
-  stays inert until configured
+- **Sign in with GitHub from any device (recommended)**, through a
+  zero-permission GitHub App (**"Login with GitHub"** button for an allowlisted
+  set of accounts), instead of copying a token link around. No extra container
+  needed; the plugin ships switched on in every variant and stays inert until
+  configured ([docs/github-login.md](docs/github-login.md)).
+- **Or self-host passkey sign-in (alternative)**, through Pocket ID and OpenID
+  Connect. That plugin also ships switched on and stays inert until configured
   ([docs/pocket-id.md](docs/pocket-id.md)).
 
 ## Optional extras
@@ -88,7 +93,8 @@ running as another user, updating: [docs/install.md](docs/install.md).
 | Plugin | On? | What it does |
 | --- | --- | --- |
 | [dsh-always-on](docs/plugins.md#dsh-always-on-on) | on | Download, Edit, Upload and file management in place of the desktop-only buttons. |
-| [dsh-oidc-login](docs/plugins.md#dsh-oidc-login-on) | on | Sign in through an OpenID Connect provider such as Pocket ID. Inert until `DSH_OIDC_ISSUER` is set. |
+| [dsh-github-login](docs/plugins.md#dsh-github-login-on) | on | **Recommended sign-in:** "Login with GitHub" button backed by a zero-permission GitHub App. Inert until `DSH_GITHUB_AUTH_CLIENT_ID` is set. |
+| [dsh-oidc-login](docs/plugins.md#dsh-oidc-login-on) | on | Alternative sign-in through an OpenID Connect provider such as Pocket ID. Inert until `DSH_OIDC_ISSUER` is set. |
 | [dshmarket](docs/plugins.md#dshmarket-off) | off | Community plugin market. |
 | [dsh-plugin-subscriptions](docs/plugins.md#dsh-plugin-subscriptions-off) | off | ChatGPT (Codex), Claude, Grok, Copilot and Antigravity subscriptions as model providers. |
 | [dsh-git-panel](docs/plugins.md#dsh-git-panel-off) | off | IDE-style Git panel: history graph, commit, stage, stash, diffs. |
@@ -197,7 +203,7 @@ from your personal Harness. Setup, hardening and threat model:
 Each immutable tag is the upstream tag it is built from plus
 `-augmented.<N>`, where `N` counts publishes of that upstream release. Images
 are linux/amd64 and linux/arm64, and each publish has a
-[GitHub Release](https://github.com/louisremi/deepseek-harness-docker-augmented/releases).
+[GitHub Release](https://github.com/louisremi/dsh-software-factory/releases).
 Upstream's `-market` image is not derived: its plugin market ships here as a
 plugin.
 
@@ -259,7 +265,7 @@ branch protection): see [SETUP.md](SETUP.md).
 
 ## Contributing
 
-Contributions are welcome through [issues](https://github.com/louisremi/deepseek-harness-docker-augmented/issues) and [pull requests](https://github.com/louisremi/deepseek-harness-docker-augmented/pulls).
+Contributions are welcome through [issues](https://github.com/louisremi/dsh-software-factory/issues) and [pull requests](https://github.com/louisremi/dsh-software-factory/pulls).
 
 ## License
 

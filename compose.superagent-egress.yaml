@@ -53,7 +53,7 @@ services:
     restart: unless-stopped
 
   ingress:
-    image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-superagent}
+    image: docker.io/louisremi/dsh-software-factory:${DSH_AUGMENTED_TAG:-superagent}
     entrypoint: ["node", "/opt/ingress-forward.cjs", "deepseek-harness", "3080"]
     command: []
     user: node

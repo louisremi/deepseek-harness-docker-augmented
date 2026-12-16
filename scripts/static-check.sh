@@ -453,8 +453,9 @@ superagent_overlay() {
     && ! yq '.services.deepseek-harness.ports[]' "${o}" | grep -q ':6080' \
     && [[ -n "$(yq '.services.deepseek-harness.mem_limit // ""' "${o}")" ]] \
     && [[ -n "$(yq '.services.deepseek-harness.cpus // ""' "${o}")" ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DSH_GITHUB_AUTH_ALLOWED_USERS // ""' "${o}")" == '' ]] \
     && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}" \
-    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN):[[:space:]]+[^[:space:]$]' "${o}"
+    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN|DSH_GITHUB_AUTH_CLIENT_SECRET):[[:space:]]+[^[:space:]$]' "${o}" compose.yaml
 }
 superagent_secret_hygiene() {
   # Tokens passed to augmented-entrypoint must be unset before exec and never echoed.
@@ -685,8 +686,8 @@ step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
 dind_sysbox_pin() {
   local line
   line="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
-  grep -Eq '^docker\.io/library/docker:27\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
-    || { echo "  dind image must be docker.io/library/docker:27.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
+  grep -Eq '^docker\.io/library/docker:29\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
+    || { echo "  dind image must be docker.io/library/docker:29.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
 }
 # keys_are <file> <yq path> <expected keys, sorted, comma-separated>
 keys_are() {
@@ -754,7 +755,7 @@ dind_guard() {
     && ! grep -qF 'scope link |' "${g}"
 }
 if command -v yq >/dev/null 2>&1; then
-  check "Sysbox DinD image pinned by 27.x-dind tag+digest" dind_sysbox_pin
+  check "Sysbox DinD image pinned by 29.x-dind tag+digest" dind_sysbox_pin
   check "Sysbox DinD overlay: exactly the allowed keys; sysbox-runc, unprivileged, guarded, TLS, compose.yaml's workspace, no Harness home" dind_sysbox_overlay
   check "Sysbox DinD Superagent companion: only dind's /workspace, the Superagent's own" dind_sysbox_superagent
 else
@@ -873,7 +874,7 @@ ci_trigger_covers_copies() {
     grep -Eq "${pattern}" <<<"${f}" || { echo "  ${f} is used by the build or smoke tests but does not trigger it" >&2; missing=1; }
   done < <(
     grep -E '^COPY ' Dockerfile | grep -oE 'scripts/[A-Za-z0-9._-]+'
-    printf '%s\n' scripts/smoke.sh scripts/smoke-oidc.mjs scripts/smoke-egress.sh \
+    printf '%s\n' scripts/smoke.sh scripts/smoke-github-login.mjs scripts/smoke-oidc.mjs scripts/smoke-egress.sh \
       compose.yaml compose.superagent.yaml compose.superagent-egress.yaml superagent/squid.conf superagent/ingress-forward.cjs
   )
   return "${missing}"
@@ -945,6 +946,7 @@ check "refresh-checksums.py compiles" python3 -m py_compile scripts/refresh-chec
 check "install-dsh-plugins.mjs parses" node --check scripts/install-dsh-plugins.mjs
 check "augmented-entrypoint parses (sh -n)" sh -n scripts/augmented-entrypoint
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
+check "smoke-github-login.mjs parses" node --check scripts/smoke-github-login.mjs
 check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
 check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs

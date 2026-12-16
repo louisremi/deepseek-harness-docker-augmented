@@ -20,6 +20,10 @@
 # (link-local included), with neighbour/router discovery let through.
 # Fails closed: if a rule cannot be applied, or a family has no subnet to
 # guard, dind does not start; the healthcheck re-checks every guarded family.
+# The healthcheck catches rules that disappear, not a deliberate bypass: an
+# inner container with --network host and --privileged or NET_ADMIN can
+# rewrite these rules. Accepted, since only Docker access can start one
+# (docs/sysbox-docker.md, "Security model").
 set -eu
 
 state=/run/dind-guard.iptables
