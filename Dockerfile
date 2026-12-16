@@ -17,8 +17,9 @@
 #
 # Upstream's -market variant is deliberately not derived: dshmarket ships here
 # as a (disabled) profile plugin instead. On top of each base we add only:
-#   1. two guarded patches for remote browsers: the SameSite=Lax session
-#      cookie, and cross-site page loads through dsh's request-source fence;
+#   1. three guarded patches to dsh: the SameSite=Lax session cookie,
+#      cross-site page loads through dsh's request-source fence, and
+#      job_output wait-timeout visibility;
 #   2. developer tooling: apt tools, release binaries, npm CLIs and a Python
 #      venv (README.md "Developer tools"; AI CLIs are out of scope), on top of
 #      what upstream already ships;
@@ -321,6 +322,24 @@ RUN set -eux; \
     test "$(grep -c 'deepseek-harness-augmented: cross-site page loads' "$f")" = 1; \
     node --input-type=module -e "await import('$f')"
 
+# ---------- Patch: job_output wait visibility --------------------------------
+# Stock dsh-tool-jobs silently clamps `job_output(wait: true, timeout_ms)` to
+# `maxWaitTimeoutMs` (5s in dsh-superagent's worker preset), omits the cap from
+# the tool schema, and returns only `(no new output)\n[status: running]` when
+# the wait expires (issue #365). This narrow visibility-only patch includes
+# waitDefault/waitCap in the `timeout_ms` schema description and appends
+# `wait timed out after <ms>ms` (plus `(capped from <requested>ms)` when
+# clamped) to the status detail on timed-out waits of still-running jobs.
+# test-dsh-tool-jobs.mjs runs first against the base's unpatched file; the
+# patch fails the build if upstream changes any line it relies on.
+COPY scripts/patch-dsh-tool-jobs.mjs scripts/test-dsh-tool-jobs.mjs /usr/local/lib/deepseek-harness-augmented/
+RUN set -eux; \
+    f="${DSH_MODULES}/dsh-tool-jobs/lib/index.js"; \
+    node /usr/local/lib/deepseek-harness-augmented/test-dsh-tool-jobs.mjs "$f"; \
+    node /usr/local/lib/deepseek-harness-augmented/patch-dsh-tool-jobs.mjs "$f"; \
+    test "$(grep -c 'deepseek-harness-augmented: job_output wait visibility' "$f")" = 1; \
+    node --input-type=module -e "await import('$f')"
+
 # ---------- Debian developer packages ---------------------------------------
 # Upstream (node:24-trixie = buildpack-deps) already provides git, curl, wget,
 # jq, ripgrep, unzip, zip, xz, less, rsync, openssh-client, procps, file,
@@ -584,7 +603,7 @@ LABEL org.opencontainers.image.title="DeepSeek Harness, augmented (${VARIANT})" 
       org.opencontainers.image.version="${IMAGE_VERSION}" \
       org.opencontainers.image.revision="${IMAGE_REVISION}" \
       io.github.louisremi.deepseek-harness-augmented.variant="${VARIANT}" \
-      io.github.louisremi.deepseek-harness-augmented.patches="samesite-lax,cross-site-page-loads"
+      io.github.louisremi.deepseek-harness-augmented.patches="samesite-lax,cross-site-page-loads,job-output-wait-visibility"
 
 # The superagent variant also labels the fork commit it contains. A stage of
 # its own, after everything else, so a fork bump only changes this image

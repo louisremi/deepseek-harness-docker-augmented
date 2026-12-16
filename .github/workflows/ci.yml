@@ -92,7 +92,7 @@ jobs:
           # Every file the build COPYs (static-check.sh keeps the scripts/ part
           # in step with the Dockerfile) or the smoke tests run against: the
           # egress test brings up these compose files and superagent/.
-          if grep -Eq '^(Dockerfile|\.dockerignore|agents/|tools/|scripts/(augmented-|patch-dsh-fence|test-dsh-fence|check-superagent-deps|install-dsh-plugins|write-manifest|smoke|base-pin|tag-scheme)|compose\.yaml|compose\.superagent(-egress)?\.yaml|superagent/|\.github/workflows/ci\.yml)' <<<"${files}"; then
+          if grep -Eq '^(Dockerfile|\.dockerignore|agents/|tools/|scripts/(augmented-|patch-dsh-fence|test-dsh-fence|patch-dsh-tool-jobs|test-dsh-tool-jobs|check-superagent-deps|install-dsh-plugins|write-manifest|smoke|base-pin|tag-scheme)|compose\.yaml|compose\.superagent(-egress)?\.yaml|superagent/|\.github/workflows/ci\.yml)' <<<"${files}"; then
             echo "image_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "image_changed=false" >> "$GITHUB_OUTPUT"
