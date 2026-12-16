@@ -108,6 +108,10 @@ services:
       # `gh auth login --with-token` and unset before dsh starts
       # (dsh-superagent strips GH_TOKEN/GITHUB_TOKEN from workers).
       DSH_SUPERAGENT_GH_TOKEN_FILE: ${DSH_SUPERAGENT_GH_TOKEN_FILE:-}
+      # Removed plain-text token, forwarded only so that a value left in an
+      # old .env.superagent stops the container with a message instead of
+      # being dropped without one. Never set it.
+      DSH_SUPERAGENT_GH_TOKEN: ${DSH_SUPERAGENT_GH_TOKEN:-}
       # Optional mounted YAML or JSON seed file for advanced rules, admission
       # tables, Feishu, or custom prompt sections (env vars override it).
       DSH_SUPERAGENT_SEED_FILE: ${DSH_SUPERAGENT_SEED_FILE:-}
