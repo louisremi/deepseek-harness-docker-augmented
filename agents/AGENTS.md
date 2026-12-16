@@ -13,9 +13,12 @@ pre-installed.
   read-only to your shell) and `/tmp`, which is either wiped between tool
   calls (bwrap sandbox) or small and `noexec` (Landlock sandbox).
   `$DSH_HOME` (`/home/node/.dsh`) holds Harness data.
-- For scratch files use `$TMPDIR`: usually `<project>/.tmp`, which persists
-  between tool calls and allows executables. It ignores itself for git (its
-  own `.gitignore`), so do not add `.tmp/` to the project's `.gitignore`.
+- For scratch files use `$TMPDIR` from a shell command (set on every `bash`
+  call to `<project>/.tmp` — or `<ticket>/.tmp` in Superagent worktrees —
+  which persists between calls and allows executables). The shell hook writes
+  `$TMPDIR/.gitignore` (`*`) so git ignores it without editing the project's
+  `.gitignore`; do not hardcode `.tmp/` before `bash` has initialized `$TMPDIR`
+  or when `$TMPDIR` points elsewhere.
 - `apt-get`, `sudo`, `npm install -g` and `pip install` into system or
   `/opt` paths all fail. See "Installing more" below.
 - The user reaches you only through the browser. They cannot see this
