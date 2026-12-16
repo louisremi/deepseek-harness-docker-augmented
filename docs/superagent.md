@@ -89,6 +89,10 @@ loads it into the personal Harness.
 ```bash
 cp .env.superagent.example .env.superagent && $EDITOR .env.superagent
 mkdir -p secrets && (umask 077 && cat > secrets/superagent_gh_token)  # paste PAT, then Ctrl-D
+# Compose mounts it with this owner and mode 0600, and the container runs as
+# uid 1000 (with `user:`, that uid instead): unless that is you, give it the
+# file (as root, e.g. on Unraid, without sudo).
+[ "$(id -u)" = 1000 ] || sudo chown 1000:1000 secrets/superagent_gh_token
 # The smallest secrets file: the GitHub token only. The header of
 # compose.superagent.yaml shows how to add the DeepSeek key (then remove
 # DEEPSEEK_API_KEY from .env.superagent) and the sign-in client secret.
@@ -121,12 +125,17 @@ Four settings cover a complete zero-UI GitHub deployment:
   **classic** personal access token of the agent account with the `repo`,
   `read:org` and `notifications` scopes: gh refuses a classic token without
   `read:org`, and the GitHub Source polls notifications, which fine-grained
-  tokens cannot read. If gh cannot log in with it, the container stops with a
-  message. A rotated secret re-authenticates automatically; a manual
-  `gh auth login` is left untouched. Plain-text `DSH_SUPERAGENT_GH_TOKEN` has
-  been removed (setting it refuses to start); migrate by moving the token to
-  `./secrets/superagent_gh_token` and setting `DSH_SUPERAGENT_GH_TOKEN_FILE` —
-  the stored login hash marker keeps an unchanged token from logging in again.
+  tokens cannot read. Without Swarm, Compose mounts the file with its host
+  owner and mode, so it must be readable by the container's user (`node`, uid
+  1000, or the uid of a `user:` override such as Unraid's `99:100`); otherwise
+  the container stops with "is missing or unreadable". Keep it `0600` and
+  `chown` it to that uid, as the quick start does. If gh cannot log in with
+  it, the container stops with a message. A rotated secret re-authenticates
+  automatically; a manual `gh auth login` is left untouched. Plain-text
+  `DSH_SUPERAGENT_GH_TOKEN` has been removed (setting it refuses to start);
+  migrate by moving the token to `./secrets/superagent_gh_token` and setting
+  `DSH_SUPERAGENT_GH_TOKEN_FILE` — the stored login hash marker keeps an
+  unchanged token from logging in again.
 - `DSH_SUPERAGENT_GITHUB_REPOSITORY`: `owner/name` of the repository to watch.
   When no checkout exists yet, the entrypoint atomically clones it into
   `/workspace/<repo>` (or reuses `/workspace` if it already has `.git`) using a
