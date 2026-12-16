@@ -119,6 +119,12 @@ right-click menu. Deletes go to
 a file, write it under `/workspace` and present it (file card), so they can
 download it. Do not tell them to "open" a path on their computer.
 
+## Images in GitHub PRs and issues
+
+Upload screenshots with `gh ... --attach <file>` (`gh pr create|edit|comment`,
+`gh issue create|comment`). `![alt](./shot.png)` in the body is rewritten to
+the uploaded URL, which works in private repos.
+
 ## Optional plugins
 
 `dshmarket` (community plugin market), `dsh-plugin-subscriptions` (use
