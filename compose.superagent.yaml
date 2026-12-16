@@ -51,18 +51,24 @@
 # to the command above with `-f compose.superagent.secrets.yaml` after this
 # overlay. Not compose.override.yaml: Compose ignores it as soon as -f is
 # given, and a plain `docker compose up` of the personal Harness would load
-# the Superagent's token into it.
+# the Superagent's token into it. Only the GitHub token is required; uncomment
+# the others for the files you created under ./secrets/ (a missing file stops
+# `docker compose up`, and DEEPSEEK_API_KEY_FILE replaces DEEPSEEK_API_KEY:
+# setting both refuses to start).
 #   services:
 #     deepseek-harness:
-#       secrets: [deepseek_api_key, superagent_gh_token]
+#       secrets:
+#         - superagent_gh_token
+#         # - deepseek_api_key
+#         # - dsh_github_client_secret
 #       environment:
-#         DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
 #         DSH_SUPERAGENT_GH_TOKEN_FILE: /run/secrets/superagent_gh_token
+#         # DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
 #         # Optional "Login with GitHub" client secret (docs/github-login.md):
 #         # DSH_GITHUB_AUTH_CLIENT_SECRET_FILE: /run/secrets/dsh_github_client_secret
 #   secrets:
-#     deepseek_api_key:    { file: ./secrets/deepseek_api_key }
 #     superagent_gh_token: { file: ./secrets/superagent_gh_token }
+#     # deepseek_api_key:    { file: ./secrets/deepseek_api_key }
 #     # dsh_github_client_secret: { file: ./secrets/dsh_github_client_secret }
 #
 # A model provider other than DeepSeek (docs/superagent.md, "Provider overlay

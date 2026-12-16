@@ -89,7 +89,18 @@ loads it into the personal Harness.
 ```bash
 cp .env.superagent.example .env.superagent && $EDITOR .env.superagent
 mkdir -p secrets && (umask 077 && cat > secrets/superagent_gh_token)  # paste PAT, then Ctrl-D
-# Create compose.superagent.secrets.yaml from the header of compose.superagent.yaml, then:
+# The smallest secrets file: the GitHub token only. The header of
+# compose.superagent.yaml shows how to add the DeepSeek key (then remove
+# DEEPSEEK_API_KEY from .env.superagent) and the sign-in client secret.
+cat > compose.superagent.secrets.yaml <<'EOF'
+services:
+  deepseek-harness:
+    secrets: [superagent_gh_token]
+    environment:
+      DSH_SUPERAGENT_GH_TOKEN_FILE: /run/secrets/superagent_gh_token
+secrets:
+  superagent_gh_token: { file: ./secrets/superagent_gh_token }
+EOF
 # Hosts WITH Landlock (add -f compose.bwrap.yaml before compose.superagent.yaml on hosts without Landlock):
 docker compose --env-file .env.superagent \
   -f compose.yaml -f compose.superagent.yaml -f compose.superagent.secrets.yaml up -d
