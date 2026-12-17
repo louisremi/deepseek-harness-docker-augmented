@@ -21,7 +21,7 @@ commits rather than a patch file, plus the changes below.
 | `engines.dsh` covers dsh 0.2.2 and 0.2.3 | Without it dsh refuses to load the plugin on the bundled dsh |
 | Panel API only for the **signed-in owner** | Stock checks Host, Origin and a header, which any client reaching the port can forge |
 | `DSH_SUPERAGENT_PUBLIC_PORT` | Docker publishes the Web server on another host port; the panel API refused every call |
-| `DSH_SUPERAGENT_TRUSTED_HOSTS` | The panel API behind a reverse proxy name (e.g. tsdproxy) |
+| `DSH_SUPERAGENT_TRUSTED_HOSTS` | The panel API behind a reverse proxy name (e.g. tsdproxy). A bare name matches only an `https://` Origin; list a plain-HTTP proxy as `http://<name>` |
 | Model catalog on dsh 0.2.3+ | Reads `ctx.modelController.catalog()` with fallback to `sessionController.modelCatalog()` so model suggestions work on 0.2.3+ |
 | Declarative first-start seeding (`./seed`) & default workspace | Seeds `orchestrator.sqlite` from env vars and/or a YAML/JSON seed file, and registers the repo directory once in `workspaceRegistry` |
 | Pinned `login:id` GitHub allowed accounts | Pins allowed GitHub senders to their numeric account ID so a renamed or re-registered login cannot inherit access |

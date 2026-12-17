@@ -802,6 +802,8 @@ if [[ "${variant}" == superagent ]]; then
   [[ "${code}" == 200 ]] || fail "superagent: signed-in GET state through a DSH_SUPERAGENT_TRUSTED_HOSTS name returned ${code}, expected 200"
   code="$(proxied_status superagent.smoke.test)"
   [[ "${code}" == 401 ]] || fail "superagent: GET state through a trusted name without a session returned ${code}, expected 401"
+  code="$(proxied_status superagent.smoke.test --cookie "${proxy_trusted}" --header 'Origin: http://superagent.smoke.test')"
+  [[ "${code}" == 403 ]] || fail "superagent: GET state through a bare trusted name with an http:// Origin returned ${code}, expected 403 (a bare name is HTTPS-only)"
   code="$(proxied_status superagent.smoke.test --cookie "${proxy_trusted}" --header 'Origin: https://evil.example')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state through a trusted name with a foreign Origin returned ${code}, expected 403"
   code="$(proxied_status other.smoke.test --cookie "${proxy_other}" --header 'Origin: https://other.smoke.test')"
@@ -809,7 +811,7 @@ if [[ "${variant}" == superagent ]]; then
   code="$(proxied_status evil.example --cookie "${proxy_trusted}")"
   [[ "${code}" == 403 ]] || fail "superagent: GET state with an undeclared Host returned ${code}, expected 403"
   docker stop --time 60 "${proxied}" >/dev/null
-  pass "superagent API behind a proxy: 200 on a DSH_SUPERAGENT_TRUSTED_HOSTS name, 401 without a session; 403 for a foreign Origin, an untrusted or an undeclared Host"
+  pass "superagent API behind a proxy: 200 on a DSH_SUPERAGENT_TRUSTED_HOSTS name, 401 without a session; 403 for an http:// Origin on a bare name, a foreign Origin, an untrusted or an undeclared Host"
 
   # Fail closed: a home where the defaults cannot be written (here state/ is
   # read-only) must stop the container, not start the plugin unpaused. Uses a
@@ -1486,7 +1488,9 @@ pass "dsh-oidc-login configured: all entries active, / is dsh's sign-in (401), p
 # (DSH_OIDC_CLIENT_SECRET_FILE, as compose.pocket-id.yaml does).
 # Superagent variant: the OIDC session must also be an owner for the panel API
 # on a reverse-proxy name (DSH_SUPERAGENT_TRUSTED_HOSTS), with a bad Origin or
-# Host refused. Pocket ID itself is passkey-only (WebAuthn) and is not driven.
+# Host refused. This public URL is plain HTTP, so the panel host is listed with
+# http:// (a bare host matches only an https:// Origin). Pocket ID itself is
+# passkey-only (WebAuthn) and is not driven.
 oidc_live="dsh-augmented-smoke-oidc-live-${suffix}"
 oidc_provider_port=39999
 oidc_secret_file="$(make_tmp dsh-augmented-smoke-oidc-secret)"
@@ -1497,7 +1501,7 @@ port="$(start "${oidc_live}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,u
   --volume "${oidc_secret_file}:/run/secrets/dsh_oidc_client_secret:ro" \
   --env DSH_OIDC_ISSUER="http://127.0.0.1:${oidc_provider_port}" --env DSH_OIDC_CLIENT_ID=dsh \
   --env DSH_OIDC_CLIENT_SECRET_FILE=/run/secrets/dsh_oidc_client_secret --env DSH_OIDC_PUBLIC_URL=http://dsh.smoke.test \
-  --env DSH_OIDC_ALLOWED_EMAILS=owner@example.com --env DSH_SUPERAGENT_TRUSTED_HOSTS=dsh.smoke.test \
+  --env DSH_OIDC_ALLOWED_EMAILS=owner@example.com --env DSH_SUPERAGENT_TRUSTED_HOSTS=http://dsh.smoke.test \
   -- --trusted-host dsh.smoke.test)"
 wait_ready "${oidc_live}" "${port}"
 [[ "${variant}" != superagent ]] || superagent_ready "${oidc_live}" "${port}"
