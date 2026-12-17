@@ -10,10 +10,11 @@
 #   VARIANT=ungoogled  <X-rN>-ungoogled.<U>  -> <X-rN>-ungoogled.<U>-augmented.<N> (:ungoogled)
 #   VARIANT=superagent <X-rN>-bwrap.<B>      -> <X-rN>-bwrap.<B>-superagent-augmented.<N> (:superagent)
 #
-# superagent is the bwrap variant plus our fork of the DSH Super Agent
-# prototype (louisremi/dsh-superagent-prototype, branch `augmented`), built
-# from a pinned, checksummed commit and seeded enabled in the `web` profile
-# with processing paused and every Source off (docs/superagent.md).
+# superagent is the bwrap variant with Chromium, chromium-docker and the desktop
+# stack (Xvfb/noVNC) removed, plus our fork of the DSH Super Agent prototype
+# (louisremi/dsh-superagent-prototype, branch `augmented`), built from a pinned,
+# checksummed commit and seeded enabled in the `web` profile with processing
+# paused and every Source off (docs/superagent.md).
 #
 # Upstream's -market variant is deliberately not derived: dshmarket ships here
 # as a (disabled) profile plugin instead. On top of each base we add only:
@@ -29,7 +30,8 @@
 #   5. BASH_ENV, giving the agent's shell a persistent per-project TMPDIR
 #      (scripts/augmented-bash-env);
 #   6. VARIANT=superagent only: our dsh-superagent fork, built in the
-#      superagent-build stage below and seeded enabled and paused, plus git-lfs.
+#      superagent-build stage below and seeded enabled and paused, plus git-lfs,
+#      with Chromium, chromium-docker and the desktop stack (Xvfb/noVNC) removed.
 # Everything is pinned and kept current by Renovate (renovate.json5). Read the
 # repository's AGENTS.md before editing this file.
 
@@ -396,7 +398,9 @@ ARG DSH_MODULES=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deeps
 # bwrap and superagent variants (both FROM the -bwrap.N base): a non-setuid
 # bwrap the runtime user can execute (the runtime keeps no-new-privileges;
 # compose.bwrap.yaml has the security_opt values).
-# Every variant: CHROMIUM_FLAVOR matches (catches a swapped base pin).
+# Every variant: the base's CHROMIUM_FLAVOR matches (catches a swapped base pin;
+# superagent is built FROM BASE_BWRAP, which ships debian Chromium before the
+# superagent step below strips Chromium and the desktop stack).
 # Every variant: upstream ships gh and glab in /usr/local/bin (we no longer
 # install them; README "Developer tools" lists them with a *).
 # Every variant: upstream bundles @louisremi/dsh-always-on (its bundle patch is
@@ -433,13 +437,17 @@ RUN set -eux; \
       || { echo "PATCH GUARD: the base's dsh-always-on bundle patch no longer reads DSH_ALWAYS_ON; our DSH_ALWAYS_ON=1 would not switch it on" >&2; exit 1; }; \
     want_flavor=debian; [ "${VARIANT}" != ungoogled ] || want_flavor=ungoogled; \
     test "${CHROMIUM_FLAVOR:-}" = "${want_flavor}" \
-      || { echo "PATCH GUARD: VARIANT=${VARIANT} expects CHROMIUM_FLAVOR=${want_flavor}, base has '${CHROMIUM_FLAVOR:-}'" >&2; exit 1; }
+      || { echo "PATCH GUARD: VARIANT=${VARIANT} expects base CHROMIUM_FLAVOR=${want_flavor}, base has '${CHROMIUM_FLAVOR:-}'" >&2; exit 1; }
 
-# ---------- Superagent: the plugin and what its Executors need ----------------
+# ---------- Superagent: strip Chromium/desktop, add the plugin & git-lfs ------
 # VARIANT=superagent only (the other variants copy nothing and assert so).
 # Placed before the seed profile (which links /opt/dsh-superagent) and before
 # the independent tool copies below, so a fork bump never invalidates apt,
 # release binaries, npm CLIs, or the Python venv.
+# Chromium, chromium-docker and the Xvfb/noVNC desktop stack are removed here:
+# superagent Executors read untrusted issues/PRs, so a --no-sandbox browser
+# binary must not be launchable inside the agent container (issue #310; browsing
+# comes from an optional isolated sidecar, docs/superagent.md).
 # git-lfs: the worker git configuration the plugin writes declares the LFS
 # filters (required), so a repository using LFS needs the binary.
 COPY --from=superagent --chown=root:root /out/ /
@@ -454,6 +462,19 @@ RUN set -eux; \
       fi; \
       exit 0; \
     fi; \
+    apt-get purge --yes --auto-remove \
+      chromium chromium-common \
+      novnc openbox websockify x11-utils x11vnc xterm xvfb; \
+    rm -rf \
+      /usr/local/bin/chromium-docker \
+      /usr/local/bin/chrome \
+      /usr/local/bin/google-chrome \
+      /usr/local/bin/google-chrome-stable \
+      /usr/share/novnc; \
+    for b in chromium chromium-docker chrome google-chrome google-chrome-stable Xvfb x11vnc websockify openbox; do \
+      ! command -v "${b}" >/dev/null || { echo "SUPERAGENT GUARD: ${b} still present in superagent image" >&2; exit 1; }; \
+    done; \
+    test ! -e /usr/share/novnc || { echo "SUPERAGENT GUARD: /usr/share/novnc still present in superagent image" >&2; exit 1; }; \
     apt-get update; \
     apt-get install --yes --no-install-recommends git-lfs; \
     rm -rf /var/lib/apt/lists/*; \
@@ -528,10 +549,27 @@ COPY scripts/augmented-entrypoint /usr/local/bin/augmented-entrypoint
 
 # ---------- Model-facing instructions ---------------------------------------
 # dsh loads $DSH_HOME/AGENTS.md (the user's own) and then $DSH_AGENTS_HOME/AGENTS.md
-# as user-global instructions for every session. A read-only directory in the
-# image keeps the file in step with the image (a copy into mutable user memory
-# would go stale). Override DSH_AGENTS_HOME to use another directory.
-COPY agents/ /opt/deepseek-harness-augmented/agents/
+# as user-global instructions for every session. Read-only directories in the
+# image keep the file in step with the image (a copy into mutable user memory
+# would go stale). Desktop variants bake both the desktop copy (default) and
+# a headless copy (used when DSH_DESKTOP_ENABLED=0); superagent bakes only the
+# headless copy (no local browser/noVNC). augmented-entrypoint switches to the
+# headless copy when DSH_DESKTOP_ENABLED=0, and appends a sidecar Browser
+# section when DSH_BROWSER_CDP_URL is set. Override DSH_AGENTS_HOME to use
+# another directory.
+COPY agents/ /tmp/agents-src/
+COPY scripts/augmented-render-agents.mjs /usr/local/lib/deepseek-harness-augmented/augmented-render-agents.mjs
+RUN set -eux; \
+    render=/usr/local/lib/deepseek-harness-augmented/augmented-render-agents.mjs; \
+    if [ "${VARIANT}" = superagent ]; then \
+      node "${render}" /tmp/agents-src/AGENTS.md /opt/deepseek-harness-augmented/agents/AGENTS.md --headless; \
+    else \
+      node "${render}" /tmp/agents-src/AGENTS.md /opt/deepseek-harness-augmented/agents/AGENTS.md --desktop; \
+      node "${render}" /tmp/agents-src/AGENTS.md /opt/deepseek-harness-augmented/agents-headless/AGENTS.md --headless; \
+      chmod 0644 /opt/deepseek-harness-augmented/agents-headless/AGENTS.md; \
+    fi; \
+    chmod 0644 /opt/deepseek-harness-augmented/agents/AGENTS.md; \
+    rm -rf /tmp/agents-src
 
 # ---------- Persistent per-project TMPDIR -----------------------------------
 # bash sources $BASH_ENV before every dsh tool call; the script points TMPDIR
@@ -594,6 +632,15 @@ FROM augmented AS labels-default
 FROM augmented AS labels-bwrap
 FROM augmented AS labels-ungoogled
 FROM augmented AS labels-superagent
+# Chromium, chromium-docker and the desktop stack were removed above: disable
+# the desktop stack by default and clear the base's dead browser env pointers.
+ENV DSH_DESKTOP_ENABLED=0 \
+    CHROMIUM_FLAVOR=none \
+    CHROME_BIN= \
+    CHROME_PATH= \
+    BROWSER= \
+    PUPPETEER_EXECUTABLE_PATH= \
+    DISPLAY=
 ARG SUPERAGENT_REVISION
 ARG SUPERAGENT_SHA256
 LABEL io.github.louisremi.deepseek-harness-augmented.superagent.source="https://github.com/louisremi/dsh-superagent-prototype" \

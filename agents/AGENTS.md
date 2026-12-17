@@ -19,7 +19,7 @@ pre-installed.
 - `apt-get`, `sudo`, `npm install -g` and `pip install` into system or
   `/opt` paths all fail. See "Installing more" below.
 - The user reaches you only through the browser. They cannot see this
-  machine's screen or files, except through the Web UI and the noVNC desktop.
+  machine's screen or files, except through the Web UI<!-- desktop --> and the noVNC desktop<!-- /desktop -->.
 
 ## Pre-installed command-line tools
 
@@ -80,6 +80,7 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 - Everything you install lives in `/workspace`: keep the project's
   `.gitignore` up to date (`node_modules/`, `.venv/`).
 
+<!-- desktop -->
 ## Browser
 
 - A persistent Chromium runs on a virtual display and is shared with the
@@ -93,6 +94,8 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
   `/usr/local/bin/chromium-docker`. Do not run `playwright install`: browser
   downloads are disabled and not needed.
 - For one-off screenshots or PDFs: `chromium-docker --headless=new --screenshot=out.png <url>`.
+
+<!-- /desktop -->
 
 ## Sharing files with the user
 

@@ -146,7 +146,7 @@ _npm CLIs_ (`/opt/devtools/npm`, pinned by lockfile):
 | `nodemon` | Auto-restarting dev server |
 | `concurrently` | Run multiple scripts in parallel |
 | `dotenv` | Load env vars from `.env` files |
-| `playwright` | Browser automation, Node and Python; uses upstream's Chromium |
+| `playwright` | Browser automation, Node and Python; uses upstream's Chromium (or a browser sidecar on `superagent`) |
 
 _Python libraries_ (venv at `/opt/devtools/venv`; it is the `python`/`pip`
 on PATH, while `python3` stays upstream's bare interpreter):
@@ -180,7 +180,9 @@ repository (or Feishu chats), decides which requests become work under a
 Policy you write, and runs an agent session per ticket. We build
 [our fork](https://github.com/louisremi/dsh-superagent-prototype) (branch
 `augmented`) with container fixes, owner-only access to its panel, and
-declarative setup. It starts **paused, with every source off**, and can be
+declarative setup, and remove Chromium, `chromium-docker` and the Xvfb/noVNC
+desktop stack (use an isolated browser sidecar if Executors need a browser).
+It starts **paused, with every source off**, and can be
 configured entirely from Docker Compose, in its own project and volumes, apart
 from your personal Harness. Setup, hardening and threat model:
 [docs/superagent.md](docs/superagent.md).

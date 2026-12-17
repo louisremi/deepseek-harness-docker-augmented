@@ -19,6 +19,8 @@ set -eu
 
 seed=/opt/deepseek-harness-augmented/seed
 plugins=/opt/deepseek-harness-augmented/dsh-plugins.json
+agents_default=/opt/deepseek-harness-augmented/agents
+agents_headless=/opt/deepseek-harness-augmented/agents-headless
 superagent_defaults=/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
 superagent_seed_cli=/opt/dsh-superagent/lib/seed.js
 home="${DSH_HOME:-/home/node/.dsh}"
@@ -181,6 +183,64 @@ if [ -e "${superagent_defaults}" ] && [ -e "${profile}/package.json" ] && ! supe
 fi
 
 if ! is_info_cmd "$@"; then
+  # Superagent removes Chromium, chromium-docker and the Xvfb/noVNC desktop
+  # stack, so DSH_DESKTOP_ENABLED cannot be switched on; force 0 when unset so
+  # upstream's entrypoint never defaults to 1.
+  if [ -e "${superagent_defaults}" ]; then
+    if [ "${DSH_DESKTOP_ENABLED:-0}" != 0 ]; then
+      echo "augmented: refusing to start: DSH_DESKTOP_ENABLED=${DSH_DESKTOP_ENABLED} is not supported on the superagent image (Chromium and the desktop stack are removed; use an isolated browser sidecar instead, see docs/superagent.md)" >&2
+      exit 1
+    fi
+    DSH_DESKTOP_ENABLED=0
+    export DSH_DESKTOP_ENABLED
+  fi
+
+  # Model-facing AGENTS.md: keep the image's default when desktop is on, or if
+  # the user overrode DSH_AGENTS_HOME. When DSH_DESKTOP_ENABLED=0, serve the
+  # headless copy (no local Chromium/noVNC section), and append a sidecar
+  # Browser section only when DSH_BROWSER_CDP_URL is configured.
+  if [ "${DSH_DESKTOP_ENABLED:-1}" = 0 ] && [ "${DSH_AGENTS_HOME:-}" = "${agents_default}" ]; then
+    agents_base=""
+    if [ -f "${agents_headless}/AGENTS.md" ]; then
+      agents_base="${agents_headless}"
+    elif [ -f "${agents_default}/AGENTS.md" ]; then
+      agents_base="${agents_default}"
+    fi
+    if [ -n "${agents_base}" ]; then
+      if [ -n "${DSH_BROWSER_CDP_URL:-}" ]; then
+        if ! node -e '
+          const raw = process.env.DSH_BROWSER_CDP_URL || ""
+          if (/[\s\x00-\x1f\x7f`"\x27<>]/.test(raw)) process.exit(1)
+          let u
+          try { u = new URL(raw) } catch { process.exit(1) }
+          if (!["http:", "https:", "ws:", "wss:"].includes(u.protocol) || !u.hostname) process.exit(1)
+        '; then
+          echo "augmented: invalid DSH_BROWSER_CDP_URL (expected a single-line http/https/ws/wss URL without whitespace or quotes)" >&2
+          exit 1
+        fi
+        agents_runtime="$(mktemp -d /tmp/dsh-augmented-agents.XXXXXX)"
+        chmod 0700 "${agents_runtime}"
+        {
+          cat "${agents_base}/AGENTS.md"
+          printf '\n## Browser\n\n'
+          printf '%s\n' "- An isolated browser sidecar is available over the Chrome DevTools Protocol"
+          printf '%s\n' "  at \`${DSH_BROWSER_CDP_URL}\`. There is no local browser or noVNC desktop in this"
+          printf '%s\n' "  container."
+          printf '%s\n' "- Connect from Node or Python Playwright with"
+          printf '%s\n' "  \`connectOverCDP(\"${DSH_BROWSER_CDP_URL}\")\`."
+        } > "${agents_runtime}/AGENTS.md"
+        chmod 0444 "${agents_runtime}/AGENTS.md"
+        chmod 0500 "${agents_runtime}"
+        DSH_AGENTS_HOME="${agents_runtime}"
+        export DSH_AGENTS_HOME
+      elif [ "${agents_base}" != "${agents_default}" ]; then
+        DSH_AGENTS_HOME="${agents_base}"
+        export DSH_AGENTS_HOME
+      fi
+    fi
+    unset agents_base agents_runtime
+  fi
+
   # Optional Docker secret for DEEPSEEK_API_KEY (all variants). dsh's
   # credentials-local resolves $DSH_HOME/.credentials.yaml first and falls back
   # to process.env, so UI-saved keys still take precedence and secret rotation

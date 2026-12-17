@@ -170,6 +170,22 @@ case "${base_variant}" in
       test -f /workspace/bwrap-ok
     ' || fail "bubblewrap cannot create the dsh-sandbox-local profile under production hardening"
     pass "bubblewrap (from upstream): read-only and workspace-write profiles work unprivileged"
+    if [[ "${variant}" == superagent ]]; then
+      run '
+        test "${DSH_DESKTOP_ENABLED:-}" = 0
+        test "${CHROMIUM_FLAVOR:-}" = none
+        test -z "${CHROME_BIN:-}" && test -z "${CHROME_PATH:-}" && test -z "${BROWSER:-}" \
+          && test -z "${PUPPETEER_EXECUTABLE_PATH:-}" && test -z "${DISPLAY:-}"
+        for b in chromium chromium-docker chrome google-chrome google-chrome-stable Xvfb x11vnc websockify openbox; do
+          if command -v "$b" >/dev/null; then echo "unexpected browser/desktop binary: $b" >&2; exit 1; fi
+        done
+        test ! -e /usr/share/novnc
+      ' || fail "superagent image still contains Chromium/desktop binaries or env pointers"
+      pass "superagent: Chromium, chromium-docker and Xvfb/noVNC removed; DSH_DESKTOP_ENABLED=0, CHROMIUM_FLAVOR=none"
+    else
+      run 'test "${CHROMIUM_FLAVOR}" = debian && chromium-docker --version' >/dev/null || fail "Debian Chromium missing (bwrap variant)"
+      pass "Debian Chromium flavor (bwrap variant)"
+    fi
     ;;
   ungoogled)
     run 'test "${CHROMIUM_FLAVOR}" = ungoogled && test -x /opt/ungoogled-chromium/chrome && chromium-docker --version' >/dev/null \
@@ -304,14 +320,35 @@ for line in open("/opt/devtools/python/requirements.txt"):
 pass "python (= venv): pip check clean, all libraries import at pinned versions"
 
 run 'test -s /opt/devtools/MANIFEST.txt && grep -qx "variant='"${variant}"'" /opt/devtools/MANIFEST.txt' || fail "MANIFEST.txt"
+if [[ "${variant}" == superagent ]]; then
+  run 'grep -qx "chromium-flavor=none" /opt/devtools/MANIFEST.txt' || fail "MANIFEST.txt does not record chromium-flavor=none for superagent"
+fi
 pass "MANIFEST.txt present"
 
 # --- 5. model-facing instructions -------------------------------------------
 run 'test "${DSH_AGENTS_HOME}" = /opt/deepseek-harness-augmented/agents && test -s "${DSH_AGENTS_HOME}/AGENTS.md" && ! test -w "${DSH_AGENTS_HOME}/AGENTS.md"' \
   || fail "DSH_AGENTS_HOME/AGENTS.md missing or writable"
-cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents/AGENTS.md) "${root}/agents/AGENTS.md" \
-  || fail "baked AGENTS.md differs from agents/AGENTS.md"
-pass "agents/AGENTS.md baked at \$DSH_AGENTS_HOME, read-only"
+expected_agents_desktop="$(make_tmp dsh-augmented-smoke-agents-desktop)"
+expected_agents_headless="$(make_tmp dsh-augmented-smoke-agents-headless)"
+node "${root}/scripts/augmented-render-agents.mjs" "${root}/agents/AGENTS.md" "${expected_agents_desktop}" --desktop \
+  || fail "could not render expected desktop AGENTS.md"
+node "${root}/scripts/augmented-render-agents.mjs" "${root}/agents/AGENTS.md" "${expected_agents_headless}" --headless \
+  || fail "could not render expected headless AGENTS.md"
+if [[ "${variant}" == superagent ]]; then
+  cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents/AGENTS.md) "${expected_agents_headless}" \
+    || fail "superagent baked AGENTS.md differs from rendered headless agents/AGENTS.md"
+  run '! test -e /opt/deepseek-harness-augmented/agents-headless' \
+    || fail "superagent image should not carry a redundant agents-headless directory"
+  pass "agents/AGENTS.md baked headless at \$DSH_AGENTS_HOME (no Browser/noVNC section), read-only"
+else
+  cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents/AGENTS.md) "${expected_agents_desktop}" \
+    || fail "baked AGENTS.md differs from rendered desktop agents/AGENTS.md"
+  run 'test -s /opt/deepseek-harness-augmented/agents-headless/AGENTS.md && ! test -w /opt/deepseek-harness-augmented/agents-headless/AGENTS.md' \
+    || fail "agents-headless/AGENTS.md missing or writable"
+  cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents-headless/AGENTS.md) "${expected_agents_headless}" \
+    || fail "baked agents-headless/AGENTS.md differs from rendered headless agents/AGENTS.md"
+  pass "agents/AGENTS.md baked (desktop + headless copies), read-only"
+fi
 
 # --- 6. per-project TMPDIR via BASH_ENV ---------------------------------------
 # dsh runs every tool call as `bash -c` (inside bwrap on the bwrap variant,
@@ -581,24 +618,42 @@ pass "dsh web: authenticated GET / returns 200"
 
 # Desktop stack (compose.yaml healthcheck: noVNC :6080 and Chromium CDP :9222)
 # and Playwright connectOverCDP under production hardening (read-only rootfs,
-# noexec /tmp).
-desktop_ok=0
-for _ in $(seq 1 30); do
-  if in_container "${main}" 'node -e "Promise.all([fetch(\"http://127.0.0.1:6080/vnc.html\"), fetch(\"http://127.0.0.1:9222/json/version\")]).then(([d, c]) => process.exit(d.ok && c.ok ? 0 : 1)).catch(() => process.exit(1))"' 2>/dev/null; then
-    desktop_ok=1; break
-  fi
-  sleep 1
-done
-(( desktop_ok == 1 )) || fail "desktop stack (noVNC :6080 / Chromium CDP :9222) did not become ready within 30s"
-in_container "${main}" 'NODE_PATH=/opt/devtools/npm/node_modules node -e "
-  (async () => {
-    const { chromium } = require(\"playwright\");
-    const browser = await chromium.connectOverCDP(\"http://127.0.0.1:9222\");
-    if (!browser.version()) process.exit(1);
-    await browser.close();
-  })().catch((e) => { console.error(e); process.exit(1); });
-"' || fail "Playwright connectOverCDP to http://127.0.0.1:9222 failed under production hardening"
-pass "desktop stack (noVNC :6080, Chromium CDP :9222) ready and Playwright connectOverCDP works"
+# noexec /tmp). The superagent variant strips Chromium and desktop completely,
+# so neither port may listen and DSH_DESKTOP_ENABLED=1 must refuse to start.
+if [[ "${variant}" == superagent ]]; then
+  in_container "${main}" 'node -e "
+    Promise.all([
+      fetch(\"http://127.0.0.1:6080/\").then(() => true, () => false),
+      fetch(\"http://127.0.0.1:9222/json/version\").then(() => true, () => false),
+    ]).then(([d, c]) => process.exit(d || c ? 1 : 0))
+  "' || fail "superagent: unexpected listener on :6080 or :9222"
+  sa_desktop_fail="dsh-augmented-smoke-sa-desktop-${suffix}"; containers+=("${sa_desktop_fail}")
+  docker run --name "${sa_desktop_fail}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_DESKTOP_ENABLED=1 "${image}" true >/dev/null 2>&1 \
+    && fail "superagent: container started despite DSH_DESKTOP_ENABLED=1"
+  logged "${sa_desktop_fail}" -qF 'DSH_DESKTOP_ENABLED=1 is not supported on the superagent image' \
+    || { logs "${sa_desktop_fail}" >&2; fail "superagent: no refusal message for DSH_DESKTOP_ENABLED=1"; }
+  pass "superagent: no noVNC (:6080) or CDP (:9222) listeners; DSH_DESKTOP_ENABLED=1 refuses to start"
+else
+  desktop_ok=0
+  for _ in $(seq 1 30); do
+    if in_container "${main}" 'node -e "Promise.all([fetch(\"http://127.0.0.1:6080/vnc.html\"), fetch(\"http://127.0.0.1:9222/json/version\")]).then(([d, c]) => process.exit(d.ok && c.ok ? 0 : 1)).catch(() => process.exit(1))"' 2>/dev/null; then
+      desktop_ok=1; break
+    fi
+    sleep 1
+  done
+  (( desktop_ok == 1 )) || fail "desktop stack (noVNC :6080 / Chromium CDP :9222) did not become ready within 30s"
+  in_container "${main}" 'NODE_PATH=/opt/devtools/npm/node_modules node -e "
+    (async () => {
+      const { chromium } = require(\"playwright\");
+      const browser = await chromium.connectOverCDP(\"http://127.0.0.1:9222\");
+      if (!browser.version()) process.exit(1);
+      await browser.close();
+    })().catch((e) => { console.error(e); process.exit(1); });
+  "' || fail "Playwright connectOverCDP to http://127.0.0.1:9222 failed under production hardening"
+  pass "desktop stack (noVNC :6080, Chromium CDP :9222) ready and Playwright connectOverCDP works"
+fi
 
 # The cross-site page-load patch (Dockerfile; docs/remote-browser.md). A top-level page
 # load from another site (PWA launch, link from another site) reaches the app;
@@ -1403,7 +1458,72 @@ empty="dsh-augmented-smoke-empty-${suffix}"
 port="$(start "${empty}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 --env DSH_DESKTOP_ENABLED=0)"
 wait_ready "${empty}" "${port}"
 logged "${empty}" -q 'augmented: seeded' || fail "entrypoint did not seed an empty (non-volume) Harness home"
-pass "empty bind-mount-like Harness home gets seeded"
+want_headless_agents="$([[ "${variant}" == superagent ]] && echo /opt/deepseek-harness-augmented/agents || echo /opt/deepseek-harness-augmented/agents-headless)"
+in_container "${empty}" "
+  found=0
+  for f in /proc/[0-9]*/environ; do
+    [ -r \"\$f\" ] || continue
+    if tr '\\0' '\\n' < \"\$f\" | grep -qx 'DSH_AGENTS_HOME=${want_headless_agents}'; then
+      found=1
+      break
+    fi
+  done
+  test \"\$found\" = 1
+" || fail "DSH_DESKTOP_ENABLED=0 did not point DSH_AGENTS_HOME at ${want_headless_agents}"
+docker stop --time 60 "${empty}" >/dev/null
+pass "empty bind-mount-like Harness home gets seeded; DSH_DESKTOP_ENABLED=0 serves headless AGENTS.md"
+
+# Browser sidecar CDP URL: when DSH_DESKTOP_ENABLED=0 and DSH_BROWSER_CDP_URL
+# is set, augmented-entrypoint generates a read-only AGENTS.md advertising that
+# CDP URL (and no local browser/noVNC). Malformed URLs fail closed, and an
+# explicit user DSH_AGENTS_HOME override is never replaced.
+cdp_c="dsh-augmented-smoke-cdp-${suffix}"
+cdp_url="ws://browser:8787/devtools/browser"
+cdp_port="$(start "${cdp_c}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_DESKTOP_ENABLED=0 --env DSH_BROWSER_CDP_URL="${cdp_url}")"
+wait_ready "${cdp_c}" "${cdp_port}"
+in_container "${cdp_c}" '
+  agents_dir=""
+  for f in /proc/[0-9]*/environ; do
+    [ -r "$f" ] || continue
+    val="$(tr "\0" "\n" < "$f" | sed -n "s/^DSH_AGENTS_HOME=//p" | head -n1)"
+    case "${val}" in /tmp/dsh-augmented-agents.*) agents_dir="${val}"; break ;; esac
+  done
+  test -n "${agents_dir}"
+  test -f "${agents_dir}/AGENTS.md"
+  test "$(stat -c %a "${agents_dir}/AGENTS.md")" = 444
+  grep -qF "connectOverCDP(\"'"${cdp_url}"'\")" "${agents_dir}/AGENTS.md"
+  ! grep -qF "chromium-docker" "${agents_dir}/AGENTS.md"
+  ! grep -qF "noVNC desktop" "${agents_dir}/AGENTS.md"
+  ! grep -qF "127.0.0.1:9222" "${agents_dir}/AGENTS.md"
+' || fail "DSH_BROWSER_CDP_URL did not generate read-only sidecar AGENTS.md for dsh"
+docker stop --time 60 "${cdp_c}" >/dev/null
+cdp_bad="dsh-augmented-smoke-cdp-bad-${suffix}"; containers+=("${cdp_bad}")
+docker run --name "${cdp_bad}" "${hardening[@]}" --shm-size 1g \
+  --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_DESKTOP_ENABLED=0 --env DSH_BROWSER_CDP_URL='ftp://bad.example' \
+  "${image}" true >/dev/null 2>&1 \
+  && fail "container started despite invalid DSH_BROWSER_CDP_URL"
+logged "${cdp_bad}" -qF 'augmented: invalid DSH_BROWSER_CDP_URL' \
+  || { logs "${cdp_bad}" >&2; fail "no 'invalid DSH_BROWSER_CDP_URL' message"; }
+cdp_custom="dsh-augmented-smoke-cdp-custom-${suffix}"
+cdp_custom_port="$(start "${cdp_custom}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_DESKTOP_ENABLED=0 --env DSH_BROWSER_CDP_URL="${cdp_url}" \
+  --env DSH_AGENTS_HOME=/workspace/custom-agents)"
+wait_ready "${cdp_custom}" "${cdp_custom_port}"
+in_container "${cdp_custom}" '
+  found=0
+  for f in /proc/[0-9]*/environ; do
+    [ -r "$f" ] || continue
+    if tr "\0" "\n" < "$f" | grep -qx "DSH_AGENTS_HOME=/workspace/custom-agents"; then
+      found=1
+      break
+    fi
+  done
+  test "$found" = 1
+' || fail "custom DSH_AGENTS_HOME was overwritten by DSH_BROWSER_CDP_URL"
+docker stop --time 60 "${cdp_custom}" >/dev/null
+pass "DSH_BROWSER_CDP_URL: generates read-only sidecar AGENTS.md, rejects invalid URLs, respects custom DSH_AGENTS_HOME"
 
 # A relocated Harness home (docs/install.md: DSH_HOME on a volume of your own, e.g.
 # for another uid): the seed still boots there, and later `dsh plugin`

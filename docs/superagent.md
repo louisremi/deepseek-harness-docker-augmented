@@ -2,7 +2,8 @@
 
 `superagent` is the **bwrap** variant (everything the other images add, plus
 what that variant needs: see
-[Hosts without Landlock](install.md#hosts-without-landlock)) with the
+[Hosts without Landlock](install.md#hosts-without-landlock)) with **Chromium,
+`chromium-docker` and the Xvfb/noVNC desktop stack removed** and the
 [DSH Super Agent prototype](https://github.com/deepseek-ai/dsh-superagent-prototype)
 pre-installed and enabled. That is a research prototype, not an official
 DeepSeek product: an orchestrator that watches a GitHub repository (or Feishu
@@ -40,6 +41,10 @@ updates are reviewed in the fork, not in this repository. The
 build fails if dsh's own compatibility check would refuse the plugin. Renovate
 follows the fork's `augmented` branch and refreshes the checksum
 (`python3 scripts/refresh-checksums.py --tool dsh-superagent`). The image
+strips Chromium, `chromium-docker`, Xvfb, noVNC and their X11 desktop packages
+(`DSH_DESKTOP_ENABLED=0`, `CHROMIUM_FLAVOR=none`) so a prompt-injected Executor
+cannot launch a `--no-sandbox` browser inside the agent container, and bakes the
+headless copy of `agents/AGENTS.md` (with no local Browser/noVNC section). It
 also adds `git-lfs`: the worker git configuration the plugin writes declares
 the LFS filters.
 
@@ -208,9 +213,11 @@ DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
 ## What the overlay sets
 
 [compose.superagent.yaml](../compose.superagent.yaml) selects the `superagent`
-tag, switches off the desktop/noVNC/Chromium CDP stack by default
-(`DSH_DESKTOP_ENABLED=0`, web-only healthcheck, no port `6080`), bounds CPU and
-memory (`DSH_SUPERAGENT_CPUS=2`, `DSH_SUPERAGENT_MEM_LIMIT=4g`), and sets
+tag, keeps `DSH_DESKTOP_ENABLED=0` with a web-only healthcheck and no port
+`6080` (the `superagent` image removes Chromium and the desktop stack entirely
+and refuses `DSH_DESKTOP_ENABLED=1`), passes through an optional
+`DSH_BROWSER_CDP_URL` for a browser sidecar (below), bounds CPU and memory
+(`DSH_SUPERAGENT_CPUS=2`, `DSH_SUPERAGENT_MEM_LIMIT=4g`), and sets
 `DSH_SUPERAGENT_PUBLIC_PORT` to `DSH_PORT`; set `DSH_SUPERAGENT_TRUSTED_HOSTS`
 (and `--trusted-host`, see [Behind a reverse proxy](install.md#behind-a-reverse-proxy))
 for a proxy name. It is a **separate project with its own volumes**: the overlay
@@ -236,8 +243,13 @@ a single-repository, disposable blast radius:
   `superagent` image works without `compose.bwrap.yaml`; keeping Docker's
   default seccomp, AppArmor and `/proc` masking closes the user-namespace
   kernel attack surface.
-- **Keep `DSH_DESKTOP_ENABLED=0`.** Leaves unauthenticated Chromium CDP
-  (`:9222`) and noVNC (`:6080`) stopped.
+- **No local browser in the agent container.** Chromium, `chromium-docker` and
+  the Xvfb/noVNC desktop stack are removed from the `superagent` image
+  (`DSH_DESKTOP_ENABLED=0`; setting `DSH_DESKTOP_ENABLED=1` refuses to start).
+  Because the container drops all capabilities and sets `no-new-privileges`, a
+  local Chromium has to run `--no-sandbox`, meaning a renderer exploit would
+  land directly inside the agent container next to its secrets and workspace.
+  If Executors need a browser, attach an isolated browser sidecar instead (below).
 - **Use a dedicated, least-privilege GitHub account/token** scoped strictly to
   the single target repository (no org/admin/workflow scopes), with branch
   protection and required human review on `main`.
@@ -274,3 +286,168 @@ first: every session that can run `docker` gets root over the workspace. The
 guide is [docs/sysbox-docker.md](sysbox-docker.md): prerequisites (Sysbox
 CE ≥ v0.7.1, Linux ≥ 5.19, `ext4`/`xfs`), Unraid, verification, resource
 limits.
+
+## Browsing through an isolated sidecar
+
+Because the `superagent` image has no Chromium, `chromium-docker`, or Xvfb/noVNC
+desktop, **Playwright and browser tests inside a project cannot launch a local
+browser out of the box**. Executors that need to render pages, take PR
+screenshots, or run browser tests must either connect to an isolated browser
+sidecar over Chrome DevTools Protocol (`connectOverCDP`) or manage their own
+browser binary (note that the image sets `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`
+and `PLAYWRIGHT_BROWSERS_PATH=0`, and strips Chromium's shared X11/GTK
+libraries from the rootfs).
+
+When you configure `DSH_BROWSER_CDP_URL` (e.g.
+`ws://browser:8787/devtools/browser`), the entrypoint generates a read-only
+model-facing `AGENTS.md` that advertises only that CDP endpoint (with no
+mention of a local browser or noVNC). Without `DSH_BROWSER_CDP_URL`,
+`AGENTS.md` omits the Browser section entirely.
+
+### Sidecar security requirements
+
+Neither engine below authenticates its CDP endpoint, so **network isolation is
+the only access control**:
+
+- **Own network, reachable only from `deepseek-harness`:** publish no host port.
+  Upstream's Web relay (`dsh-web-relay`) requires a single concrete interface
+  when the Harness joins multiple networks: set `DSH_WEB_RELAY_INTERFACE: eth0`
+  and give the primary web network a higher Compose `priority` than the browser
+  network, so nothing listens on the Harness's browser-network interface.
+- **No mounts, no secrets:** no workspace, no Harness home, no credentials; no
+  route to the host, LAN, cloud metadata (`169.254.169.254`), or other
+  services.
+- **Disposable:** no persistent browser profile (for Chromium, mount a `tmpfs`
+  `--user-data-dir`), recreated rather than reused.
+- **Restricted egress:** limit outbound access to an allowlist (see the
+  Squid proxy caveat per engine below).
+
+### Choosing the engine
+
+| | Kitesurf sidecar (default example) | Chromium headless-shell sidecar |
+| --- | --- | --- |
+| Fit | Lighter (~350–550 MiB); stateless by design; fast start | Full web compatibility; real screenshots and PDFs |
+| Own SSRF guard | Yes (loopback & private IPs blocked by default) | No: network isolation / Squid `private_nets` must enforce it |
+| Squid allowlist proxy | `workerd` does **not** honour `HTTP_PROXY`/`HTTPS_PROXY` natively | Supports `--proxy-server=http://egress-proxy:3128` natively |
+| Sandbox | Upstream README warns local `workerd` is not a hardened sandbox — do not open untrusted sites locally without isolation | Chromium's own sandbox can stay on with a suitable seccomp profile / user namespaces |
+| Gaps | Experimental; no video/WebGL/bot challenges/authenticated sessions; `page.pdf()` not supported locally | Heavier (~1 GB); DevTools rejects non-IP/non-localhost `Host` headers |
+
+For genuinely untrusted web pages,
+[Cloudflare Browser Run](https://developers.cloudflare.com/browser-run/) with
+`browser=kitesurf` moves page execution off your machine entirely (requires a
+Cloudflare account; page requests go through Cloudflare).
+
+### Example: Kitesurf sidecar (default)
+
+Save this as a local overlay (for example `compose.superagent-browser.yaml`)
+and layer it after `compose.superagent.yaml`. Pin `ghcr.io/cloudflare/kitesurf`
+to a specific release tag and digest in production:
+
+```yaml
+services:
+  browser:
+    image: ghcr.io/cloudflare/kitesurf:2026.12.6
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 1g
+    networks:
+      - superagent-browser
+    restart: unless-stopped
+
+  deepseek-harness:
+    environment:
+      DSH_BROWSER_CDP_URL: ws://browser:8787/devtools/browser
+      # Pin upstream's web relay to the primary network (eth0) so nothing
+      # listens on the browser network interface.
+      DSH_WEB_RELAY_INTERFACE: eth0
+    networks:
+      default:
+        priority: 100
+      superagent-browser:
+        priority: 10
+    depends_on:
+      browser:
+        condition: service_healthy
+
+networks:
+  # Set `internal: true` when browsing only other containers on this network.
+  # Note: Kitesurf runs on workerd and ignores HTTP_PROXY/HTTPS_PROXY, so it
+  # cannot route through compose.superagent-egress.yaml's Squid proxy.
+  superagent-browser:
+```
+
+When layered with [compose.superagent-egress.yaml](../compose.superagent-egress.yaml),
+replace `default:` under `deepseek-harness.networks` with `superagent-internal:`
+(keeping `priority: 100`), and enforce outbound egress filtering on
+`superagent-browser` at the host firewall or use the Chromium sidecar below.
+
+### Alternative: Chromium headless-shell behind the Squid egress proxy
+
+When you need full Chromium rendering, `page.pdf()`, or outbound egress
+restricted through [compose.superagent-egress.yaml](../compose.superagent-egress.yaml)'s
+Squid allowlist, use `chromedp/headless-shell` (amd64 and arm64) on an
+`internal: true` network with `--proxy-server`:
+
+```yaml
+services:
+  browser:
+    image: docker.io/chromedp/headless-shell:stable
+    user: "65534:65534"
+    command:
+      - --user-data-dir=/tmp/chrome-profile
+      - --proxy-server=http://egress-proxy:3128
+      - --disable-dev-shm-usage
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m,uid=65534,gid=65534
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 2g
+    networks:
+      - superagent-browser
+    restart: unless-stopped
+
+  egress-proxy:
+    networks:
+      - superagent-internal
+      - superagent-browser
+      - superagent-egress
+
+  deepseek-harness:
+    environment:
+      DSH_BROWSER_CDP_URL: http://browser:9222
+      DSH_WEB_RELAY_INTERFACE: eth0
+    networks:
+      superagent-internal:
+        priority: 100
+      superagent-browser:
+        priority: 10
+    depends_on:
+      browser:
+        condition: service_started
+
+networks:
+  superagent-browser:
+    internal: true
+```
+
+Note on Chromium's `Host` header check: Chromium's DevTools HTTP server rejects
+requests whose `Host` header is a DNS name rather than an IP or `localhost`.
+In Node Playwright, resolve the sidecar IP before calling `connectOverCDP`:
+
+```js
+import { lookup } from "node:dns/promises";
+import { chromium } from "playwright";
+
+const { address } = await lookup("browser");
+const browser = await chromium.connectOverCDP(`http://${address}:9222`);
+```
