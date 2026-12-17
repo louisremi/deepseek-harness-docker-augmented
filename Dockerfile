@@ -488,7 +488,9 @@ COPY --from=superagent --chown=root:root /out/ /
 # The import proves the packed plugin loads on this dsh with its production
 # dependencies and the runtime's SDK peers (an error would otherwise only show
 # at start).
-# hadolint ignore=DL3008
+# The purge list comes from dpkg-query through awk (a failure of either leaves it
+# empty, which the guard below turns into an error) and is word-split on purpose.
+# hadolint ignore=DL3008,DL4006,SC2086
 RUN set -eux; \
     if [ "${VARIANT}" != superagent ]; then \
       if [ -e "${SUPERAGENT_PLUGIN_DIR}" ] || [ -e "${SUPERAGENT_DEFAULTS_DIR}" ]; then \
