@@ -151,6 +151,19 @@ FROM superagent-build AS superagent-for-superagent
 # hadolint ignore=DL3006
 FROM superagent-for-${VARIANT} AS superagent
 
+# Friction-log addendum (VARIANT=superagent only). Kept out of superagent-build
+# so editing the prompt never invalidates the fork build, and empty for other
+# variants so their layers never depend on it.
+FROM scratch AS friction-none
+WORKDIR /out
+FROM friction-none AS friction-for-default
+FROM friction-none AS friction-for-bwrap
+FROM friction-none AS friction-for-ungoogled
+FROM friction-none AS friction-for-superagent
+COPY superagent/friction-log.md /out/friction-log.md
+# hadolint ignore=DL3006
+FROM friction-for-${VARIANT} AS friction-log
+
 # ---------- Release binaries (checksum-pinned, parallel per-tool stages) -----
 # Each tool builds in its own sibling stage FROM base-${VARIANT} (reusing the
 # variant's already-pulled base image with zero extra pulls), so BuildKit
@@ -531,7 +544,23 @@ COPY scripts/augmented-entrypoint /usr/local/bin/augmented-entrypoint
 # as user-global instructions for every session. A read-only directory in the
 # image keeps the file in step with the image (a copy into mutable user memory
 # would go stale). Override DSH_AGENTS_HOME to use another directory.
+# VARIANT=superagent also bakes /opt/deepseek-harness-augmented/agents-friction
+# (AGENTS.md + superagent/friction-log.md), opted into at runtime via
+# DSH_SUPERAGENT_FRICTION_LOGS=1 in augmented-entrypoint.
 COPY agents/ /opt/deepseek-harness-augmented/agents/
+RUN --mount=type=bind,from=friction-log,source=/out,target=/tmp/friction-log,ro \
+    set -eux; \
+    if [ "${VARIANT}" != superagent ]; then \
+      if [ -e /tmp/friction-log/friction-log.md ] || [ -e /opt/deepseek-harness-augmented/agents-friction ]; then \
+        echo "SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain friction-log instructions" >&2; exit 1; \
+      fi; \
+      exit 0; \
+    fi; \
+    test -s /tmp/friction-log/friction-log.md; \
+    install -d -m 0755 /opt/deepseek-harness-augmented/agents-friction; \
+    { cat /opt/deepseek-harness-augmented/agents/AGENTS.md; printf '\n'; cat /tmp/friction-log/friction-log.md; } \
+      > /opt/deepseek-harness-augmented/agents-friction/AGENTS.md; \
+    chmod 0644 /opt/deepseek-harness-augmented/agents-friction/AGENTS.md
 
 # ---------- Persistent per-project TMPDIR -----------------------------------
 # bash sources $BASH_ENV before every dsh tool call; the script points TMPDIR

@@ -39,6 +39,9 @@ sha256sum /usr/local/bin/augmented-entrypoint /opt/deepseek-harness-augmented/au
 section "model-facing instructions"
 printf 'DSH_AGENTS_HOME=%s\n' "${DSH_AGENTS_HOME:-}"
 (cd /opt/deepseek-harness-augmented/agents && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+if [[ -d /opt/deepseek-harness-augmented/agents-friction ]]; then
+  (cd /opt/deepseek-harness-augmented/agents-friction && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's|  \./|  agents-friction/|')
+fi
 
 section "dsh plugins (seed web profile)"
 node -e '

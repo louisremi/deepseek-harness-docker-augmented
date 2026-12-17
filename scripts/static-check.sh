@@ -639,6 +639,114 @@ SH
   rm -rf "${t}"
   return "${rc}"
 }
+superagent_friction_logs() {
+  local v
+  test -s superagent/friction-log.md \
+    && grep -qF 'louisremi/dsh-software-factory' superagent/friction-log.md \
+    && grep -qF -- '--label friction-log' superagent/friction-log.md \
+    && grep -qxF 'COPY superagent/friction-log.md /out/friction-log.md' Dockerfile \
+    && grep -qxF 'FROM friction-none AS friction-for-superagent' Dockerfile \
+    && grep -qF 'SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain friction-log instructions' Dockerfile \
+    && grep -qF 'DSH_SUPERAGENT_FRICTION_LOGS: ${DSH_SUPERAGENT_FRICTION_LOGS:-}' compose.superagent.yaml \
+    && grep -qF 'agents-friction' scripts/write-manifest.sh \
+    || return 1
+  for v in default bwrap ungoogled; do
+    grep -qxF "FROM friction-none AS friction-for-${v}" Dockerfile || return 1
+  done
+}
+entrypoint_friction_logs_tests() {
+  local t ep_sa ep_other fake_ep rc=0 err out val
+  t="$(mktemp -d)"
+  ep_sa="${t}/augmented-entrypoint-sa"
+  ep_other="${t}/augmented-entrypoint-other"
+  fake_ep="${t}/fake-upstream-entrypoint"
+  cat > "${fake_ep}" <<'SH'
+#!/bin/sh
+exec node -e 'process.stdout.write(JSON.stringify(process.env))'
+SH
+  chmod +x "${fake_ep}"
+  mkdir -p "${t}/home" "${t}/agents" "${t}/agents-friction"
+  printf '# base\n' > "${t}/agents/AGENTS.md"
+  printf '# base + friction\n' > "${t}/agents-friction/AGENTS.md"
+
+  sed \
+    -e "s|^default_agents_home=/opt/deepseek-harness-augmented/agents$|default_agents_home=${t}/agents|" \
+    -e "s|^friction_agents_home=/opt/deepseek-harness-augmented/agents-friction$|friction_agents_home=${t}/agents-friction|" \
+    -e "s|^exec /usr/local/bin/deepseek-harness-entrypoint \"\\\$@\"$|exec \"${fake_ep}\" \"\\\$@\"|" \
+    scripts/augmented-entrypoint > "${ep_sa}"
+  sed \
+    -e "s|^default_agents_home=/opt/deepseek-harness-augmented/agents$|default_agents_home=${t}/agents|" \
+    -e "s|^friction_agents_home=/opt/deepseek-harness-augmented/agents-friction$|friction_agents_home=${t}/no-agents-friction|" \
+    -e "s|^exec /usr/local/bin/deepseek-harness-entrypoint \"\\\$@\"$|exec \"${fake_ep}\" \"\\\$@\"|" \
+    scripts/augmented-entrypoint > "${ep_other}"
+  if cmp -s scripts/augmented-entrypoint "${ep_sa}" || cmp -s "${ep_sa}" "${ep_other}"; then
+    echo "  could not stub friction_agents_home/exec in augmented-entrypoint" >&2
+    rm -rf "${t}"
+    return 1
+  fi
+  chmod +x "${ep_sa}" "${ep_other}"
+
+  check_home_eq() {  # check_home_eq <label> <ep> <expected DSH_AGENTS_HOME> <expected stderr substring or empty> <env...>
+    local label="$1" ep="$2" want_home="$3" want_err="$4"; shift 4
+    local got_home
+    err="$(mktemp "${t}/err.XXXXXX")"
+    if ! out="$(env -i PATH="${PATH}" HOME="${t}/home" DSH_HOME="${t}/home" DSH_AUGMENTED_SEED=0 "$@" "${ep}" web 2>"${err}")"; then
+      echo "  ${label}: unexpected failure: $(cat "${err}")" >&2; rc=1; return
+    fi
+    got_home="$(printf '%s' "${out}" | node -e 'const e = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(e.DSH_AGENTS_HOME ?? "<unset>")')"
+    if [[ "${got_home}" != "${want_home}" ]]; then
+      echo "  ${label}: got DSH_AGENTS_HOME='${got_home}', expected '${want_home}'" >&2; rc=1
+    fi
+    if [[ -n "${want_err}" ]]; then
+      grep -qF "${want_err}" "${err}" || { echo "  ${label}: missing stderr '${want_err}', got: $(cat "${err}")" >&2; rc=1; }
+    elif [[ -s "${err}" ]]; then
+      echo "  ${label}: unexpected stderr: $(cat "${err}")" >&2; rc=1
+    fi
+  }
+  expect_friction_fail() {  # expect_friction_fail <label> <ep> <expected stderr substring> <env...>
+    local label="$1" ep="$2" want_err="$3"; shift 3
+    err="$(mktemp "${t}/err.XXXXXX")"
+    if env -i PATH="${PATH}" HOME="${t}/home" DSH_HOME="${t}/home" DSH_AUGMENTED_SEED=0 "$@" "${ep}" web >/dev/null 2>"${err}"; then
+      echo "  ${label}: unexpectedly succeeded" >&2; rc=1; return
+    fi
+    grep -qF "${want_err}" "${err}" || { echo "  ${label}: missing stderr '${want_err}', got: $(cat "${err}")" >&2; rc=1; }
+  }
+
+  # Off by default and explicit falsey values leave DSH_AGENTS_HOME untouched.
+  check_home_eq "unset" "${ep_sa}" "${t}/agents" "" "DSH_AGENTS_HOME=${t}/agents"
+  for val in "" 0 false FALSE no No; do
+    check_home_eq "off (${val:-empty})" "${ep_sa}" "${t}/agents" "" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+  done
+  check_home_eq "off with custom DSH_AGENTS_HOME" "${ep_sa}" "/custom/agents" "" "DSH_AGENTS_HOME=/custom/agents" "DSH_SUPERAGENT_FRICTION_LOGS=0"
+
+  # Truthy values switch DSH_AGENTS_HOME on superagent (default or unset DSH_AGENTS_HOME).
+  for val in 1 true TRUE yes Yes; do
+    check_home_eq "on (${val})" "${ep_sa}" "${t}/agents-friction" "augmented: friction-log mode enabled" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+  done
+  check_home_eq "on with unset DSH_AGENTS_HOME" "${ep_sa}" "${t}/agents-friction" "augmented: friction-log mode enabled" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+
+  # Non-superagent variant warns and ignores when enabled.
+  check_home_eq "non-superagent warns and ignores" "${ep_other}" "${t}/agents" "only supported in the superagent variant; ignoring" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+
+  # Fail-closed cases: invalid booleans and custom DSH_AGENTS_HOME conflict.
+  for val in maybe 2 on; do
+    expect_friction_fail "invalid value (${val}) on superagent" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS must be a boolean" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+    expect_friction_fail "invalid value (${val}) on other variant" "${ep_other}" "DSH_SUPERAGENT_FRICTION_LOGS must be a boolean" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+  done
+  expect_friction_fail "custom DSH_AGENTS_HOME conflict" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS cannot be combined with a custom DSH_AGENTS_HOME (/custom/agents)" "DSH_AGENTS_HOME=/custom/agents" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+  expect_friction_fail "empty DSH_AGENTS_HOME conflict" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS cannot be combined with a custom DSH_AGENTS_HOME ()" "DSH_AGENTS_HOME=" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+
+  # Informational invocations skip friction-log handling completely.
+  if ! out="$(env -i PATH="${PATH}" HOME="${t}/home" DSH_HOME="${t}/home" DSH_AUGMENTED_SEED=0 \
+      "DSH_AGENTS_HOME=${t}/agents" DSH_SUPERAGENT_FRICTION_LOGS=invalid "${ep_sa}" --version 2>/dev/null)"; then
+    echo "  is_info_cmd (--version) should skip DSH_SUPERAGENT_FRICTION_LOGS validation" >&2; rc=1
+  elif ! printf '%s' "${out}" | node -e 'const e = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exit(e.DSH_AGENTS_HOME === process.argv[1] ? 0 : 1)' "${t}/agents"; then
+    echo "  is_info_cmd (--version) modified DSH_AGENTS_HOME" >&2; rc=1
+  fi
+
+  rm -rf "${t}"
+  return "${rc}"
+}
 superagent_egress_overlay() {
   # Optional egress-allowlist proxy: pinned Squid, hardened, internal-only
   # network for deepseek-harness, private/metadata/tailnet IPs denied.
@@ -671,10 +779,12 @@ else
   skip_or_strict "yq not installed (superagent overlay checks)"
 fi
 check "augmented-entrypoint unsets secret env vars before exec and never echoes them" superagent_secret_hygiene
+check "superagent friction-log prompt wired only in superagent variant, compose and manifest" superagent_friction_logs
 if command -v node >/dev/null; then
   check "augmented-entrypoint DSH_SECRET_<NAME>_FILE: exports secrets, preserves special chars, unsets _FILE, fails closed" entrypoint_secret_files_tests
+  check "augmented-entrypoint DSH_SUPERAGENT_FRICTION_LOGS: opt-in toggle, non-superagent warning, fail-closed validation and conflicts" entrypoint_friction_logs_tests
 else
-  skip_or_strict "node not installed (augmented-entrypoint DSH_SECRET_<NAME>_FILE tests)"
+  skip_or_strict "node not installed (augmented-entrypoint DSH_SECRET_<NAME>_FILE and DSH_SUPERAGENT_FRICTION_LOGS tests)"
 fi
 
 step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
@@ -874,7 +984,7 @@ ci_trigger_covers_copies() {
   done < <(
     grep -E '^COPY ' Dockerfile | grep -oE 'scripts/[A-Za-z0-9._-]+'
     printf '%s\n' scripts/smoke.sh scripts/smoke-oidc.mjs scripts/smoke-egress.sh \
-      compose.yaml compose.superagent.yaml compose.superagent-egress.yaml superagent/squid.conf superagent/ingress-forward.cjs
+      compose.yaml compose.superagent.yaml compose.superagent-egress.yaml superagent/squid.conf superagent/ingress-forward.cjs superagent/friction-log.md
   )
   return "${missing}"
 }

@@ -114,6 +114,9 @@ services:
       DSH_SUPERAGENT_COMMIT_AUTHOR: ${DSH_SUPERAGENT_COMMIT_AUTHOR:-}
       DSH_SUPERAGENT_DISCLOSURE_LINE: ${DSH_SUPERAGENT_DISCLOSURE_LINE:-}
       DSH_SUPERAGENT_DEFAULT_WORKSPACE: ${DSH_SUPERAGENT_DEFAULT_WORKSPACE:-}
+      # Opt-in friction-log mode (1/true): instructs agents to file sanitized
+      # harness friction logs on louisremi/dsh-software-factory (docs/superagent.md).
+      DSH_SUPERAGENT_FRICTION_LOGS: ${DSH_SUPERAGENT_FRICTION_LOGS:-}
     volumes:
       # Same container paths as compose.yaml, so these replace its mounts:
       # neither the personal Harness home nor DSH_WORKSPACE is ever mounted.

@@ -19,6 +19,8 @@ set -eu
 
 seed=/opt/deepseek-harness-augmented/seed
 plugins=/opt/deepseek-harness-augmented/dsh-plugins.json
+default_agents_home=/opt/deepseek-harness-augmented/agents
+friction_agents_home=/opt/deepseek-harness-augmented/agents-friction
 superagent_defaults=/opt/deepseek-harness-augmented/superagent/orchestrator.sqlite
 superagent_seed_cli=/opt/dsh-superagent/lib/seed.js
 home="${DSH_HOME:-/home/node/.dsh}"
@@ -293,6 +295,35 @@ if ! is_info_cmd "$@"; then
   done
   unset _dsh_secret_vars _dsh_secret_var _dsh_secret_name _dsh_secret_file _dsh_secret_existing _dsh_secret_val \
     _dsh_secret_cr _dsh_secret_lf deepseek_key_from_file
+fi
+
+# Opt-in friction-log mode (superagent variant only): switches DSH_AGENTS_HOME
+# to the baked agents-friction directory so agents file sanitized harness
+# friction logs on louisremi/dsh-software-factory. Toggleable across restarts
+# even on existing volumes.
+if ! is_info_cmd "$@" && [ -n "${DSH_SUPERAGENT_FRICTION_LOGS:-}" ]; then
+  _friction_mode=""
+  case "${DSH_SUPERAGENT_FRICTION_LOGS}" in
+    1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]) _friction_mode=on ;;
+    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) _friction_mode=off ;;
+    *)
+      echo "augmented: DSH_SUPERAGENT_FRICTION_LOGS must be a boolean (1/true/yes or 0/false/no), got '${DSH_SUPERAGENT_FRICTION_LOGS}'" >&2
+      exit 1
+      ;;
+  esac
+  if [ "${_friction_mode}" = on ]; then
+    if [ ! -f "${friction_agents_home}/AGENTS.md" ]; then
+      echo "augmented: warning: DSH_SUPERAGENT_FRICTION_LOGS is only supported in the superagent variant; ignoring" >&2
+    elif [ -n "${DSH_AGENTS_HOME+x}" ] && [ "${DSH_AGENTS_HOME}" != "${default_agents_home}" ]; then
+      echo "augmented: DSH_SUPERAGENT_FRICTION_LOGS cannot be combined with a custom DSH_AGENTS_HOME (${DSH_AGENTS_HOME}); unset DSH_AGENTS_HOME or disable DSH_SUPERAGENT_FRICTION_LOGS" >&2
+      exit 1
+    else
+      DSH_AGENTS_HOME="${friction_agents_home}"
+      export DSH_AGENTS_HOME
+      echo "augmented: friction-log mode enabled (DSH_AGENTS_HOME=${DSH_AGENTS_HOME}); agents may file sanitized friction logs on louisremi/dsh-software-factory" >&2
+    fi
+  fi
+  unset _friction_mode
 fi
 
 # Superagent declarative setup: gh authentication, repository clone, initial

@@ -260,6 +260,46 @@ a single-repository, disposable blast radius:
   `orchestrator.sqlite` and `gh` tokens) is tracked in the
   `dsh-superagent-prototype` fork.
 
+## Friction logs (opt-in)
+
+To help improve the harness while it is being developed, set
+`DSH_SUPERAGENT_FRICTION_LOGS=1` (`1`/`true`/`yes` to enable;
+`0`/`false`/`no` or unset to disable; off by default) in `.env.superagent` or
+[compose.superagent.yaml](../compose.superagent.yaml). Unlike the seed-once
+declarative settings, this is a live runtime toggle: it takes effect on restart
+even on existing volumes, and disabling it restores the default instructions on
+the next restart.
+
+When enabled on the `superagent` variant, `augmented-entrypoint` switches
+`DSH_AGENTS_HOME` to a baked, read-only directory
+(`/opt/deepseek-harness-augmented/agents-friction`) that appends
+[superagent/friction-log.md](../superagent/friction-log.md) to
+[agents/AGENTS.md](../agents/AGENTS.md). That reaches both Superagent Worker
+sessions and interactive sessions in the container. An invalid boolean value or
+a custom `DSH_AGENTS_HOME` fails closed at startup; on non-`superagent`
+variants the variable logs a warning and is ignored.
+
+- **What gets filed:** before finishing a task or handing off a ticket, if the
+  agent hit friction with the harness, container tools, sandbox, `AGENTS.md` or
+  `dsh-superagent` (not bugs in the watched project itself), it quietly creates
+  a new `[friction]` issue on `louisremi/dsh-software-factory` using the
+  container's existing `gh` authentication. It tries `--label friction-log`
+  first (create the `friction-log` label on the repo if you want it applied by
+  collaborator accounts) and retries without `--label` if labeling fails. Smooth
+  sessions file nothing, and failures to authenticate or create an issue are
+  skipped without failing the task.
+- **Privacy and prompt-injection caveat:** `louisremi/dsh-software-factory` is
+  a public repository. The instructions require strict redaction (no target
+  repository name/URL, issue/PR links, source code, proprietary file paths,
+  secrets, tokens, hostnames or user identities; only generic harness friction
+  plus image/dsh/superagent version metadata) and forbid mentioning filed logs
+  on the watched repository. Because redaction is prompt-enforced rather than a
+  technical filter, weigh the data-leakage and prompt-injection risks before
+  enabling it on repositories with sensitive code or untrusted public
+  contributors. If the Superagent watches `louisremi/dsh-software-factory`
+  itself, keep the agent's GitHub account out of `allowed` (and keep proactive
+  `eval.mode` in mind) so its own friction issues do not loop back as work.
+
 ## Running Docker containers inside tests (Sysbox)
 
 If the repository's test
