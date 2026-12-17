@@ -788,12 +788,13 @@ dind_kata_overlay() {
     && keys_are "${o}" '.services' deepseek-harness,dind \
     && keys_are "${o}" '.volumes' dind-certs-ca,dind-certs-client,dind-kata-data \
     && value_is "${o}" '[.volumes[]] | all_c(. == null)' true \
-    && keys_are "${o}" '.services.dind' cap_add,device_cgroup_rules,entrypoint,environment,healthcheck,image,privileged,restart,runtime,security_opt,volumes \
+    && keys_are "${o}" '.services.dind' cap_add,device_cgroup_rules,entrypoint,environment,healthcheck,image,privileged,restart,runtime,security_opt,tmpfs,volumes \
     && value_is "${o}" '.services.dind.runtime' kata \
     && value_is "${o}" '.services.dind.privileged' false \
     && value_is "${o}" '.services.dind.cap_add | join(",")' ALL \
     && value_is "${o}" '.services.dind.security_opt | join(",")' 'apparmor=unconfined,seccomp=unconfined' \
     && value_is "${o}" '.services.dind.device_cgroup_rules | join(",")' 'a *:* rwm' \
+    && value_is "${o}" '.services.dind.tmpfs | join(",")' '/var/lib/docker' \
     && value_is "${o}" '.services.dind.entrypoint | join(" ")' '/bin/sh /usr/local/bin/dind-kata-entrypoint.sh' \
     && value_is "${o}" '.services.dind.healthcheck.test | join(" ")' 'CMD /bin/sh /usr/local/bin/dind-kata-entrypoint.sh check' \
     && value_is "${o}" '.services.dind.environment | to_entries | map(.key + "=" + .value) | join(",")' \
@@ -815,6 +816,20 @@ dind_kata_superagent() {
     && keys_are "${o}" '.services.dind' volumes \
     && value_is "${o}" '.services.dind.volumes | join(",")' "$(workspace_of compose.superagent.yaml deepseek-harness)"
 }
+# ci.yml downloads kata-static with its own KATA_VER and amd64 sha256 (Renovate
+# cannot bump a pin that needs a new digest): they must equal the guide's.
+dind_kata_ci_pin() {
+  local ci_ver doc_ver ci_sha
+  ci_ver="$(sed -n 's/^ *KATA_VER=\(.*\)$/\1/p' .github/workflows/ci.yml | head -n 1)"
+  doc_ver="$(sed -n 's/^KATA_VER=\(.*\)$/\1/p' docs/kata-docker.md | head -n 1)"
+  ci_sha="$(grep -o '[0-9a-f]\{64\}  /tmp/kata-static\.tar\.zst' .github/workflows/ci.yml | cut -c1-64)"
+  [[ -n "${ci_ver}" && "${ci_ver}" == "${doc_ver}" ]] \
+    || { echo "  KATA_VER differs: ci.yml '${ci_ver}', docs/kata-docker.md '${doc_ver}'" >&2; return 1; }
+  [[ "${ci_sha}" =~ ^[0-9a-f]{64}$ ]] \
+    || { echo "  ci.yml's kata-static sha256 not found" >&2; return 1; }
+  grep -qF "amd64) KATA_SHA256=${ci_sha}" docs/kata-docker.md \
+    || { echo "  ci.yml's kata-static amd64 sha256 is not the one in docs/kata-docker.md" >&2; return 1; }
+}
 dind_kata_entrypoint() {
   local e=dind/dind-kata-entrypoint.sh
   sh -n "${e}" \
@@ -834,6 +849,7 @@ if command -v yq >/dev/null 2>&1; then
 else
   skip_or_strict "yq not installed (Kata DinD overlay checks)"
 fi
+check "Kata DinD: KATA_VER and amd64 sha256 in ci.yml equal docs/kata-docker.md" dind_kata_ci_pin
 check "dind-kata-entrypoint.sh: parses, fails closed, validates disk size, mounts ext4 loop, execs dind-guard.sh" dind_kata_entrypoint
 
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
@@ -942,9 +958,11 @@ step "CI build trigger covers the image's inputs"
 ci_trigger_covers_copies() {
   # ci.yml builds the image only when a changed file matches its pattern:
   # every scripts/ file the Dockerfile COPYs, and every file the smoke tests
-  # use, must match, or an edit to it would ship untested.
+  # use, must match, or an edit to it would ship untested. (The extractor reads
+  # the pattern of the `image_files` line, which leaves out
+  # scripts/smoke-dind-kata.sh: it tests the sidecar, not the image.)
   local pattern f missing=0
-  pattern="$(grep -E '^ *if grep -Eq .* <<<"\$\{files\}"; then$' .github/workflows/ci.yml | cut -d"'" -f2)"
+  pattern="$(grep -E '^ *if grep -Eq .* <<<"\$\{image_files\}"; then$' .github/workflows/ci.yml | cut -d"'" -f2)"
   [[ -n "${pattern}" ]] || { echo "  image_changed pattern not found in ci.yml" >&2; return 1; }
   while read -r f; do
     grep -Eq "${pattern}" <<<"${f}" || { echo "  ${f} is used by the build or smoke tests but does not trigger it" >&2; missing=1; }

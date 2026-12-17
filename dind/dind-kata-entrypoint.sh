@@ -52,6 +52,16 @@ remount_rw /sys
 remount_rw /sys/fs/cgroup
 remount_rw /proc/sys
 
+# is_ip <word>: an IPv4 address (four octets <= 255) or an IPv6 address shape
+# (hex digits, at least one colon; dots allowed for an embedded IPv4 tail).
+is_ip() {
+  case "$1" in
+    *:*) printf '%s\n' "$1" | grep -Eq '^[0-9a-fA-F:.]+$' ;;
+    *) printf '%s\n' "$1" \
+         | grep -Eq '^(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])(\.(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])){3}$' ;;
+  esac
+}
+
 # On user-defined Compose networks, Docker writes `nameserver 127.0.0.11`
 # (its host-side embedded DNS), which is unreachable inside a Kata VM
 # (kata-containers/kata-containers#6688). dind never needs Compose service
@@ -63,19 +73,25 @@ if [ -f /etc/resolv.conf ] \
   dns_list=""
   if [ -n "${DSH_DIND_KATA_DNS:-}" ]; then
     dns_list="$(printf '%s\n' "${DSH_DIND_KATA_DNS}" | tr ',' ' ')"
+    n=0
     for ns in ${dns_list}; do
-      if ! printf '%s\n' "${ns}" | grep -Eq '^[0-9a-fA-F:.]+$'; then
+      if ! is_ip "${ns}"; then
         echo "dind-kata: invalid DSH_DIND_KATA_DNS entry '${ns}' (expected IPv4/IPv6 address)" >&2
         exit 1
       fi
+      n=$((n + 1))
     done
+    if [ "${n}" -eq 0 ]; then
+      echo "dind-kata: DSH_DIND_KATA_DNS='${DSH_DIND_KATA_DNS}' contains no address (unset it to use the defaults)" >&2
+      exit 1
+    fi
   else
     ext="$(sed -n 's/^# ExtServers: \[\(.*\)\]$/\1/p' /etc/resolv.conf | head -n 1)"
     for tok in ${ext}; do
       case "${tok}" in
         127.*|::1|host\(*|*\)*) continue ;;
       esac
-      if printf '%s\n' "${tok}" | grep -Eq '^[0-9a-fA-F:.]+$'; then
+      if is_ip "${tok}"; then
         dns_list="${dns_list:+${dns_list} }${tok}"
       fi
     done
@@ -88,6 +104,8 @@ if [ -f /etc/resolv.conf ] \
     done
   } > /etc/resolv.conf
   echo "dind-kata: replaced unreachable 127.0.0.11 in /etc/resolv.conf with (${dns_list})" >&2
+elif [ -n "${DSH_DIND_KATA_DNS:-}" ]; then
+  echo "dind-kata: warning: DSH_DIND_KATA_DNS is set but /etc/resolv.conf has no 127.0.0.11 entry; leaving it unchanged" >&2
 fi
 
 size="${DSH_DIND_KATA_DISK_SIZE:-20G}"
@@ -109,7 +127,10 @@ done
 
 if [ "$(fs_type_of "${target}")" != ext4 ]; then
   if [ ! -f "${img}" ]; then
-    command -v mkfs.ext4 >/dev/null 2>&1 || apk add --no-cache -q e2fsprogs
+    command -v mkfs.ext4 >/dev/null 2>&1 || apk add --no-cache -q e2fsprogs || {
+      echo "dind-kata: mkfs.ext4 is missing and 'apk add e2fsprogs' failed: docker:dind does not ship e2fsprogs, so the first start needs network access to Alpine's package repository" >&2
+      exit 1
+    }
     rm -f "${tmp}"
     truncate -s "${size}" "${tmp}"
     mkfs.ext4 -q -F -L dind-data "${tmp}"
@@ -137,6 +158,17 @@ fi
   exit 1
 }
 
-echo "dind-kata: mounted ${img} on ${target} (ext4, sparse limit ${size})" >&2
+# The image is sized once, when it is created; report its real size, and say so
+# when DSH_DIND_KATA_DISK_SIZE asks for a different one.
+actual="$(stat -c %s "${img}" 2>/dev/null || echo 0)"
+case "${size}" in
+  *G) want=$(( ${size%?} * 1073741824 )) ;;
+  *M) want=$(( ${size%?} * 1048576 )) ;;
+  *) want=$(( ${size%?} * 1024 )) ;;
+esac
+if [ "${actual}" -ne "${want}" ]; then
+  echo "dind-kata: warning: DSH_DIND_KATA_DISK_SIZE=${size} only applies when ${img} is created; the existing image is $((actual / 1048576))M. To change it, remove the dind-kata-data volume (this drops cached images; see docs/kata-docker.md, Troubleshooting)" >&2
+fi
+echo "dind-kata: mounted ${img} on ${target} (ext4, sparse limit $((actual / 1048576))M)" >&2
 
 exec /bin/sh "${guard}" "$@"

@@ -155,7 +155,7 @@ directory root** setting. The plugin's own default is
 `$DSH_HOME/state/superagent/work`, in the Harness home; this image seeds
 `/workspace/.superagent-tickets` instead, beside the checkout
 `/workspace/<repo>`. Under `/workspace`, a Docker daemon that mounts only the
-workspace ([below](#running-docker-containers-inside-tests-sysbox)) sees a
+workspace ([below](#running-docker-containers-inside-tests-kata-containers-or-sysbox)) sees a
 Ticket's files at the same path, and the worktree's `.git` reaches the
 checkout's. `DSH_SUPERAGENT_TICKET_ROOT` (an absolute path) or the seed file's
 `executor.directory` choose another root; an empty `executor.directory` keeps

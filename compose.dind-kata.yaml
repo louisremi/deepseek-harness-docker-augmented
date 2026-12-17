@@ -64,6 +64,12 @@ services:
       # /workspace/...` resolves identically. Never the Harness home: inner
       # containers must not see gh tokens or dsh credentials.
       - ${DSH_WORKSPACE:-dsh-workspace}:/workspace
+    # docker:dind declares VOLUME /var/lib/docker. Without a mount here Docker
+    # creates an anonymous volume on every `up`, which the ext4 loop mount
+    # shadows and nothing uses (and `down` without -v never removes). A tmpfs
+    # holds the mount point instead, and leaves nothing behind.
+    tmpfs:
+      - /var/lib/docker
     healthcheck:
       test: ["CMD", "/bin/sh", "/usr/local/bin/dind-kata-entrypoint.sh", "check"]
       interval: 10s

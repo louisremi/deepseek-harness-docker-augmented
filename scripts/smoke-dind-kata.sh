@@ -50,11 +50,14 @@ cleanup() {
   compose down --volumes --remove-orphans --timeout 15 >/dev/null 2>&1 || true
   rm -rf "${work}"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # --- Prerequisites ---
 [[ -e /dev/kvm ]] || fail "/dev/kvm not found (KVM is required for Kata Containers)"
-docker info --format '{{json .Runtimes}}' | grep -q '"kata"' \
+runtimes="$(docker info --format '{{json .Runtimes}}')"
+grep -q '"kata"' <<<"${runtimes}" \
   || fail "Docker runtime 'kata' is not registered in /etc/docker/daemon.json (see docs/kata-docker.md)"
 [[ "${dind_image}" == docker.io/library/docker:* ]] \
   || fail "unexpected dind image in compose.dind-kata.yaml: '${dind_image}'"
@@ -161,7 +164,7 @@ leaked="$(compose exec -T dind sh -ec '
 ')"
 if [[ -n "${leaked}" ]]; then
   printf '  guest /sys/block (non-loop): %s\n' "$(printf '%s' "${leaked}" | tr '\n' ' ')"
-  if printf '%s\n' "${leaked}" | grep -q ':ro=0:'; then
+  if grep -q ':ro=0:' <<<"${leaked}"; then
     fail "writable non-loop block device(s) exposed inside Kata VM: ${leaked}"
   fi
 fi
@@ -218,6 +221,40 @@ in_harness '
 pass "shared volumes: UID 1000 reads TLS certs and shares /workspace read/write with inner containers"
 
 # 6. Firewall (dind-guard.sh): IPv4 and (when enabled) IPv6.
+#
+# inner_reaches <network> <address> <port>: runs `nc -z` in a throwaway inner
+# container and prints REACHED or BLOCKED. Anything else (docker run failing,
+# the image missing, the network mode refused) is a test failure, never
+# "blocked": only an `nc` that ran and exited non-zero counts as blocked.
+inner_reaches() {
+  local out
+  out="$(in_harness "docker run --rm --network '$1' alpine:3 sh -c 'nc -z -w 3 $2 $3 >/dev/null 2>&1; echo NC_RC=\$?'")" \
+    || fail "inner $1 container could not run (not a firewall result)"
+  case "${out}" in
+    *NC_RC=0*) echo REACHED ;;
+    *NC_RC=[1-9]*) echo BLOCKED ;;
+    *) fail "inner $1 container printed no nc result: '${out}'" ;;
+  esac
+}
+
+# Positive controls: from the same network modes, with the same nc, an allowed
+# connection must succeed, so BLOCKED below means the firewall, not a broken
+# `docker run`, `--network host` or nc. The listener runs in the dind guest on
+# the host network, so it is reached by loopback from a host-network container
+# and by the bridge gateway (a local address of dind) from a bridge container.
+in_harness 'docker run -d --rm --name smoke-nc-listener --network host alpine:3 nc -lk -p 39001 -e /bin/true >/dev/null'
+for _ in $(seq 1 20); do
+  in_harness 'docker run --rm --network host alpine:3 nc -z -w 2 127.0.0.1 39001' >/dev/null 2>&1 && break
+  sleep 1
+done
+bridge_gw="$(in_harness "docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}'")"
+[[ -n "${bridge_gw}" ]] || fail "could not determine dind's inner bridge gateway"
+[[ "$(inner_reaches host 127.0.0.1 39001)" == REACHED ]] \
+  || fail "control: a --network host inner container could not reach a local listener"
+[[ "$(inner_reaches bridge "${bridge_gw}" 39001)" == REACHED ]] \
+  || fail "control: a bridge inner container could not reach dind's local listener at ${bridge_gw}"
+in_harness 'docker rm -f smoke-nc-listener >/dev/null'
+
 harness_v4="$(in_harness '
   dind=$(getent ahostsv4 dind | awk "NR == 1 { print \$1 }")
   ip -o route get "$dind" | sed -n "s/.* src \([0-9.]*\).*/\1/p"
@@ -229,12 +266,11 @@ for port in 3080 6080; do
 done
 for net in bridge host; do
   for port in 3080 6080; do
-    if in_harness "docker run --rm --network '${net}' alpine:3 nc -z -w 3 '${harness_v4}' '${port}'"; then
-      fail "dind-guard: inner ${net} container reached Harness ${harness_v4}:${port}"
-    fi
+    [[ "$(inner_reaches "${net}" "${harness_v4}" "${port}")" == BLOCKED ]] \
+      || fail "dind-guard: inner ${net} container reached Harness ${harness_v4}:${port}"
   done
 done
-pass "dind-guard IPv4: bridge and --network host blocked from ${harness_v4}:{3080,6080} (control reachable)"
+pass "dind-guard IPv4: bridge and --network host blocked from ${harness_v4}:{3080,6080} (controls reachable)"
 
 if (( ipv6_enabled )); then
   harness_v6="$(in_harness 'ip -o -6 addr show scope global | awk "NR == 1 { split(\$4, a, \"/\"); print a[1] }"')"
@@ -245,12 +281,11 @@ if (( ipv6_enabled )); then
   done
   for net in bridge host; do
     for port in 3080 6080; do
-      if in_harness "docker run --rm --network '${net}' alpine:3 nc -z -w 3 '${harness_v6}' '${port}'"; then
-        fail "dind-guard: inner ${net} container reached Harness [${harness_v6}]:${port}"
-      fi
+      [[ "$(inner_reaches "${net}" "${harness_v6}" "${port}")" == BLOCKED ]] \
+        || fail "dind-guard: inner ${net} container reached Harness [${harness_v6}]:${port}"
     done
   done
-  pass "dind-guard IPv6: bridge and --network host blocked from [${harness_v6}]:{3080,6080} (control reachable)"
+  pass "dind-guard IPv6: bridge and --network host blocked from [${harness_v6}]:{3080,6080} (controls reachable)"
 else
   printf 'skip dind-guard IPv6 (IPv6 disabled on host)\n'
 fi

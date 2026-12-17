@@ -71,7 +71,8 @@ Both overlays share the same Harness-side configuration, TLS setup, and
   cannot use as an upper layer (without intervention, `dockerd` either fails
   or falls back to `vfs`). `dind/dind-kata-entrypoint.sh` mounts the
   `dind-kata-data` volume at `/var/lib/docker-backing`, installs `e2fsprogs`
-  via Alpine's signed `apk` repo when needed (`docker:29-dind` omits it),
+  via Alpine's signed `apk` repo when needed (`docker:29-dind` omits it, so the
+  first start needs network access),
   creates a sparse `ext4` file (`docker.img`, bounded by
   `DSH_DIND_KATA_DISK_SIZE`, default `20G`) on first start, runs `e2fsck -p`
   on subsequent starts, and loop-mounts it onto `/var/lib/docker` using the
@@ -95,8 +96,13 @@ Both overlays share the same Harness-side configuration, TLS setup, and
   `dind-kata-entrypoint.sh` replaces `127.0.0.11` in `/etc/resolv.conf` with
   `DSH_DIND_KATA_DNS` if set, otherwise any non-loopback IP from Docker's
   `# ExtServers:` hint, otherwise `1.1.1.1` and `9.9.9.9`. Set
-  `DSH_DIND_KATA_DNS` (space- or comma-separated IPs) if your network requires
-  a specific internal resolver.
+  `DSH_DIND_KATA_DNS` (space- or comma-separated IPv4/IPv6 addresses; an entry
+  that is not an address, or a list with none, stops `dind` from starting) if
+  your network requires a specific internal resolver. A resolver on the Compose
+  network's gateway (for example `172.x.0.1`) cannot be used: `dind-guard.sh`
+  drops every connection to the Compose subnets. The setting only applies when
+  Docker wrote `127.0.0.11`; otherwise `dind` logs a warning and leaves
+  `/etc/resolv.conf` alone.
 - **Published ports are on `dind`, not `127.0.0.1`.** Publish with `-p 5432`
   (not `-p 127.0.0.1::5432`) and connect to `dind:<port>`.
 
@@ -119,8 +125,13 @@ Both overlays share the same Harness-side configuration, TLS setup, and
   `device_cgroup_rules: ["a *:* rwm"]`), while `dind-kata-entrypoint.sh`
   remounts the guest's `/sys` and `/proc/sys` read-write. Host block devices
   never enter the OCI spec or the VM. **Do not remove `runtime: kata`** from
-  this overlay: those capabilities are safe because they apply inside the Kata
-  microVM, not on the host kernel.
+  this overlay: those capabilities and the in-guest `/sys` and `/proc/sys`
+  remounts act on the Kata guest kernel, not the host kernel. One caveat is
+  not verified: `device_cgroup_rules` is part of the OCI spec that Docker also
+  uses for the container's host-side cgroup, where the Kata shim, QEMU and
+  `virtiofsd` run. Whether Kata applies it there (loosening the host's device
+  allowlist for the VMM) depends on the Kata version; check the sandbox cgroup
+  of a running `dind` if that matters for your threat model.
 - **Inner containers cannot reach the Harness.** `dind/dind-guard.sh` runs
   inside the Kata guest before `dockerd` starts and installs IPv4 (and IPv6,
   when present) `mangle`-table netfilter rules blocking all Compose subnets
@@ -219,15 +230,17 @@ default runtime) from the
 KATA_VER=4.4.0
 ARCH=$(dpkg --print-architecture 2>/dev/null || uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 
-# Verify against the digest published on the GitHub release page for KATA_VER:
+# sha256 of the kata-static tarball of KATA_VER, as published on its GitHub
+# release page (update both when you change KATA_VER):
+case "${ARCH}" in
+  amd64) KATA_SHA256=ccbc0cbc591089d0c57012b78da64b23ef43e0bac0f869dc7bfebe8588c33986 ;;
+  arm64) KATA_SHA256=9dd4407d4b756858fe9ce33322a605f5a932743839a8ec47108e8513dcc3aaa3 ;;
+esac
 curl -fsSLO "https://github.com/kata-containers/kata-containers/releases/download/${KATA_VER}/kata-static-${KATA_VER}-${ARCH}.tar.zst"
-# Example for 4.4.0:
-#   amd64: ccbc0cbc591089d0c57012b78da64b23ef43e0bac0f869dc7bfebe8588c33986
-#   arm64: 9dd4407d4b756858fe9ce33322a605f5a932743839a8ec47108e8513dcc3aaa3
-sha256sum "kata-static-${KATA_VER}-${ARCH}.tar.zst"
-
-sudo tar --zstd -xf "kata-static-${KATA_VER}-${ARCH}.tar.zst" -C /
-rm -f "kata-static-${KATA_VER}-${ARCH}.tar.zst"
+# Chained with &&: nothing is unpacked unless the digest matches.
+echo "${KATA_SHA256}  kata-static-${KATA_VER}-${ARCH}.tar.zst" | sha256sum --check --strict - \
+  && sudo tar --zstd -xf "kata-static-${KATA_VER}-${ARCH}.tar.zst" -C / \
+  && rm -f "kata-static-${KATA_VER}-${ARCH}.tar.zst"
 ```
 
 Register the `kata` runtime in `/etc/docker/daemon.json` pointing at the
@@ -445,18 +458,21 @@ Budget per running Kata `dind` sidecar:
   in `dind-kata-data`: it starts at a few megabytes and grows only as images
   and layers are pulled, up to the configured cap. It does not shrink
   automatically after `docker system prune` (reclaim host space by recreating
-  the `dind-kata-data` volume; see [Troubleshooting](#troubleshooting)).
+  the `dind-kata-data` volume; see [Troubleshooting](#troubleshooting)). The
+  size is applied only when `docker.img` is created: raising
+  `DSH_DIND_KATA_DISK_SIZE` on an existing volume changes nothing (`dind`
+  logs a warning with the real size), so recreate the volume to resize.
 
-### Optional: `tmpfs` instead of the sparse `ext4` disk (ephemeral workloads)
+### `tmpfs` instead of the sparse `ext4` disk is not supported
 
-Kata's stock guest kernel enables `CONFIG_TMPFS_XATTR=y`, so `overlayfs` can
-also run on a RAM-backed `tmpfs` if you prefer ephemeral builds with no disk
-image (at the cost of VM RAM and losing cached images on restart). To do that,
-use a local Compose override mounting `tmpfs` at `/var/lib/docker` and
-switching `entrypoint` back to `/usr/local/bin/dind-guard.sh` (note that you
-still need `/sys` and `/proc/sys` writable under `privileged: false`). For
-most deployments, the default sparse `ext4` loopback image is safer and keeps
-pulled images cached.
+Kata's stock guest kernel could run `overlayfs` on a RAM-backed `tmpfs`, but
+this overlay does not offer it: `dind-kata-entrypoint.sh` is what makes `/sys`
+and `/proc/sys` writable, rewrites the DNS servers and then loop-mounts the
+`ext4` image, and `dockerd` cannot start without the first two under
+`privileged: false`. Going back to `dind-guard.sh` as the entrypoint therefore
+leaves `dind` unable to start or to resolve names. To reclaim disk space, or to
+start from an empty image cache, recreate the `dind-kata-data` volume (see
+[Troubleshooting](#troubleshooting)).
 
 ## Combining with GitHub Login / Pocket ID / tsdproxy
 
