@@ -82,7 +82,8 @@ Both overlays share the same Harness-side configuration, TLS setup, and
   `/workspace` and `/certs/client` over `virtiofs` (`virtiofsd`) in the same
   UID/GID space as the host and the `runc` Harness — no Linux user namespace
   remapping is involved, so Sysbox's Linux ≥ 5.19 idmapped-mount requirement
-  does not apply. Only `/workspace` is shared: Superagent Ticket directories
+  does not apply (see the [Security model](#security-model) for what that
+  means for a host-directory workspace). Only `/workspace` is shared: Superagent Ticket directories
   must live under `/workspace` (see
   [superagent.md](superagent.md#moving-the-ticket-directory-root)).
 - **DNS inside the Kata VM (`DSH_DIND_KATA_DNS`):** on user-defined Compose
@@ -137,6 +138,29 @@ Both overlays share the same Harness-side configuration, TLS setup, and
   that can talk to `dind:2376` can mount `/workspace` as root in an inner
   container and write anywhere inside `/workspace`. Scope the workspace to what
   those sessions should access (a single repository for the Superagent).
+- **The shared workspace crosses the VM boundary: use a named volume for
+  untrusted repositories.** Because `virtiofsd` serves `/workspace` in the
+  host's UID/GID space with no idmapping (see above), root in the guest is
+  root over the files behind `/workspace` on the host. Test code that reaches
+  `dind` can create root-owned files there, including setuid ones. If
+  `DSH_WORKSPACE` or `DSH_SUPERAGENT_WORKSPACE` is a host directory, a host
+  user or process that later executes a file from it can be handed root. The
+  VM boundary does not prevent this, since the share is writable by design.
+  - **Untrusted code** (public or contributor-supplied repositories, the
+    Superagent on such a repository): leave the workspace a **named Docker
+    volume**, the default (`dsh-workspace`, `dsh-superagent-workspace`). Its
+    files live under Docker's data root, which host users do not normally
+    execute from. You lose editing the project from the host; work through
+    the Harness, or copy files out and inspect them before running anything.
+  - **Host directory** (`DSH_WORKSPACE=/abs/path/to/project`): only for
+    repositories you trust as much as your own shell, and keep host-side
+    execution of files in that directory off (do not run binaries or scripts
+    from it on the host; review what appears there first). A `nosuid` flag on
+    the container's bind mount does not help: the guest creates the file
+    regardless, and what matters is how the host reaches it afterwards.
+  - The Harness itself is not affected: it runs with `no-new-privileges` and
+    `cap_drop: ALL`, so it cannot gain privileges from such a file.
+  - Whether `virtiofsd` can be hardened is tracked in #380.
 - **What remains shared:** the KVM/QEMU hypervisor and `virtiofsd` boundary
   (not the host Linux kernel — unlike Sysbox, which shares the host kernel),
   outbound network access (inner containers reach whatever `dind` can reach,
@@ -279,6 +303,11 @@ Optional: set `DSH_DIND_KATA_DISK_SIZE` (default `20G`, e.g. `40G`) before the
 first start to change the sparse `ext4` disk size for `/var/lib/docker`, or
 `DSH_DIND_KATA_DNS` (e.g. `192.168.1.1` or `1.1.1.1 8.8.8.8`) to override the
 DNS servers used inside the Kata VM.
+
+The examples above use a host directory for convenience. For untrusted
+repositories keep the default named volume instead (omit `DSH_WORKSPACE` /
+`DSH_SUPERAGENT_WORKSPACE`): see
+[Security model](#security-model).
 
 Check that both `dind` and `deepseek-harness` become healthy:
 

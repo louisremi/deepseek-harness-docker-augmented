@@ -356,11 +356,14 @@ If the repository's test suite spins up disposable containers (for example
 swappable overlays are provided:
 
 - **VM-isolated with [Kata Containers](https://katacontainers.io/)
-  (recommended on KVM-capable hosts, especially for public repositories):**
+  (recommended on KVM-capable hosts; for untrusted repositories keep the
+  workspace a named volume, see the guide's security model):**
   add [compose.dind-kata.yaml](../compose.dind-kata.yaml) and then
   [compose.dind-kata.superagent.yaml](../compose.dind-kata.superagent.yaml).
   Runs `dind` in a lightweight QEMU microVM with its own guest Linux kernel
   (`runtime-rs`), so a kernel exploit in test code stops at the hypervisor.
+  The shared `/workspace` is the exception: with a host directory, root in
+  `dind` can plant root-owned files in it.
   Guide: [docs/kata-docker.md](kata-docker.md).
 - **OS-level isolation with [Nestybox Sysbox](https://github.com/nestybox/sysbox)
   (when `/dev/kvm` is unavailable):** add
