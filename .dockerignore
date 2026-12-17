@@ -13,3 +13,4 @@
 !scripts/patch-dsh-tool-jobs.mjs
 !scripts/test-dsh-tool-jobs.mjs
 !scripts/check-superagent-deps.mjs
+!superagent/friction-log.md

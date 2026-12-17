@@ -70,6 +70,10 @@ run() { docker run --rm "${hardening[@]}" --entrypoint bash "${image}" -ec "$1";
 pass() { printf 'ok   %s\n' "$1"; }
 warn() { printf 'WARN %s\n' "$1" >&2; [[ -z "${GITHUB_ACTIONS:-}" ]] || printf '::warning::%s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
+# Read logs into a string first: `docker logs | grep -q` under pipefail fails
+# with SIGPIPE whenever grep matches before docker logs finishes writing.
+logs() { docker logs "$@" 2>&1 || true; }
+logged() { local c="$1"; shift; grep "$@" <<<"$(logs "${c}")"; }
 
 arg() {  # read an ARG default from the Dockerfile
   sed -n "s/^ARG $1=//p" "${root}/Dockerfile" | head -n1
@@ -317,7 +321,30 @@ run 'test "${DSH_AGENTS_HOME}" = /opt/deepseek-harness-augmented/agents && test 
   || fail "DSH_AGENTS_HOME/AGENTS.md missing or writable"
 cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents/AGENTS.md) "${root}/agents/AGENTS.md" \
   || fail "baked AGENTS.md differs from agents/AGENTS.md"
-pass "agents/AGENTS.md baked at \$DSH_AGENTS_HOME, read-only"
+if [[ "${variant}" == superagent ]]; then
+  run '
+    f=/opt/deepseek-harness-augmented/agents-friction/AGENTS.md
+    test -s "$f"
+    test "$(stat -c "%U:%G %a" "$f")" = "root:root 644"
+    ! test -w "$f"
+    grep -qF "agents-friction/AGENTS.md" /opt/devtools/MANIFEST.txt
+  ' || fail "superagent agents-friction/AGENTS.md missing, writable, or absent from MANIFEST.txt"
+  cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents-friction/AGENTS.md) \
+         <(cat "${root}/agents/AGENTS.md"; printf '\n'; cat "${root}/superagent/friction-log.md") \
+    || fail "baked agents-friction/AGENTS.md differs from agents/AGENTS.md + superagent/friction-log.md"
+  pass "agents/AGENTS.md and superagent agents-friction/AGENTS.md baked, read-only"
+else
+  run 'test ! -e /opt/deepseek-harness-augmented/agents-friction && test ! -e /tmp/friction-log' \
+    || fail "${variant} must not contain agents-friction or a stray /tmp/friction-log"
+  friction_warn_c="dsh-augmented-smoke-friction-warn-${suffix}"; containers+=("${friction_warn_c}")
+  docker run --name "${friction_warn_c}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_AUGMENTED_SEED=0 --env DSH_SUPERAGENT_FRICTION_LOGS=on \
+    "${image}" true >/dev/null 2>&1 || true
+  logged "${friction_warn_c}" -qF 'augmented: warning: DSH_SUPERAGENT_FRICTION_LOGS is only supported in the superagent variant; ignoring' \
+    || { logs "${friction_warn_c}" >&2; fail "${variant}: no warning when DSH_SUPERAGENT_FRICTION_LOGS=on is set"; }
+  pass "agents/AGENTS.md baked at \$DSH_AGENTS_HOME, read-only; no agents-friction (warns and ignores DSH_SUPERAGENT_FRICTION_LOGS)"
+fi
 
 # --- 6. per-project TMPDIR via BASH_ENV ---------------------------------------
 # dsh runs every tool call as `bash -c` (inside bwrap on the bwrap variant,
@@ -635,10 +662,6 @@ superagent_ready() {  # superagent_ready <name> <port>: dsh-superagent registere
   code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$2/augmented-smoke-unregistered")"
   [[ "${code}" == 404 ]] || fail "superagent ($1): an unregistered path answered ${code}, not 404; the activation check proves nothing"
 }
-# Read logs into a string first: `docker logs | grep -q` under pipefail fails
-# with SIGPIPE whenever grep matches before docker logs finishes writing.
-logs() { docker logs "$@" 2>&1 || true; }
-logged() { local c="$1"; shift; grep "$@" <<<"$(logs "${c}")"; }
 
 volume="dsh-augmented-smoke-home-${suffix}"; volumes+=("${volume}")
 docker volume create "${volume}" >/dev/null
@@ -1209,6 +1232,44 @@ YAML
   logged "${bad_cfg}" -qF 'augmented: invalid declarative Superagent configuration' \
     || { logs "${bad_cfg}" >&2; fail "superagent: no 'invalid declarative Superagent configuration' message for an invalid DSH_SUPERAGENT_GITHUB_REPOSITORY"; }
   pass "superagent: invalid declarative config fails closed"
+
+  # Opt-in friction-log mode: switches DSH_AGENTS_HOME for dsh when enabled,
+  # and fails closed on invalid values or a custom DSH_AGENTS_HOME conflict.
+  friction_c="dsh-augmented-smoke-sa-friction-${suffix}"
+  friction_port="$(start "${friction_c}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_DESKTOP_ENABLED=0 --env DSH_SUPERAGENT_FRICTION_LOGS=1)"
+  wait_ready "${friction_c}" "${friction_port}"
+  logged "${friction_c}" -qF 'augmented: friction-log mode enabled (DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents-friction)' \
+    || { logs "${friction_c}" >&2; fail "superagent: no startup notice when DSH_SUPERAGENT_FRICTION_LOGS=1"; }
+  in_container "${friction_c}" '
+    found=0
+    for f in /proc/[0-9]*/environ; do
+      [ -r "$f" ] || continue
+      if tr "\0" "\n" < "$f" | grep -qx "DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents-friction"; then
+        found=1
+        break
+      fi
+    done
+    test "$found" = 1
+  ' || fail "superagent: DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents-friction did not reach dsh"
+  docker stop --time 60 "${friction_c}" >/dev/null
+  friction_bad_c="dsh-augmented-smoke-sa-friction-bad-${suffix}"; containers+=("${friction_bad_c}")
+  docker run --name "${friction_bad_c}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_SUPERAGENT_FRICTION_LOGS=maybe \
+    "${image}" true >/dev/null 2>&1 \
+    && fail "superagent: container started despite invalid DSH_SUPERAGENT_FRICTION_LOGS"
+  logged "${friction_bad_c}" -qF "augmented: DSH_SUPERAGENT_FRICTION_LOGS must be a boolean" \
+    || { logs "${friction_bad_c}" >&2; fail "superagent: no boolean error message for invalid DSH_SUPERAGENT_FRICTION_LOGS"; }
+  friction_conflict_c="dsh-augmented-smoke-sa-friction-conflict-${suffix}"; containers+=("${friction_conflict_c}")
+  docker run --name "${friction_conflict_c}" "${hardening[@]}" --shm-size 1g \
+    --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_AGENTS_HOME=/tmp/custom-agents --env DSH_SUPERAGENT_FRICTION_LOGS=1 \
+    "${image}" true >/dev/null 2>&1 \
+    && fail "superagent: container started despite DSH_SUPERAGENT_FRICTION_LOGS + custom DSH_AGENTS_HOME conflict"
+  logged "${friction_conflict_c}" -qF 'augmented: DSH_SUPERAGENT_FRICTION_LOGS cannot be combined with a custom DSH_AGENTS_HOME (/tmp/custom-agents)' \
+    || { logs "${friction_conflict_c}" >&2; fail "superagent: no conflict error message for custom DSH_AGENTS_HOME"; }
+  pass "superagent: DSH_SUPERAGENT_FRICTION_LOGS switches DSH_AGENTS_HOME when enabled and fails closed on invalid values or custom DSH_AGENTS_HOME"
 fi
 
 # DEEPSEEK_API_KEY_FILE and generic DSH_SECRET_<NAME>_FILE (all variants): the
