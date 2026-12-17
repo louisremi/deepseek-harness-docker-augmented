@@ -63,6 +63,14 @@ fence_patch() {
     && grep -qF "grep -c 'deepseek-harness-augmented: cross-site page loads'" Dockerfile \
     && grep -qF 'PATCH GUARD:' scripts/patch-dsh-fence.mjs
 }
+tool_jobs_patch() {
+  grep -qxF 'COPY scripts/patch-dsh-tool-jobs.mjs scripts/test-dsh-tool-jobs.mjs /usr/local/lib/deepseek-harness-augmented/' Dockerfile \
+    && grep -qF 'f="${DSH_MODULES}/dsh-tool-jobs/lib/index.js"' Dockerfile \
+    && grep -qF 'node /usr/local/lib/deepseek-harness-augmented/test-dsh-tool-jobs.mjs "$f"' Dockerfile \
+    && grep -qF 'node /usr/local/lib/deepseek-harness-augmented/patch-dsh-tool-jobs.mjs "$f"' Dockerfile \
+    && grep -qF "grep -c 'deepseek-harness-augmented: job_output wait visibility'" Dockerfile \
+    && grep -qF 'PATCH GUARD:' scripts/patch-dsh-tool-jobs.mjs
+}
 agents_home() {
   local tmp rc=0
   grep -qF "grep -q '\"DSH_AGENTS_HOME\"'" Dockerfile \
@@ -96,6 +104,7 @@ copy_sources_in_context() {
 check "bubblewrap contract assertion (bwrap variant) + sandbox-chain guard present, no local install, no setuid" bwrap_contract
 check "SameSite=Lax patch + guard present" lax_patch
 check "cross-site page-load patch: test, then guarded patch, of dsh-client-connection" fence_patch
+check "job_output wait-visibility patch: test, then guarded patch, of dsh-tool-jobs" tool_jobs_patch
 check "model-facing AGENTS.md wired through DSH_AGENTS_HOME (with guard)" agents_home
 check "BASH_ENV script baked, wired and syntax-checked in the build; compose sets no TMPDIR" bash_env
 check "every COPY source is allowed by the .dockerignore allow-list" copy_sources_in_context
@@ -456,7 +465,9 @@ superagent_overlay() {
   # Its own project and volumes, mounted at compose.yaml's paths so they
   # replace the personal Harness home and DSH_WORKSPACE: its Executors run
   # with danger-full-access on agents steered by other people's issues.
-  # Desktop/noVNC/CDP are off by default, and CPU/memory are bounded.
+  # Desktop/noVNC/CDP are off by default, and CPU/memory are bounded. The
+  # removed DSH_SUPERAGENT_GH_TOKEN is still passed through, unchanged, so the
+  # entrypoint refuses a value left in an old .env.superagent.
   local o=compose.superagent.yaml
   [[ "$(yq '.name' "${o}")" == dsh-superagent ]] \
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' "${o}")" == 'dsh-superagent-home:/home/node/.dsh,${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
@@ -466,8 +477,10 @@ superagent_overlay() {
     && ! yq '.services.deepseek-harness.ports[]' "${o}" | grep -q ':6080' \
     && [[ -n "$(yq '.services.deepseek-harness.mem_limit // ""' "${o}")" ]] \
     && [[ -n "$(yq '.services.deepseek-harness.cpus // ""' "${o}")" ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DSH_GITHUB_AUTH_ALLOWED_USERS // ""' "${o}")" == '' ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DSH_SUPERAGENT_GH_TOKEN // ""' "${o}")" == '${DSH_SUPERAGENT_GH_TOKEN:-}' ]] \
     && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}" \
-    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN):[[:space:]]+[^[:space:]$]' "${o}"
+    && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN|DSH_GITHUB_AUTH_CLIENT_SECRET):[[:space:]]+[^[:space:]$]' "${o}" compose.yaml
 }
 superagent_secret_hygiene() {
   # Tokens passed to augmented-entrypoint must be unset before exec and never echoed.
@@ -652,6 +665,117 @@ SH
   rm -rf "${t}"
   return "${rc}"
 }
+superagent_friction_logs() {
+  local v
+  test -s superagent/friction-log.md \
+    && grep -qF 'louisremi/dsh-software-factory' superagent/friction-log.md \
+    && grep -qF -- '--label friction-log' superagent/friction-log.md \
+    && grep -qxF 'COPY superagent/friction-log.md /out/friction-log.md' Dockerfile \
+    && grep -qxF 'FROM friction-none AS friction-for-superagent' Dockerfile \
+    && grep -qF 'SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain friction-log instructions' Dockerfile \
+    && grep -qF 'DSH_SUPERAGENT_FRICTION_LOGS: ${DSH_SUPERAGENT_FRICTION_LOGS:-}' compose.superagent.yaml \
+    && grep -qF 'agents-friction' scripts/write-manifest.sh \
+    || return 1
+  for v in default bwrap ungoogled; do
+    grep -qxF "FROM friction-none AS friction-for-${v}" Dockerfile || return 1
+  done
+}
+entrypoint_friction_logs_tests() {
+  local t ep_sa ep_other fake_ep rc=0 err out val
+  t="$(mktemp -d)"
+  ep_sa="${t}/augmented-entrypoint-sa"
+  ep_other="${t}/augmented-entrypoint-other"
+  fake_ep="${t}/fake-upstream-entrypoint"
+  cat > "${fake_ep}" <<'SH'
+#!/bin/sh
+exec node -e 'process.stdout.write(JSON.stringify(process.env))'
+SH
+  chmod +x "${fake_ep}"
+  mkdir -p "${t}/home" "${t}/agents" "${t}/agents-friction"
+  printf '# base\n' > "${t}/agents/AGENTS.md"
+  printf '# base + friction\n' > "${t}/agents-friction/AGENTS.md"
+
+  sed \
+    -e "s|^default_agents_home=/opt/deepseek-harness-augmented/agents$|default_agents_home=${t}/agents|" \
+    -e "s|^friction_agents_home=/opt/deepseek-harness-augmented/agents-friction$|friction_agents_home=${t}/agents-friction|" \
+    -e "s|^exec /usr/local/bin/deepseek-harness-entrypoint \"\\\$@\"$|exec \"${fake_ep}\" \"\\\$@\"|" \
+    scripts/augmented-entrypoint > "${ep_sa}"
+  sed \
+    -e "s|^default_agents_home=/opt/deepseek-harness-augmented/agents$|default_agents_home=${t}/agents|" \
+    -e "s|^friction_agents_home=/opt/deepseek-harness-augmented/agents-friction$|friction_agents_home=${t}/no-agents-friction|" \
+    -e "s|^exec /usr/local/bin/deepseek-harness-entrypoint \"\\\$@\"$|exec \"${fake_ep}\" \"\\\$@\"|" \
+    scripts/augmented-entrypoint > "${ep_other}"
+  if cmp -s scripts/augmented-entrypoint "${ep_sa}" || cmp -s "${ep_sa}" "${ep_other}"; then
+    echo "  could not stub friction_agents_home/exec in augmented-entrypoint" >&2
+    rm -rf "${t}"
+    return 1
+  fi
+  chmod +x "${ep_sa}" "${ep_other}"
+
+  check_home_eq() {  # check_home_eq <label> <ep> <expected DSH_AGENTS_HOME> <expected stderr substring or empty> <env...>
+    local label="$1" ep="$2" want_home="$3" want_err="$4"; shift 4
+    local got_home
+    err="$(mktemp "${t}/err.XXXXXX")"
+    if ! out="$(env -i PATH="${PATH}" HOME="${t}/home" DSH_HOME="${t}/home" DSH_AUGMENTED_SEED=0 "$@" "${ep}" web 2>"${err}")"; then
+      echo "  ${label}: unexpected failure: $(cat "${err}")" >&2; rc=1; return
+    fi
+    got_home="$(printf '%s' "${out}" | node -e 'const e = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.stdout.write(e.DSH_AGENTS_HOME ?? "<unset>")')"
+    if [[ "${got_home}" != "${want_home}" ]]; then
+      echo "  ${label}: got DSH_AGENTS_HOME='${got_home}', expected '${want_home}'" >&2; rc=1
+    fi
+    if [[ -n "${want_err}" ]]; then
+      grep -qF "${want_err}" "${err}" || { echo "  ${label}: missing stderr '${want_err}', got: $(cat "${err}")" >&2; rc=1; }
+    elif [[ -s "${err}" ]]; then
+      echo "  ${label}: unexpected stderr: $(cat "${err}")" >&2; rc=1
+    fi
+  }
+  expect_friction_fail() {  # expect_friction_fail <label> <ep> <expected stderr substring> <env...>
+    local label="$1" ep="$2" want_err="$3"; shift 3
+    err="$(mktemp "${t}/err.XXXXXX")"
+    if env -i PATH="${PATH}" HOME="${t}/home" DSH_HOME="${t}/home" DSH_AUGMENTED_SEED=0 "$@" "${ep}" web >/dev/null 2>"${err}"; then
+      echo "  ${label}: unexpectedly succeeded" >&2; rc=1; return
+    fi
+    grep -qF "${want_err}" "${err}" || { echo "  ${label}: missing stderr '${want_err}', got: $(cat "${err}")" >&2; rc=1; }
+  }
+
+  # Off by default and explicit falsey values leave DSH_AGENTS_HOME untouched.
+  check_home_eq "unset" "${ep_sa}" "${t}/agents" "" "DSH_AGENTS_HOME=${t}/agents"
+  for val in "" 0 false FALSE no No; do
+    check_home_eq "off (${val:-empty})" "${ep_sa}" "${t}/agents" "" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+  done
+  check_home_eq "off with custom DSH_AGENTS_HOME" "${ep_sa}" "/custom/agents" "" "DSH_AGENTS_HOME=/custom/agents" "DSH_SUPERAGENT_FRICTION_LOGS=0"
+
+  # Truthy values switch DSH_AGENTS_HOME on superagent (default or unset DSH_AGENTS_HOME).
+  for val in 1 true TRUE yes Yes; do
+    check_home_eq "on (${val})" "${ep_sa}" "${t}/agents-friction" "augmented: friction-log mode enabled" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+  done
+  check_home_eq "on with unset DSH_AGENTS_HOME" "${ep_sa}" "${t}/agents-friction" "augmented: friction-log mode enabled" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+
+  # Non-superagent variant warns and ignores when enabled.
+  check_home_eq "non-superagent warns and ignores" "${ep_other}" "${t}/agents" "only supported in the superagent variant; ignoring" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+
+  # Fail-closed cases: invalid booleans and custom DSH_AGENTS_HOME conflict.
+  for val in maybe 2 on; do
+    expect_friction_fail "invalid value (${val}) on superagent" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS must be a boolean" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+    # Other variants ignore the variable whatever its value.
+    check_home_eq "invalid value (${val}) on other variant warns and ignores" "${ep_other}" "${t}/agents" "only supported in the superagent variant; ignoring" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+  done
+  # A trailing slash on the default path is not a custom DSH_AGENTS_HOME.
+  check_home_eq "default path with trailing slash" "${ep_sa}" "${t}/agents-friction" "augmented: friction-log mode enabled" "DSH_AGENTS_HOME=${t}/agents//" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+  expect_friction_fail "custom DSH_AGENTS_HOME conflict" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS cannot be combined with a custom DSH_AGENTS_HOME (/custom/agents)" "DSH_AGENTS_HOME=/custom/agents" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+  expect_friction_fail "empty DSH_AGENTS_HOME conflict" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS cannot be combined with a custom DSH_AGENTS_HOME ()" "DSH_AGENTS_HOME=" "DSH_SUPERAGENT_FRICTION_LOGS=1"
+
+  # Informational invocations skip friction-log handling completely.
+  if ! out="$(env -i PATH="${PATH}" HOME="${t}/home" DSH_HOME="${t}/home" DSH_AUGMENTED_SEED=0 \
+      "DSH_AGENTS_HOME=${t}/agents" DSH_SUPERAGENT_FRICTION_LOGS=invalid "${ep_sa}" --version 2>/dev/null)"; then
+    echo "  is_info_cmd (--version) should skip DSH_SUPERAGENT_FRICTION_LOGS validation" >&2; rc=1
+  elif ! printf '%s' "${out}" | node -e 'const e = JSON.parse(require("node:fs").readFileSync(0, "utf8")); process.exit(e.DSH_AGENTS_HOME === process.argv[1] ? 0 : 1)' "${t}/agents"; then
+    echo "  is_info_cmd (--version) modified DSH_AGENTS_HOME" >&2; rc=1
+  fi
+
+  rm -rf "${t}"
+  return "${rc}"
+}
 superagent_egress_overlay() {
   # Optional egress-allowlist proxy: pinned Squid, hardened, internal-only
   # network for deepseek-harness, private/metadata/tailnet IPs denied.
@@ -684,10 +808,12 @@ else
   skip_or_strict "yq not installed (superagent overlay checks)"
 fi
 check "augmented-entrypoint unsets secret env vars before exec and never echoes them" superagent_secret_hygiene
+check "superagent friction-log prompt wired only in superagent variant, compose and manifest" superagent_friction_logs
 if command -v node >/dev/null; then
   check "augmented-entrypoint DSH_SECRET_<NAME>_FILE: exports secrets, preserves special chars, unsets _FILE, fails closed" entrypoint_secret_files_tests
+  check "augmented-entrypoint DSH_SUPERAGENT_FRICTION_LOGS: opt-in toggle, non-superagent warning, fail-closed validation and conflicts" entrypoint_friction_logs_tests
 else
-  skip_or_strict "node not installed (augmented-entrypoint DSH_SECRET_<NAME>_FILE tests)"
+  skip_or_strict "node not installed (augmented-entrypoint DSH_SECRET_<NAME>_FILE and DSH_SUPERAGENT_FRICTION_LOGS tests)"
 fi
 
 step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
@@ -698,8 +824,8 @@ step "Sysbox DinD overlay (compose.dind-sysbox.yaml)"
 dind_sysbox_pin() {
   local line
   line="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
-  grep -Eq '^docker\.io/library/docker:27\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
-    || { echo "  dind image must be docker.io/library/docker:27.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
+  grep -Eq '^docker\.io/library/docker:29\.[0-9]+\.[0-9]+-dind@sha256:[0-9a-f]{64}$' <<<"${line}" \
+    || { echo "  dind image must be docker.io/library/docker:29.<Y.Z>-dind@sha256:<digest>, got ${line}" >&2; return 1; }
 }
 # keys_are <file> <yq path> <expected keys, sorted, comma-separated>
 keys_are() {
@@ -767,13 +893,93 @@ dind_guard() {
     && ! grep -qF 'scope link |' "${g}"
 }
 if command -v yq >/dev/null 2>&1; then
-  check "Sysbox DinD image pinned by 27.x-dind tag+digest" dind_sysbox_pin
+  check "Sysbox DinD image pinned by 29.x-dind tag+digest" dind_sysbox_pin
   check "Sysbox DinD overlay: exactly the allowed keys; sysbox-runc, unprivileged, guarded, TLS, compose.yaml's workspace, no Harness home" dind_sysbox_overlay
   check "Sysbox DinD Superagent companion: only dind's /workspace, the Superagent's own" dind_sysbox_superagent
 else
   skip_or_strict "yq not installed (Sysbox DinD overlay checks)"
 fi
 check "dind-guard.sh: parses, fails closed, firewalls before exec'ing the image's entrypoint" dind_guard
+
+step "Kata DinD overlay (compose.dind-kata.yaml)"
+# Same strict allow-list discipline as compose.dind-sysbox.yaml: every key of
+# both services and of the file is checked here, plus pin parity with Sysbox.
+dind_kata_pin() {
+  local sysbox_img kata_img
+  sysbox_img="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
+  kata_img="$(yq '.services.dind.image' compose.dind-kata.yaml)"
+  [[ "${kata_img}" == "${sysbox_img}" ]] \
+    || { echo "  compose.dind-kata.yaml dind image '${kata_img}' differs from compose.dind-sysbox.yaml '${sysbox_img}'" >&2; return 1; }
+}
+dind_kata_overlay() {
+  local o=compose.dind-kata.yaml
+  keys_are "${o}" '.' services,volumes \
+    && keys_are "${o}" '.services' deepseek-harness,dind \
+    && keys_are "${o}" '.volumes' dind-certs-ca,dind-certs-client,dind-kata-data \
+    && value_is "${o}" '[.volumes[]] | all_c(. == null)' true \
+    && keys_are "${o}" '.services.dind' cap_add,device_cgroup_rules,entrypoint,environment,healthcheck,image,privileged,restart,runtime,security_opt,tmpfs,volumes \
+    && value_is "${o}" '.services.dind.runtime' kata \
+    && value_is "${o}" '.services.dind.privileged' false \
+    && value_is "${o}" '.services.dind.cap_add | join(",")' ALL \
+    && value_is "${o}" '.services.dind.security_opt | join(",")' 'apparmor=unconfined,seccomp=unconfined' \
+    && value_is "${o}" '.services.dind.device_cgroup_rules | join(",")' 'a *:* rwm' \
+    && value_is "${o}" '.services.dind.tmpfs | join(",")' '/var/lib/docker' \
+    && value_is "${o}" '.services.dind.entrypoint | join(" ")' '/bin/sh /usr/local/bin/dind-kata-entrypoint.sh' \
+    && value_is "${o}" '.services.dind.healthcheck.test | join(" ")' 'CMD /bin/sh /usr/local/bin/dind-kata-entrypoint.sh check' \
+    && value_is "${o}" '.services.dind.environment | to_entries | map(.key + "=" + .value) | join(",")' \
+         'DOCKER_TLS_CERTDIR=/certs,DOCKER_TLS_SAN=DNS:dind,DSH_DIND_KATA_DISK_SIZE=${DSH_DIND_KATA_DISK_SIZE:-20G},DSH_DIND_KATA_DNS=${DSH_DIND_KATA_DNS:-}' \
+    && value_is "${o}" '.services.dind.volumes | join(",")' \
+         "./dind/dind-kata-entrypoint.sh:/usr/local/bin/dind-kata-entrypoint.sh:ro,./dind/dind-guard.sh:/usr/local/bin/dind-guard.sh:ro,dind-certs-ca:/certs/ca,dind-certs-client:/certs/client,dind-kata-data:/var/lib/docker-backing,$(workspace_of compose.yaml deepseek-harness)" \
+    && keys_are "${o}" '.services.deepseek-harness' depends_on,environment,volumes \
+    && value_is "${o}" '.services.deepseek-harness.environment | to_entries | map(.key + "=" + .value) | join(",")' \
+         'DOCKER_HOST=tcp://dind:2376,DOCKER_TLS_VERIFY=1,DOCKER_CERT_PATH=/certs/client' \
+    && value_is "${o}" '.services.deepseek-harness.volumes | join(",")' 'dind-certs-client:/certs/client:ro' \
+    && value_is "${o}" '.services.deepseek-harness.depends_on | to_entries | map(.key + "=" + .value.condition) | join(",")' \
+         'dind=service_healthy'
+}
+dind_kata_superagent() {
+  # Replaces dind's /workspace with the Superagent's own, and nothing else.
+  local o=compose.dind-kata.superagent.yaml
+  keys_are "${o}" '.' services \
+    && keys_are "${o}" '.services' dind \
+    && keys_are "${o}" '.services.dind' volumes \
+    && value_is "${o}" '.services.dind.volumes | join(",")' "$(workspace_of compose.superagent.yaml deepseek-harness)"
+}
+# ci.yml downloads kata-static with its own KATA_VER and amd64 sha256 (Renovate
+# cannot bump a pin that needs a new digest): they must equal the guide's.
+dind_kata_ci_pin() {
+  local ci_ver doc_ver ci_sha
+  ci_ver="$(sed -n 's/^ *KATA_VER=\(.*\)$/\1/p' .github/workflows/ci.yml | head -n 1)"
+  doc_ver="$(sed -n 's/^KATA_VER=\(.*\)$/\1/p' docs/kata-docker.md | head -n 1)"
+  ci_sha="$(grep -o '[0-9a-f]\{64\}  /tmp/kata-static\.tar\.zst' .github/workflows/ci.yml | cut -c1-64)"
+  [[ -n "${ci_ver}" && "${ci_ver}" == "${doc_ver}" ]] \
+    || { echo "  KATA_VER differs: ci.yml '${ci_ver}', docs/kata-docker.md '${doc_ver}'" >&2; return 1; }
+  [[ "${ci_sha}" =~ ^[0-9a-f]{64}$ ]] \
+    || { echo "  ci.yml's kata-static sha256 not found" >&2; return 1; }
+  grep -qF "amd64) KATA_SHA256=${ci_sha}" docs/kata-docker.md \
+    || { echo "  ci.yml's kata-static amd64 sha256 is not the one in docs/kata-docker.md" >&2; return 1; }
+}
+dind_kata_entrypoint() {
+  local e=dind/dind-kata-entrypoint.sh
+  sh -n "${e}" \
+    && grep -qx 'set -eu' "${e}" \
+    && grep -qF "grep -Eq '^[1-9][0-9]*[GMK]\$'" "${e}" \
+    && grep -qF '127\.0\.0\.11' "${e}" \
+    && grep -qF 'mkfs.ext4 -q -F -L dind-data "${tmp}"' "${e}" \
+    && grep -qF 'mv "${tmp}" "${img}"' "${e}" \
+    && grep -qF 'e2fsck -p "${img}"' "${e}" \
+    && grep -qF '[ "$(fs_type_of "${target}")" = ext4 ]' "${e}" \
+    && grep -qx 'exec /bin/sh "${guard}" "\$@"' "${e}"
+}
+if command -v yq >/dev/null 2>&1; then
+  check "Kata DinD image matches Sysbox DinD pin" dind_kata_pin
+  check "Kata DinD overlay: exactly the allowed keys; kata runtime, privileged=false, explicit guest caps, ext4 loop backing, guarded, TLS, compose.yaml's workspace, no Harness home" dind_kata_overlay
+  check "Kata DinD Superagent companion: only dind's /workspace, the Superagent's own" dind_kata_superagent
+else
+  skip_or_strict "yq not installed (Kata DinD overlay checks)"
+fi
+check "Kata DinD: KATA_VER and amd64 sha256 in ci.yml equal docs/kata-docker.md" dind_kata_ci_pin
+check "dind-kata-entrypoint.sh: parses, fails closed, validates disk size, mounts ext4 loop, execs dind-guard.sh" dind_kata_entrypoint
 
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
 pocket_id_pin() {
@@ -853,10 +1059,13 @@ compose_merges() {
   docker compose -f compose.yaml config -q \
     && docker compose -f compose.yaml -f compose.bwrap.yaml config -q \
     && docker compose -f compose.yaml -f compose.dind-sysbox.yaml config -q \
+    && docker compose -f compose.yaml -f compose.dind-kata.yaml config -q \
     && docker compose -f compose.yaml -f compose.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.dind-sysbox.yaml -f compose.dind-sysbox.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml -f compose.dind-sysbox.yaml -f compose.dind-sysbox.superagent.yaml config -q \
+    && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.dind-kata.yaml -f compose.dind-kata.superagent.yaml config -q \
+    && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml -f compose.dind-kata.yaml -f compose.dind-kata.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.superagent-egress.yaml config -q \
     && env DSH_AUTH_PUBLIC_URL=https://id.example.com DSH_AUTH_OWNER=owner \
          DSH_OIDC_PUBLIC_URL=https://dsh.example.com DSH_OIDC_ALLOWED_EMAILS=a@b.c \
@@ -878,16 +1087,18 @@ step "CI build trigger covers the image's inputs"
 ci_trigger_covers_copies() {
   # ci.yml builds the image only when a changed file matches its pattern:
   # every scripts/ file the Dockerfile COPYs, and every file the smoke tests
-  # use, must match, or an edit to it would ship untested.
+  # use, must match, or an edit to it would ship untested. (The extractor reads
+  # the pattern of the `image_files` line, which leaves out
+  # scripts/smoke-dind-kata.sh: it tests the sidecar, not the image.)
   local pattern f missing=0
-  pattern="$(grep -E '^ *if grep -Eq .* <<<"\$\{files\}"; then$' .github/workflows/ci.yml | cut -d"'" -f2)"
+  pattern="$(grep -E '^ *if grep -Eq .* <<<"\$\{image_files\}"; then$' .github/workflows/ci.yml | cut -d"'" -f2)"
   [[ -n "${pattern}" ]] || { echo "  image_changed pattern not found in ci.yml" >&2; return 1; }
   while read -r f; do
     grep -Eq "${pattern}" <<<"${f}" || { echo "  ${f} is used by the build or smoke tests but does not trigger it" >&2; missing=1; }
   done < <(
     grep -E '^COPY ' Dockerfile | grep -oE 'scripts/[A-Za-z0-9._-]+'
-    printf '%s\n' scripts/smoke.sh scripts/smoke-oidc.mjs scripts/smoke-egress.sh \
-      compose.yaml compose.superagent.yaml compose.superagent-egress.yaml superagent/squid.conf superagent/ingress-forward.cjs
+    printf '%s\n' scripts/smoke.sh scripts/smoke-github-login.mjs scripts/smoke-oidc.mjs scripts/smoke-egress.sh \
+      compose.yaml compose.superagent.yaml compose.superagent-egress.yaml superagent/squid.conf superagent/ingress-forward.cjs superagent/friction-log.md
   )
   return "${missing}"
 }
@@ -949,7 +1160,7 @@ else
   skip_or_strict "hadolint not installed"
 fi
 if command -v shellcheck >/dev/null 2>&1; then
-  check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env dind/dind-guard.sh
+  check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env dind/dind-guard.sh dind/dind-kata-entrypoint.sh
 else
   skip_or_strict "shellcheck not installed"
 fi
@@ -959,9 +1170,12 @@ check "install-dsh-plugins.mjs parses" node --check scripts/install-dsh-plugins.
 check "augmented-entrypoint parses (sh -n)" sh -n scripts/augmented-entrypoint
 check "augmented-render-agents.mjs parses" node --check scripts/augmented-render-agents.mjs
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
+check "smoke-github-login.mjs parses" node --check scripts/smoke-github-login.mjs
 check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs
 check "patch-dsh-fence.mjs parses" node --check scripts/patch-dsh-fence.mjs
 check "test-dsh-fence.mjs parses" node --check scripts/test-dsh-fence.mjs
+check "patch-dsh-tool-jobs.mjs parses" node --check scripts/patch-dsh-tool-jobs.mjs
+check "test-dsh-tool-jobs.mjs parses" node --check scripts/test-dsh-tool-jobs.mjs
 check "check-superagent-deps.mjs parses" node --check scripts/check-superagent-deps.mjs
 check "test-renovate-versioning.mjs parses" node --check scripts/test-renovate-versioning.mjs
 superagent_deps_checked() {
@@ -1067,6 +1281,19 @@ if (( online )); then
     return "${rc}"
   }
   check "test-dsh-fence.mjs passes on dsh-client-connection of the pinned dsh" fence_test
+
+  step "job_output wait-visibility patch against the pinned dsh"
+  tool_jobs_test() {
+    local version tmp rc=0
+    version="$(base_dsh_version_of "$(base_tag_of "$(base_pin DEFAULT)")")"
+    tmp="$(mktemp -d)"
+    { curl -fsSL "https://registry.npmjs.org/@deepseek-ai/dsh-tool-jobs/-/dsh-tool-jobs-${version}.tgz" \
+        | tar -xz -C "${tmp}" \
+        && node scripts/test-dsh-tool-jobs.mjs "${tmp}/package/lib/index.js"; } || rc=$?
+    rm -rf "${tmp}"
+    return "${rc}"
+  }
+  check "test-dsh-tool-jobs.mjs passes on dsh-tool-jobs of the pinned dsh" tool_jobs_test
 
   step "release binary checksums (download + cross-check)"
   check "checksums match downloads and upstream-published sums" python3 scripts/refresh-checksums.py --verify

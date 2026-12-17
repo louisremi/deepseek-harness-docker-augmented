@@ -1,4 +1,4 @@
-# AGENTS.md: working on deepseek-harness-docker-augmented
+# AGENTS.md: working on dsh-software-factory
 
 Read this before changing anything, whether you are a human or a coding
 agent. Procedures for recurring work are in `docs/maintenance/` (last
@@ -6,7 +6,7 @@ section).
 
 ## What this repository is
 
-It builds `docker.io/louisremi/deepseek-harness-augmented`: a derivative of
+It builds `docker.io/louisremi/dsh-software-factory`: a derivative of
 **every upstream `runzhliu/deepseek-harness` image except `-market`**, kept as
 close to upstream as possible. One Dockerfile, four variants (`VARIANT` build
 arg), each `FROM` the matching upstream image of the same release `<X-rN>`:
@@ -15,12 +15,16 @@ kernels without Landlock; runzhliu/deepseek-harness-docker#35), `ungoogled`
 (`<X-rN>-ungoogled.<U>`) and `superagent` (`FROM` the bwrap base; item 6
 below). On top of each base it adds only:
 
-1. two guarded patches to dsh's compiled code, both for the browser that
-   reaches a remote Harness (the Android PWA launch path needs both): the
+1. three guarded patches to dsh's compiled code: two for the browser that
+   reaches a remote Harness (the Android PWA launch path needs both) — the
    session cookie rewritten from **`SameSite=Strict` to `SameSite=Lax`**, and
    **cross-site top-level page loads** let through the request-source fence
    (`scripts/patch-dsh-fence.mjs`; 0.2.3 refuses them on every route, reported
-   as runzhliu/deepseek-harness-docker#52);
+   as runzhliu/deepseek-harness-docker#52) — plus **`job_output` wait
+   visibility** (`scripts/patch-dsh-tool-jobs.mjs`; issue #365: discloses the
+   configured `waitDefault`/`waitCap` in the `timeout_ms` schema and reports
+   `wait timed out after <ms>ms` when a `wait: true` call expires while the job
+   is still running);
 2. **developer tooling**: apt tools, release binaries (yq, fzf, atuin, ocr),
    npm CLIs and a Python library venv, listed with what each does in the
    "Developer tools" section of `README.md` (AI coding-agent CLIs are out of
@@ -30,10 +34,15 @@ below). On top of each base it adds only:
    on (`ENV DSH_ALWAYS_ON=1`; upstream ships it off; Download/Show files/Edit
    instead of the dead "open locally" buttons; its patch is in upstream's
    `CMD`, and it is deliberately *not* in the seed profile, which would load
-   it twice), and in a seed `web` profile: `@louisremi/dsh-oidc-login`
-   (enabled, inert until `DSH_OIDC_*` is set: sign-in at `/auth/login`
-   through an OIDC provider such as Pocket ID, with its own dsh
-   authentication provider; dsh's own `/` sign-in keeps working),
+   it twice), and in a seed `web` profile: `@louisremi/dsh-github-login`
+   (recommended sign-in, enabled, inert until `DSH_GITHUB_AUTH_CLIENT_ID` is
+   set: "Login with GitHub" button backed by a zero-permission GitHub App with
+   OAuth 2.0 + PKCE `S256` and `login:id` allowlist pinning; dsh's native
+   sign-in keeps working at `/?login=native` and `/?token=`),
+   `@louisremi/dsh-oidc-login` (alternative sign-in, enabled, inert until
+   `DSH_OIDC_*` is set: sign-in at `/auth/login` through an OIDC provider such
+   as Pocket ID, with its own dsh authentication provider; dsh's own `/`
+   sign-in keeps working),
    `dshmarket`, `dsh-plugin-subscriptions`, `@xbzbing/dsh-git-panel`,
    `dsh-plugin-chrome-controller` and `@momojie-s/dsh-workspace-mcp`
    (installed, disabled; the last two are not on npm, so they are pinned to a
@@ -51,7 +60,10 @@ below). On top of each base it adds only:
    type-check and tests, packed into `/opt/dsh-superagent`, linked **enabled**
    into the seed profile (`install-dsh-plugins.mjs --superagent`), with a
    defaults database that starts paused with every Source and evaluation off,
-   plus `git-lfs` (`docs/superagent.md`, issue #276);
+   plus `git-lfs` (`docs/superagent.md`, issue #276), and opt-in friction-log mode
+   (`DSH_SUPERAGENT_FRICTION_LOGS`: `DSH_AGENTS_HOME` switches to the baked
+   `agents-friction` directory, `agents/AGENTS.md` plus
+   `superagent/friction-log.md`);
 7. **`DEEPSEEK_API_KEY_FILE` and generic `DSH_SECRET_<NAME>_FILE`** (all
    variants, PR #290 and issue #304): the entrypoint reads each file (a Docker
    secret), strips line endings (`DSH_SECRET_*`: trailing ones only), exports
@@ -78,7 +90,7 @@ short; do not put repository instructions there.
 
 | Path | Purpose |
 | --- | --- |
-| `Dockerfile` | The image (all variants). Base pins and contract assertions, the superagent builder stage, Lax and cross-site page-load patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment (`# renovate-git-refs:` for the superagent commit). |
+| `Dockerfile` | The image (all variants). Base pins and contract assertions, the superagent builder stage, Lax, cross-site page-load and `job_output` wait-visibility patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment (`# renovate-git-refs:` for the superagent commit). |
 | `agents/AGENTS.md` | Model-facing instructions rendered at build time into `$DSH_AGENTS_HOME` (and `agents-headless` for desktop variants) by `scripts/augmented-render-agents.mjs`. Its `<!-- commands -->` table is smoke-tested; `<!-- desktop -->` blocks appear only when desktop is enabled. |
 | `scripts/augmented-render-agents.mjs` | Build-time: renders `agents/AGENTS.md` into desktop (`--desktop`) and headless (`--headless`) copies, failing with `AGENTS GUARD:` if markers are unbalanced or headless leaks local browser/noVNC text. |
 | `tools/dsh-plugins/package.json` | dsh plugins of the seed profile (exact pins) and which start enabled (`dshPlugins.enabled`). Not an npm project. |
@@ -86,13 +98,16 @@ short; do not put repository instructions there.
 | `tools/python/requirements.txt` | Python libraries (exact `==` pins, wheels only). |
 | `scripts/patch-dsh-fence.mjs` | Build-time: the cross-site page-load patch of `dsh-client-connection` (two guarded text replacements; `PATCH GUARD:` on any upstream change). |
 | `scripts/test-dsh-fence.mjs` | Its test: runs dsh's own fence unpatched and patched over ~3.4M requests and fails if any decision other than a cross-site top-level page load outside `/api` and `/connect` changes. Run by the build (on the base's file) and by `static-check.sh --online` (on npm). |
+| `scripts/patch-dsh-tool-jobs.mjs` | Build-time: the `job_output` wait-visibility patch of `dsh-tool-jobs` (guarded replacements disclosing `waitDefault`/`waitCap` in the `timeout_ms` schema and reporting timed-out waits on running/stopping jobs; `PATCH GUARD:` on any upstream change). |
+| `scripts/test-dsh-tool-jobs.mjs` | Its test: runs dsh's own `dsh-tool-jobs` unpatched and patched over schema, timeout, clamping, steer, settlement, abort and `finalizeContent` cases plus anchor guards. Run by the build (on the base's file) and by `static-check.sh --online` (on npm). |
 | `scripts/check-superagent-deps.mjs` | Build-time (superagent builder stage): fails with `SUPERAGENT GUARD:` unless the plugin's installed production dependencies are exactly the fork's locked ones (names, versions, nothing extra). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules and the why; `docs/install.md` what users with their own `BASH_ENV` must do. |
-| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, serves the headless `AGENTS.md` when `DSH_DESKTOP_ENABLED=0` (appending a sidecar Browser section when `DSH_BROWSER_CDP_URL` is set), reads optional `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_<NAME>_FILE` secrets, then execs upstream's entrypoint. Superagent variant: refuses `DSH_DESKTOP_ENABLED=1` and refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN[_FILE]` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state), and exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`. |
+| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, serves the headless `AGENTS.md` when `DSH_DESKTOP_ENABLED=0` (appending a sidecar Browser section when `DSH_BROWSER_CDP_URL` is set), reads optional `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_<NAME>_FILE` secrets, then execs upstream's entrypoint. Superagent variant: refuses `DSH_DESKTOP_ENABLED=1` and refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN_FILE` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state; with sign-in configured and no explicit allowed senders, the sign-in allowlist, `login:id` kept, becomes the GitHub Source's), exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`, and handles opt-in `DSH_SUPERAGENT_FRICTION_LOGS` (switches `DSH_AGENTS_HOME` to the baked `agents-friction` directory, composed with the sidecar Browser section). |
 | `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
+| `scripts/smoke-github-login.mjs` | Run by `smoke.sh` inside the container: a mock GitHub OAuth + REST API server on the container's loopback and a real "Login with GitHub" PKCE sign-in through dsh-github-login under an `https:` public URL (`__Host-` + `Secure` cookies, token revocation, account id pinning, `POST /auth/github/logout`, Host fence); superagent variant: the GitHub session is an owner for the panel API on a `DSH_SUPERAGENT_TRUSTED_HOSTS` name. |
 | `scripts/smoke-oidc.mjs` | Run by `smoke.sh` inside the container: a mock OpenID Provider on the container's loopback and a real OIDC sign-in through dsh-oidc-login (allowed and refused e-mails, Host fence); superagent variant: the OIDC session is an owner for the panel API on a `DSH_SUPERAGENT_TRUSTED_HOSTS` name. Pocket ID's passkey step is not automated. |
 | `scripts/smoke-egress.sh <image>` | Runs the egress overlay with a built superagent image (CI does, for that variant): panel reachable through `ingress`, no direct TCP or DNS out of the Harness, Squid lets only allowlisted HTTPS through. Needs Docker Compose and Internet access. |
 | `scripts/smoke-tsdproxy.sh` | Runs the pinned tsdproxy with `tsdproxy/tsdproxy.yaml` (no Docker socket, dummy auth key) and fails if its dashboard answers from outside its container. In Docker, tsdproxy makes every private address an admin and rewrites `127.0.0.1` to `0.0.0.0`, so the config says `localhost`. A control run with `0.0.0.0` proves the probe works. CI's `validate` job runs it on every PR, so a tsdproxy bump that breaks it cannot auto-merge. Needs Docker on Linux. |
@@ -101,8 +116,9 @@ short; do not put repository instructions there.
 | `scripts/tag-scheme.sh` | Image name, tag suffix, variants, moving tags, each variant's upstream base (`VARIANT_BASE`) and tag infix (`VARIANT_INFIX`), defined once (sourced by `next-tag.sh`, `release-plan.sh`, `smoke.sh` and `ci.yml`). The Dockerfile restates the superagent → bwrap base in one line that `static-check.sh` compares. |
 | `scripts/next-tag.sh` | Computes the next release tag `<X-rN>-augmented.<N>`. |
 | `scripts/release-plan.sh` | Publish decision, release-tag validation and per-variant tags, used by `ci.yml` (offline-tested by `static-check.sh`). |
-| `compose.yaml`, `compose.bwrap.yaml`, `compose.superagent.yaml`, `.env.superagent.example`, `compose.superagent-egress.yaml`, `superagent/` | Example deployment (mirrors upstream's hardening), the overlay for the bwrap variant, the one for the superagent variant (its own project `dsh-superagent`, its own home and workspace volumes, `DSH_DESKTOP_ENABLED=0` by default with web-only healthcheck, CPU/memory bounds, `DSH_SUPERAGENT_WORKSPACE`, its tag, `DSH_SUPERAGENT_PUBLIC_PORT`, `DSH_SUPERAGENT_TRUSTED_HOSTS`, and optional declarative setup env vars; static-check keeps that isolation), and the optional Squid egress-allowlist overlay (`internal: true` network, blocks private/metadata/tailnet IPs; its `ingress` service, `superagent/ingress-forward.cjs`, publishes the panel port, since Docker publishes none for an internal-only container). |
-| `compose.dind-sysbox.yaml`, `compose.dind-sysbox.superagent.yaml`, `dind/dind-guard.sh`, `docs/sysbox-docker.md` | Optional Docker daemon for the agents, any variant (not in the image): a pinned `docker:27.x-dind` sidecar (Renovate keeps it `<28`; #292) under `runtime: sysbox-runc`, unprivileged, on the stack's network. The Harness keeps its runtime, hardening and single interface (upstream's Web relay needs one) and reaches `dind:2376` with TLS client certificates. `dind-guard.sh` (its entrypoint) firewalls `dind` before `dockerd` starts, so inner containers cannot reach the Harness (noVNC has no auth). `dind` mounts the Harness's `/workspace` (the Superagent companion swaps in `DSH_SUPERAGENT_WORKSPACE`), never its home or a host socket. `static-check.sh` allow-lists every key of both files and checks the guard; `--online` verifies the digest. The guide covers the security model (Docker access = root over the workspace for every session), Sysbox setup, Unraid, verification, limits. Live Sysbox verification: #293. |
+| `compose.yaml`, `compose.bwrap.yaml`, `compose.superagent.yaml`, `.env.superagent.example`, `compose.superagent-egress.yaml`, `superagent/` | Example deployment (mirrors upstream's hardening), the overlay for the bwrap variant, the one for the superagent variant (its own project `dsh-superagent`, its own home and workspace volumes, `DSH_DESKTOP_ENABLED=0` by default with web-only healthcheck, CPU/memory bounds, `DSH_SUPERAGENT_WORKSPACE`, its tag, `DSH_SUPERAGENT_PUBLIC_PORT`, `DSH_SUPERAGENT_TRUSTED_HOSTS`, optional declarative setup env vars, and opt-in `DSH_SUPERAGENT_FRICTION_LOGS` backed by `superagent/friction-log.md`; static-check keeps that isolation), and the optional Squid egress-allowlist overlay (`internal: true` network, blocks private/metadata/tailnet IPs; its `ingress` service, `superagent/ingress-forward.cjs`, publishes the panel port, since Docker publishes none for an internal-only container). |
+| `compose.dind-sysbox.yaml`, `compose.dind-sysbox.superagent.yaml`, `dind/dind-guard.sh`, `docs/sysbox-docker.md` | Optional Docker daemon for the agents, any variant (not in the image): a pinned `docker:29.x-dind` sidecar (Renovate keeps it `<30`; tested on a live Sysbox host in #292) under `runtime: sysbox-runc`, unprivileged, on the stack's network. The Harness keeps its runtime, hardening and single interface (upstream's Web relay needs one) and reaches `dind:2376` with TLS client certificates. `dind-guard.sh` (its entrypoint; the Kata overlay's wrapper execs it) firewalls `dind` before `dockerd` starts, so inner containers cannot reach the Harness (noVNC has no auth). `dind` mounts the Harness's `/workspace` (the Superagent companion swaps in `DSH_SUPERAGENT_WORKSPACE`), never its home or a host socket. `static-check.sh` allow-lists every key of both files and checks the guard; `--online` verifies the digest. The guide covers the security model (Docker access = root over the workspace for every session), Sysbox setup, Unraid, verification, limits. Live Sysbox verification: #293. |
+| `compose.dind-kata.yaml`, `compose.dind-kata.superagent.yaml`, `dind/dind-kata-entrypoint.sh`, `scripts/smoke-dind-kata.sh`, `docs/kata-docker.md` | VM-isolated alternative to Sysbox for the `dind` sidecar (not in the image; issue #368): shares the exact `docker:29.x-dind` pin with `compose.dind-sysbox.yaml` (enforced by `static-check.sh`; Renovate groups both) and runs under `runtime: kata` (Kata Containers `runtime-rs` + QEMU, own guest kernel). Keeps `privileged: false` (because Docker Engine has no `privileged_without_host_devices`, so `privileged: true` would expose host `/dev/*` block devices into the VM) with explicit `cap_add: [ALL]`, `security_opt: [apparmor=unconfined, seccomp=unconfined]`, and `device_cgroup_rules: ["a *:* rwm"]`. `dind-kata-entrypoint.sh` remounts `/sys` and `/proc/sys` writable inside the guest, loop-mounts a sparse `ext4` image from `dind-kata-data` (`DSH_DIND_KATA_DISK_SIZE`, default `20G`) onto `/var/lib/docker` for native `overlayfs` (virtiofs cannot be an OverlayFS upper layer), then execs `dind-guard.sh` unchanged. `static-check.sh` allow-lists every key of both files and checks the wrapper; `ci.yml` runs `scripts/smoke-dind-kata.sh` under Kata `runtime-rs` whenever Kata/dind files change. |
 | `compose.pocket-id.yaml`, `.env.pocket-id.example`, `scripts/pocket-id-setup.sh`, `scripts/pocket-id-bootstrap.sh`, `docs/pocket-id.md` | Optional sign-in deployment (not in the image): a pinned, hardened Pocket ID (passkey-only OIDC provider, no SMTP) for dsh-oidc-login. `static-check.sh` asserts the overlay stays hardened, sign-up-free, telemetry-free and key-from-secret; `--online` re-resolves the image tag to confirm the pinned digest. `pocket-id-bootstrap.sh` is the one-shot, idempotent `setup`-profile service that registers the admin, the `dsh` client and its secret through Pocket ID's API (the API key is mounted only there and in `pocket-id`, which checks it; never in `deepseek-harness`), then prints a one-time login link. |
 | `compose.tsdproxy.yaml`, `tsdproxy/tsdproxy.yaml`, `docs/tailnet-pocket-id-tsdproxy.md` | Optional tailnet-only deployment (not in the image), on top of the Pocket ID overlay: tsdproxy 2.x (pinned by tag and digest, Renovate keeps it below 3) serves dsh and Pocket ID on their own tailnet names, with no published web port (noVNC stays on loopback). `tsdproxy/authkey` is git-ignored. The guide is the step-by-step setup, security model and troubleshooting. |
 | `.github/release.yml` | Categories for generated release notes. |
@@ -110,13 +126,13 @@ short; do not put repository instructions there.
 | `scripts/test-renovate-versioning.mjs` | Runs the upstream pins' versioning regexes of `renovate.json5` through Renovate's own comparison and fails unless upstream tags sort in release order (`alpha.4-r1` above `alpha.3-r3`, final above its pre-releases) and each pin accepts only its own variant. Run by `static-check.sh --online`. |
 | `SETUP.md` | One-time repository setup: secrets, Renovate GitHub App, required checks, the review ruleset. |
 | `.github/workflows/` | `ci.yml` (build matrix, `images` aggregate, publish, release), `renovate.yml`. |
-| `README.md`, `docs/install.md`, `docs/plugins.md`, `docs/remote-browser.md`, `docs/superagent.md` | User documentation. The README is the short pitch (what it adds, why it is reliable, plugin and tool tables, variants); the details live in the guides: installing, running and updating; each plugin's settings and caveats; the two remote-browser patches and what they cost; the whole superagent manual. |
+| `README.md`, `docs/install.md`, `docs/plugins.md`, `docs/github-login.md`, `docs/remote-browser.md`, `docs/superagent.md` | User documentation. The README is the short pitch (what it adds, why it is reliable, plugin and tool tables, variants); the details live in the guides: installing, running and updating; each plugin's settings and caveats; the recommended GitHub App sign-in (`dsh-github-login`); the two remote-browser patches and what they cost; the whole superagent manual. |
 | `LICENSE` | MIT, as upstream's. |
 | `docs/maintenance/` | Procedures for recurring maintenance (listed at the end of this file). |
 
 ## Invariants: never break these
 
-- **Stay close to upstream.** Add only the seven things above. Do not change
+- **Stay close to upstream.** Add only the things above. Do not change
   upstream's entrypoint behaviour, CMD (restated verbatim because our
   `ENTRYPOINT` resets it; smoke-tested), users, ports or ENV beyond `PATH`
   (appended), `DSH_AGENTS_HOME`, the Playwright download switches,
@@ -145,6 +161,14 @@ short; do not put repository instructions there.
   least one `allowed` GitHub account declaratively (via `DSH_SUPERAGENT_*` or
   `DSH_SUPERAGENT_SEED_FILE`) enables the GitHub Source and starts unpaused
   with `eval.mode` still `off` unless set (maintainer decision, issue #285).
+  New Superagent settings are added to the seed file schema
+  (`DSH_SUPERAGENT_SEED_FILE`) only, unless they belong in the quick start
+  (needed for a working zero-UI deployment, as the repository and allowed
+  accounts are); existing `DSH_SUPERAGENT_*` variables stay (issue #336).
+  Sign-in owners (`DSH_GITHUB_AUTH_ALLOWED_USERS`) may also request work: when
+  `DSH_GITHUB_AUTH_CLIENT_ID` is set and neither `DSH_SUPERAGENT_GITHUB_ALLOWED`
+  nor a seed file is, a fresh state takes that list as the allowed senders (never
+  the reverse: requesters must not become owners).
   An existing `state/superagent` is never modified. Other variants never
   contain it (the build asserts so). pnpm exists only in the builder stage.
 - **The cross-site page-load patch stays narrow, tested and guarded.** It
@@ -156,6 +180,16 @@ short; do not put repository instructions there.
   patch in the build; never weaken its expectations to make a build pass. If
   upstream itself stops refusing page loads, the test reports that the patch
   may be obsolete: remove the patch in a PR rather than relaxing the test.
+- **The `job_output` wait-visibility patch stays narrow, tested and guarded.**
+  It is visibility-only: it discloses the preset's `waitDefault` and `waitCap`
+  in the `timeout_ms` parameter description and appends `wait timed out after
+  <ms>ms` (plus `(capped from <requested>ms)` when clamped) to `body.job.detail`
+  when `wait: true` expires on a still-running or stopping job. It never
+  changes wait durations, cancellation, steer handling, or settlement
+  suppression. `test-dsh-tool-jobs.mjs` must run before the patch in the build;
+  if upstream starts disclosing the cap or reporting timed-out waits itself,
+  the test reports that the patch may be obsolete: remove the patch in a PR
+  rather than relaxing the test.
 - **The Lax patch stays, with its guard; the base contract stays asserted.**
   The Lax step asserts the cookie string exists. The contract step installs
   nothing: it asserts that the sandbox chain still prefers bwrap, that dsh

@@ -132,6 +132,33 @@ node scripts/test-dsh-fence.mjs "$TMPDIR/package/lib/index.js"
 - **`fence regions not found`:** the module was reorganised so the test cannot
   load the fence on its own; update the region markers in `loadFence()` only.
 
+### `PATCH GUARD: …dsh-tool-jobs/lib/index.js: …` or `test-dsh-tool-jobs:` failures
+
+The `job_output` wait-visibility patch (`scripts/patch-dsh-tool-jobs.mjs`) or
+its test (`scripts/test-dsh-tool-jobs.mjs`) no longer fits the new dsh.
+Reproduce without Docker on the npm package of the new version:
+
+```bash
+v=<new dsh version, e.g. 0.3.0>
+curl -fsSL "https://registry.npmjs.org/@deepseek-ai/dsh-tool-jobs/-/dsh-tool-jobs-$v.tgz" | tar -xz -C "$TMPDIR"
+node scripts/test-dsh-tool-jobs.mjs "$TMPDIR/package/lib/index.js"
+```
+
+- **`expected exactly one … line, found 0`:** upstream changed `dsh-tool-jobs`.
+  Read the new `apply()` and `job_output` implementation. If the only change is
+  formatting or local naming, update the anchors in `patch-dsh-tool-jobs.mjs`
+  and keep the patch visibility-only. If upstream restructured wait handling
+  significantly, **stop and report**.
+- **`unpatched dsh already …: the patch may be obsolete`:** upstream now
+  discloses `waitDefault`/`waitCap` or reports timed-out waits itself. Remove
+  the patch in a PR rather than weakening the test: the Dockerfile `COPY`/`RUN`
+  step and `patches=` label entry, `scripts/patch-dsh-tool-jobs.mjs`,
+  `scripts/test-dsh-tool-jobs.mjs`, their `.dockerignore` and `ci.yml` entries,
+  their `static-check.sh` / `smoke.sh` / `write-manifest.sh` checks, `AGENTS.md`
+  and this section.
+- **`unexpected import remained`:** upstream added a non-`@deepseek-ai/*`
+  import; stub it in `loadPlugin()` of `scripts/test-dsh-tool-jobs.mjs`.
+
 ### `PATCH GUARD: session cookie string not found in dsh-host-authentication-token`
 
 The browser login cookie (the one `/?token=` mints) is not where the step
@@ -162,14 +189,15 @@ Without Docker, `npm pack` the candidates (`dsh-host-authentication-token`,
   sed *and* the guard to the new literal so the result is Lax. Keep the "fail
   if Strict remains" assertion.
 - **Upstream now ships Lax:** the step passes on its own. Nothing to do.
-- If the move also changed the API `@louisremi/dsh-oidc-login` calls, the
-  configured-OIDC block of `smoke.sh` fails, or the logs show `oidc-login:`
-  errors or `did not activate`. The plugin registers anonymous `/auth/*`
-  routes and an `AuthenticationProvider` through `connection.authentication`,
-  and must never claim a route dsh owns (such as `/`). That plugin ships
-  enabled: fix it in its own repo (its CI runs the e2e on the newest dsh),
-  release it, then bump the pin here. Never disable it here (a human
-  decision).
+- If the move also changed the API `@louisremi/dsh-github-login` or
+  `@louisremi/dsh-oidc-login` calls, the configured auth blocks of `smoke.sh`
+  fail, or the logs show `github-login:` / `oidc-login:` errors or
+  `did not activate`. Both plugins register `/auth/*` routes and an
+  `AuthenticationProvider` through `connection.authentication` without
+  colliding with dsh's exact `/` route (`dsh-github-login` uses a
+  `webserver/request` hook). Both plugins ship enabled: fix them in their own
+  repos (their CI runs e2e on the newest dsh), release them, then bump the pin
+  here. Never disable them here (a human decision).
 - A **403** there instead (e.g. `browser GET / gave 403`) is dsh's Host/Origin
   fence, not the plugin: since 0.2.3 it applies to every route. The smoke
   test declares its name with `-- --trusted-host dsh.smoke.test` on

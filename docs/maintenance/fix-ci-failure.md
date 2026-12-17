@@ -12,13 +12,14 @@ direct push).
    | Job / symptom | Likely cause | Go to |
    | --- | --- | --- |
    | `validate`, `static-check` line `FAIL ...` | pin/lockfile/checksum inconsistency | fix the named check, rerun `scripts/static-check.sh --online` |
-   | `build`, `PATCH GUARD:` / `PLUGIN GUARD:` / `test-dsh-fence:` | upstream changed something a patch or guard relies on | [bump-upstream.md](bump-upstream.md) |
+   | `build`, `PATCH GUARD:` / `PLUGIN GUARD:` / `test-dsh-fence:` / `test-dsh-tool-jobs:` | upstream changed something a patch or guard relies on | [bump-upstream.md](bump-upstream.md) |
    | `build`, `sha256sum: WARNING` / `FAILED` | checksum ARG stale or asset renamed | [bump-tool.md](bump-tool.md#checksums-release-binaries-yq-fzf-atuin-ocr) |
    | `build`, `npm error` / `ERESOLVE` / `EBADENGINE` / allowScripts | npm bump problem | [bump-tool.md](bump-tool.md#npm-toolsnpm) |
    | `build`, `pip` `No matching distribution` / `ResolutionImpossible` | Python bump problem | [bump-tool.md](bump-tool.md#python-toolspythonrequirementstxt) |
    | `build`, `apt-get` `Unable to locate package` | Debian package renamed or removed | [bump-tool.md](bump-tool.md#debian-packages) |
    | `smoke.sh` `FAIL ...` | runtime regression | read that check in `scripts/smoke.sh` and fix the cause, not the check |
    | `validate`, `smoke-tsdproxy.sh` `FAIL shipped config: ...` | a tsdproxy bump exposes its dashboard to other containers again | keep the PR unmerged; find another loopback-only setting in that release's config code (`applyDockerDefaults`), or hold tsdproxy back and report upstream. Never relax the test. |
+   | `validate`, `smoke-dind-kata.sh` `FAIL ...`, `/dev/kvm is missing` or a Kata download / checksum failure | a `docker:dind` bump or a change to `dind/` or the Kata overlay broke the sidecar; or the runner lost KVM; or `KATA_VER` / its sha256 drifted from `docs/kata-docker.md` | read that check in `scripts/smoke-dind-kata.sh` and fix the cause, not the check (a `dind-guard` FAIL means a firewall regression: keep the bump unmerged); for a missing `/dev/kvm`, re-run on another runner image or hold the change, and say so; bump `KATA_VER`, its sha256 in `ci.yml` and the guide together |
    | transient (`502`, `rate limit`, `ECONNRESET`, runner lost) | infrastructure | re-run the failed jobs (`gh run rerun <run-id> --failed`) |
 
 2. **Reproduce what you can locally.** `scripts/static-check.sh --online`
@@ -36,6 +37,6 @@ broken image), do not work around it here: open an issue that links the run
 and, where it belongs, report it upstream.
 
 Some fixes look tempting and are never the fix: deleting or loosening a patch
-guard, weakening `smoke.sh` or `test-dsh-fence.mjs`, disabling a check,
+guard, weakening `smoke.sh`, `test-dsh-fence.mjs` or `test-dsh-tool-jobs.mjs`, disabling a check,
 hand-editing a checksum, or force-pushing. `AGENTS.md` lists the invariants
 behind each.

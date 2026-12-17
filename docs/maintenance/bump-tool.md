@@ -115,3 +115,13 @@ Unpinned by design (they follow the base image and the weekly rebuild). If a
 package disappears from trixie, find its replacement on packages.debian.org
 and update the list. If it provides a command listed in `agents/AGENTS.md`,
 update that file too (the smoke test checks every listed command).
+
+## docker:dind sidecar (`compose.dind-sysbox.yaml`, `compose.dind-kata.yaml`)
+
+Renovate bumps both overlays' `docker:29.x-dind` pin together; `static-check.sh`
+keeps them equal. Besides `static-check.sh`, `validate` runs
+`scripts/smoke-dind-kata.sh` under Kata on the PR (it needs `/dev/kvm`). If it
+fails, read the failing check and fix the cause: a `dind-guard` failure is a
+firewall regression, so keep the bump unmerged and never relax the test. The
+guide's Kata version (`KATA_VER` and its sha256 in `ci.yml` and
+`docs/kata-docker.md`) is not bumped by Renovate; change all three together.

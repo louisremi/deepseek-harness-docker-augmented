@@ -1,0 +1,95 @@
+# Optional overlay: a Docker daemon for the Harness's agents, in a
+# VM-isolated Docker-in-Docker sidecar run by Kata Containers (own guest
+# kernel, KVM hardware isolation boundary, no host /var/run/docker.sock).
+# Works with every variant, on top of the stack you already run:
+#
+#   DSH_WORKSPACE=/abs/path/to/project \
+#     docker compose -f compose.yaml [-f compose.bwrap.yaml] -f compose.dind-kata.yaml up -d
+#
+# Superagent stack: add compose.dind-kata.superagent.yaml last, or dind
+# mounts DSH_WORKSPACE instead of the Superagent's workspace.
+#
+# Only dind runs under Kata (`runtime: kata`). The Harness keeps its standard
+# runtime, all of compose.yaml's hardening (read_only, cap_drop ALL,
+# no-new-privileges, its bwrap/Landlock sandbox) and its one network interface
+# (upstream's Web relay needs exactly one): dind joins the stack's network, and
+# the Harness reaches the daemon at dind:2376 with TLS client certificates.
+# Inner containers' published ports are on the Docker host `dind`, not on
+# 127.0.0.1.
+#
+# Why privileged: false with explicit capabilities instead of privileged: true:
+# Docker Engine has no privileged_without_host_devices, so privileged: true
+# adds every host /dev/* block device to the OCI spec, which Kata hotplugs into
+# the VM. Keeping privileged: false keeps host devices out of the VM while
+# granting in-guest permissions for dockerd and loop-mounting a sparse ext4
+# image (dind-kata-data) onto /var/lib/docker for native overlayfs.
+# dind-guard.sh then firewalls the sidecar before dockerd starts.
+#
+# Guide: prerequisites, Kata setup, security model, sizing, troubleshooting:
+#   docs/kata-docker.md
+services:
+  dind:
+    # Pinned to the same 29.x tag + digest as compose.dind-sysbox.yaml;
+    # static-check keeps them in sync and Renovate updates both together.
+    image: docker.io/library/docker:29.10.2-dind@sha256:13e787938caa6db4659ffe840640dddf1c406e2cff139d315df75c3407345ca5
+    runtime: kata
+    privileged: false
+    cap_add:
+      - ALL
+    security_opt:
+      - apparmor=unconfined
+      - seccomp=unconfined
+    device_cgroup_rules:
+      - "a *:* rwm"
+    # Prepares the guest (/sys, /proc/sys, sparse ext4 loop mount), then execs
+    # dind-guard.sh, which firewalls the sidecar and runs dockerd-entrypoint.sh
+    # (TLS on :2376 with --tlsverify).
+    entrypoint: ["/bin/sh", "/usr/local/bin/dind-kata-entrypoint.sh"]
+    environment:
+      DOCKER_TLS_CERTDIR: /certs
+      DOCKER_TLS_SAN: DNS:dind
+      DSH_DIND_KATA_DISK_SIZE: ${DSH_DIND_KATA_DISK_SIZE:-20G}
+      DSH_DIND_KATA_DNS: ${DSH_DIND_KATA_DNS:-}
+    volumes:
+      - ./dind/dind-kata-entrypoint.sh:/usr/local/bin/dind-kata-entrypoint.sh:ro
+      - ./dind/dind-guard.sh:/usr/local/bin/dind-guard.sh:ro
+      # The CA private key stays in dind; the Harness gets the client side.
+      - dind-certs-ca:/certs/ca
+      - dind-certs-client:/certs/client
+      # Backing volume for the sparse ext4 loopback image mounted on
+      # /var/lib/docker. Separate from Sysbox's dind-data so runtimes can be
+      # swapped cleanly; survives `docker compose up`.
+      - dind-kata-data:/var/lib/docker-backing
+      # The Harness's workspace at the same path, so `docker run -v
+      # /workspace/...` resolves identically. Never the Harness home: inner
+      # containers must not see gh tokens or dsh credentials.
+      - ${DSH_WORKSPACE:-dsh-workspace}:/workspace
+    # docker:dind declares VOLUME /var/lib/docker. Without a mount here Docker
+    # creates an anonymous volume on every `up`, which the ext4 loop mount
+    # shadows and nothing uses (and `down` without -v never removes). A tmpfs
+    # holds the mount point instead, and leaves nothing behind.
+    tmpfs:
+      - /var/lib/docker
+    healthcheck:
+      test: ["CMD", "/bin/sh", "/usr/local/bin/dind-kata-entrypoint.sh", "check"]
+      interval: 10s
+      timeout: 5s
+      start_period: 45s
+      retries: 5
+    restart: unless-stopped
+
+  deepseek-harness:
+    environment:
+      DOCKER_HOST: tcp://dind:2376
+      DOCKER_TLS_VERIFY: "1"
+      DOCKER_CERT_PATH: /certs/client
+    volumes:
+      - dind-certs-client:/certs/client:ro
+    depends_on:
+      dind:
+        condition: service_healthy
+
+volumes:
+  dind-certs-ca:
+  dind-certs-client:
+  dind-kata-data:
