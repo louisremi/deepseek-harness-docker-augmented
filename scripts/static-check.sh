@@ -452,7 +452,9 @@ superagent_overlay() {
   # Its own project and volumes, mounted at compose.yaml's paths so they
   # replace the personal Harness home and DSH_WORKSPACE: its Executors run
   # with danger-full-access on agents steered by other people's issues.
-  # Desktop/noVNC/CDP are off by default, and CPU/memory are bounded.
+  # Desktop/noVNC/CDP are off by default, and CPU/memory are bounded. The
+  # removed DSH_SUPERAGENT_GH_TOKEN is still passed through, unchanged, so the
+  # entrypoint refuses a value left in an old .env.superagent.
   local o=compose.superagent.yaml
   [[ "$(yq '.name' "${o}")" == dsh-superagent ]] \
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' "${o}")" == 'dsh-superagent-home:/home/node/.dsh,${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
@@ -463,6 +465,7 @@ superagent_overlay() {
     && [[ -n "$(yq '.services.deepseek-harness.mem_limit // ""' "${o}")" ]] \
     && [[ -n "$(yq '.services.deepseek-harness.cpus // ""' "${o}")" ]] \
     && [[ "$(yq '.services.deepseek-harness.environment.DSH_GITHUB_AUTH_ALLOWED_USERS // ""' "${o}")" == '' ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DSH_SUPERAGENT_GH_TOKEN // ""' "${o}")" == '${DSH_SUPERAGENT_GH_TOKEN:-}' ]] \
     && ! grep -Eq '^[^#]*(DSH_WORKSPACE|docker\.sock)' "${o}" \
     && ! grep -Eq '^[^#]*(DEEPSEEK_API_KEY|DSH_SUPERAGENT_GH_TOKEN|DSH_GITHUB_AUTH_CLIENT_SECRET):[[:space:]]+[^[:space:]$]' "${o}" compose.yaml
 }
