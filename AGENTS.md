@@ -51,14 +51,16 @@ below). On top of each base it adds only:
    tells the agent what it runs in and which tools it has;
 5. a **`BASH_ENV` script** that gives the agent's shell a persistent
    per-project `TMPDIR` (`<project>/.tmp`);
-6. **superagent variant only**: our fork of the DSH Super Agent prototype
-   (louisremi/dsh-superagent-prototype, branch `augmented`, pinned by commit
-   `ARG SUPERAGENT_REVISION` + tarball `SUPERAGENT_SHA256`), built in a
-   builder stage with the fork's own lockfile, type-check and tests, packed
-   into `/opt/dsh-superagent`, linked **enabled** into the seed profile
-   (`install-dsh-plugins.mjs --superagent`), with a defaults database that
-   starts paused with every Source and evaluation off, plus `git-lfs`
-   (`docs/superagent.md`, issue #276), and opt-in friction-log mode
+6. **superagent variant only**: removes Chromium, `chromium-docker` and the
+   Xvfb/noVNC desktop stack (`DSH_DESKTOP_ENABLED=0`, `CHROMIUM_FLAVOR=none`;
+   browsing comes from an optional isolated sidecar, issue #310), and adds our
+   fork of the DSH Super Agent prototype (louisremi/dsh-superagent-prototype,
+   branch `augmented`, pinned by commit `ARG SUPERAGENT_REVISION` + tarball
+   `SUPERAGENT_SHA256`), built in a builder stage with the fork's own lockfile,
+   type-check and tests, packed into `/opt/dsh-superagent`, linked **enabled**
+   into the seed profile (`install-dsh-plugins.mjs --superagent`), with a
+   defaults database that starts paused with every Source and evaluation off,
+   plus `git-lfs` (`docs/superagent.md`, issue #276), and opt-in friction-log mode
    (`DSH_SUPERAGENT_FRICTION_LOGS`: `DSH_AGENTS_HOME` switches to the baked
    `agents-friction` directory, `agents/AGENTS.md` plus
    `superagent/friction-log.md`);
@@ -89,7 +91,8 @@ short; do not put repository instructions there.
 | Path | Purpose |
 | --- | --- |
 | `Dockerfile` | The image (all variants). Base pins and contract assertions, the superagent builder stage, Lax, cross-site page-load and `job_output` wait-visibility patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment (`# renovate-git-refs:` for the superagent commit). |
-| `agents/AGENTS.md` | Model-facing instructions baked at `$DSH_AGENTS_HOME`. Its `<!-- commands -->` table is smoke-tested. |
+| `agents/AGENTS.md` | Model-facing instructions rendered at build time into `$DSH_AGENTS_HOME` (and `agents-headless` for desktop variants) by `scripts/augmented-render-agents.mjs`. Its `<!-- commands -->` table is smoke-tested; `<!-- desktop -->` blocks appear only with the desktop, `<!-- chromium -->` ones only where Chromium is installed, `<!-- nochromium -->` ones only on superagent. |
+| `scripts/augmented-render-agents.mjs` | Build-time: renders `agents/AGENTS.md` into desktop (`--desktop`), headless-with-Chromium (`--headless`) and no-browser (`--nobrowser`, superagent) copies, failing with `AGENTS GUARD:` if markers are unbalanced or a copy mentions what it must not (or lacks what it must). |
 | `tools/dsh-plugins/package.json` | dsh plugins of the seed profile (exact pins) and which start enabled (`dshPlugins.enabled`). Not an npm project. |
 | `tools/npm/package.json` + `package-lock.json` | npm CLIs (exact versions) and the `allowScripts` install-script policy. |
 | `tools/python/requirements.txt` | Python libraries (exact `==` pins, wheels only). |
@@ -100,7 +103,7 @@ short; do not put repository instructions there.
 | `scripts/check-superagent-deps.mjs` | Build-time (superagent builder stage): fails with `SUPERAGENT GUARD:` unless the plugin's installed production dependencies are exactly the fork's locked ones (names, versions, nothing extra). |
 | `scripts/install-dsh-plugins.mjs` | Build-time: installs the plugins with `dsh plugin --profile web add`, grants exemptions to incompatible *disabled* plugins, deselects disabled ones, pins the pnpm store. `--superagent <dir>` (superagent variant) also links the built dsh-superagent, enabled, after dsh's own compatibility check, with a `stateDir` in the Harness home and a link that survives any `DSH_HOME` depth. |
 | `scripts/augmented-bash-env` | Runtime: baked at `/opt/deepseek-harness-augmented/augmented-bash-env` and named by `BASH_ENV`, so every agent `bash -c` gets `TMPDIR=<project>/.tmp`. Must never fail or print; its header lists the rules and the why; `docs/install.md` what users with their own `BASH_ENV` must do. |
-| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, reads optional `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_<NAME>_FILE` secrets, then execs upstream's entrypoint. Superagent variant: refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN_FILE` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state; with sign-in configured and no explicit allowed senders, the sign-in allowlist, `login:id` kept, becomes the GitHub Source's), exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`, and handles opt-in `DSH_SUPERAGENT_FRICTION_LOGS` (switches `DSH_AGENTS_HOME` to the baked `agents-friction` directory). |
+| `scripts/augmented-entrypoint` | Runtime: seeds a Harness home that has no `web` profile, never edits an existing one, serves the headless `AGENTS.md` when `DSH_DESKTOP_ENABLED=0` (appending a sidecar Browser section when `DSH_BROWSER_CDP_URL` is set), reads optional `DEEPSEEK_API_KEY_FILE` and `DSH_SECRET_<NAME>_FILE` secrets, then execs upstream's entrypoint. Superagent variant: refuses `DSH_DESKTOP_ENABLED=1` and refuses to start on a home whose existing profile does not enable the plugin (before touching anything), handles optional `DSH_SUPERAGENT_GH_TOKEN_FILE` login and repo auto-clone, seeds `state/superagent` (from defaults or declarative `DSH_SUPERAGENT_*` / `DSH_SUPERAGENT_SEED_FILE`, fail-closed, never touching existing state; with sign-in configured and no explicit allowed senders, the sign-in allowlist, `login:id` kept, becomes the GitHub Source's), exports `DSH_SUPERAGENT_DEFAULT_WORKSPACE`, and handles opt-in `DSH_SUPERAGENT_FRICTION_LOGS` (switches `DSH_AGENTS_HOME` to the baked `agents-friction` directory, composed with the sidecar Browser section). |
 | `scripts/refresh-checksums.py` | Recomputes per-arch sha256 ARGs for release binaries and cross-checks them against upstream-published checksums; `--tool dsh-superagent` recomputes the superagent source tarball's (checks its embedded commit id). |
 | `scripts/static-check.sh [--online]` | All checks that need no Docker daemon. **Run it before every push.** |
 | `scripts/smoke.sh <image> <variant>` | Runtime smoke test (needs Docker; CI runs it for every variant and arch). |
@@ -134,7 +137,11 @@ short; do not put repository instructions there.
   `ENTRYPOINT` resets it; smoke-tested), users, ports or ENV beyond `PATH`
   (appended), `DSH_AGENTS_HOME`, the Playwright download switches,
   `DSH_ALWAYS_ON=1` (upstream bundles dsh-always-on off; this image exists
-  for remote browsers, where it is the point) and `BASH_ENV`. `BASH_ENV` is
+  for remote browsers, where it is the point) and `BASH_ENV`. The superagent
+  variant alone also sets `DSH_DESKTOP_ENABLED=0`, `CHROMIUM_FLAVOR=none` and
+  empties the base's browser pointers (`CHROME_BIN`, `CHROME_PATH`, `BROWSER`,
+  `PUPPETEER_EXECUTABLE_PATH`, `DISPLAY`), and its entrypoint refuses to turn
+  the desktop on: it ships no browser (issue #310). `BASH_ENV` is
   a deliberate, maintainer-approved exception: the per-project `TMPDIR`
   must be computed inside the sandbox on every tool call (see
   `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.

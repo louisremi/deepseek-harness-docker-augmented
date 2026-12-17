@@ -8,6 +8,7 @@
 !scripts/install-dsh-plugins.mjs
 !scripts/augmented-entrypoint
 !scripts/augmented-bash-env
+!scripts/augmented-render-agents.mjs
 !scripts/patch-dsh-fence.mjs
 !scripts/test-dsh-fence.mjs
 !scripts/patch-dsh-tool-jobs.mjs

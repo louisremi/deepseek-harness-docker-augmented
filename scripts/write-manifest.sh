@@ -23,7 +23,11 @@ printf 'dsh=%s\n' "$(dsh --version)"
 printf 'node=%s\n' "$(node --version)"
 printf 'pnpm=%s\n' "$(pnpm --version)"
 printf 'python3=%s\n' "$(python3 --version | awk '{print $2}')"
-printf 'chromium-flavor=%s\n' "${CHROMIUM_FLAVOR:-}"
+if [[ "${VARIANT}" == superagent ]]; then
+  printf 'chromium-flavor=none\n'
+else
+  printf 'chromium-flavor=%s\n' "${CHROMIUM_FLAVOR:-}"
+fi
 if command -v bwrap >/dev/null; then printf 'bwrap=%s\n' "$(bwrap --version | awk '{print $2}')"; fi
 
 section "patches"
@@ -41,6 +45,9 @@ sha256sum /usr/local/bin/augmented-entrypoint /opt/deepseek-harness-augmented/au
 section "model-facing instructions"
 printf 'DSH_AGENTS_HOME=%s\n' "${DSH_AGENTS_HOME:-}"
 (cd /opt/deepseek-harness-augmented/agents && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+if [[ -d /opt/deepseek-harness-augmented/agents-headless ]]; then
+  (cd /opt/deepseek-harness-augmented/agents-headless && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's|  \./|  headless/|')
+fi
 if [[ -d /opt/deepseek-harness-augmented/agents-friction ]]; then
   (cd /opt/deepseek-harness-augmented/agents-friction && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's|  \./|  agents-friction/|')
 fi

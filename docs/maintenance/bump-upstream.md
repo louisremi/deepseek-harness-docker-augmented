@@ -63,10 +63,21 @@ These only run for `VARIANT=bwrap` and `VARIANT=superagent`.
   `scripts/tag-scheme.sh`, `ci.yml`, `scripts/static-check.sh` and `AGENTS.md`.
 - Never add `chmod u+s` to make it pass.
 
-### `PATCH GUARD: VARIANT=… expects CHROMIUM_FLAVOR=…`
+### `PATCH GUARD: VARIANT=… expects base CHROMIUM_FLAVOR=…`
 
 A base pin points at the wrong upstream variant (e.g. `BASE_UNGOOGLED` at a
 plain tag). Fix the pin; never relax the guard.
+
+### `SUPERAGENT GUARD: the base no longer has the chromium package…` or `…packages still installed after the purge`
+
+The superagent variant removes Chromium and the Xvfb/noVNC packages from the
+`-bwrap` base (`dpkg-query` finds what is installed, then `apt-get purge`).
+The first message means upstream stopped shipping `chromium` in that base:
+read how it ships its browser now and adapt the purge, `CHROMIUM_FLAVOR=none`,
+the render modes of `scripts/augmented-render-agents.mjs` and the docs. The
+second means a related package (a new `chromium-*` split, a desktop package
+that now depends on another) survived: extend the list of names in the
+Dockerfile. Never weaken the check; this variant must not ship a browser.
 
 ### `PATCH GUARD: dsh no longer reads DSH_AGENTS_HOME`
 

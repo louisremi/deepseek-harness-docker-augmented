@@ -93,12 +93,17 @@ name: dsh-superagent
 services:
   deepseek-harness:
     image: docker.io/louisremi/dsh-software-factory:${DSH_AUGMENTED_TAG:-superagent}
-    # Desktop/noVNC/Chromium CDP (:6080, :9222) are off by default so
-    # prompt-injected Executors have no unauthenticated browser/CDP surface.
+    # The superagent image removes Chromium, chromium-docker and the Xvfb/noVNC
+    # desktop stack entirely (issue #310): override compose.yaml's desktop port
+    # and DSH_DESKTOP_ENABLED=1. For browsing, attach an isolated sidecar
+    # (docs/superagent.md) and pass its CDP endpoint in DSH_BROWSER_CDP_URL.
     ports: !override
       - "127.0.0.1:${DSH_PORT:-3080}:3080"
     environment:
-      DSH_DESKTOP_ENABLED: "${DSH_DESKTOP_ENABLED:-0}"
+      DSH_DESKTOP_ENABLED: "0"
+      # Optional isolated browser sidecar CDP URL (advertised to agents in
+      # AGENTS.md when set; empty = no Browser section).
+      DSH_BROWSER_CDP_URL: ${DSH_BROWSER_CDP_URL:-}
       # The panel API answers only same-origin requests on loopback. Docker
       # publishes the Web server on DSH_PORT, which the browser sends as Host.
       DSH_SUPERAGENT_PUBLIC_PORT: ${DSH_PORT:-3080}
@@ -157,7 +162,7 @@ services:
     # Bound resource usage against prompt-injected CPU/memory DoS.
     mem_limit: ${DSH_SUPERAGENT_MEM_LIMIT:-4g}
     cpus: ${DSH_SUPERAGENT_CPUS:-2}
-    # Web-only healthcheck matching DSH_DESKTOP_ENABLED=0.
+    # Web-only healthcheck (the superagent image has no desktop stack).
     healthcheck:
       test:
         - CMD

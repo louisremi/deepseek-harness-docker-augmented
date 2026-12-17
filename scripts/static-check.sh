@@ -72,9 +72,18 @@ tool_jobs_patch() {
     && grep -qF 'PATCH GUARD:' scripts/patch-dsh-tool-jobs.mjs
 }
 agents_home() {
+  local tmp rc=0
   grep -qF "grep -q '\"DSH_AGENTS_HOME\"'" Dockerfile \
     && grep -qE '^    DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents \\$' Dockerfile \
-    && test -s agents/AGENTS.md
+    && grep -qxF 'COPY scripts/augmented-render-agents.mjs /usr/local/lib/deepseek-harness-augmented/augmented-render-agents.mjs' Dockerfile \
+    && test -s agents/AGENTS.md || return 1
+  tmp="$(mktemp -d)"
+  node scripts/augmented-render-agents.mjs agents/AGENTS.md "${tmp}/desktop.md" --desktop \
+    && node scripts/augmented-render-agents.mjs agents/AGENTS.md "${tmp}/headless.md" --headless \
+    && node scripts/augmented-render-agents.mjs agents/AGENTS.md "${tmp}/nobrowser.md" --nobrowser \
+    || rc=1
+  rm -rf "${tmp}"
+  return "${rc}"
 }
 bash_env() {
   grep -qxF 'ARG BASH_ENV_SCRIPT=/opt/deepseek-harness-augmented/augmented-bash-env' Dockerfile \
@@ -95,7 +104,11 @@ check "bubblewrap contract assertion (bwrap variant) + sandbox-chain guard prese
 check "SameSite=Lax patch + guard present" lax_patch
 check "cross-site page-load patch: test, then guarded patch, of dsh-client-connection" fence_patch
 check "job_output wait-visibility patch: test, then guarded patch, of dsh-tool-jobs" tool_jobs_patch
-check "model-facing AGENTS.md wired through DSH_AGENTS_HOME (with guard)" agents_home
+if command -v node >/dev/null; then
+  check "model-facing AGENTS.md wired through DSH_AGENTS_HOME (with guard) and rendered in all three modes" agents_home
+else
+  skip_or_strict "node not installed (model-facing AGENTS.md wiring and render check)"
+fi
 check "BASH_ENV script baked, wired and syntax-checked in the build; compose sets no TMPDIR" bash_env
 check "every COPY source is allowed by the .dockerignore allow-list" copy_sources_in_context
 superagent_build() {
@@ -117,6 +130,9 @@ superagent_build() {
     && grep -qxF 'FROM base-bwrap AS base-superagent' Dockerfile \
     && grep -qxF 'FROM superagent-build AS superagent-for-superagent' Dockerfile \
     && grep -qF 'SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain the superagent plugin' Dockerfile \
+    && grep -qF 'SUPERAGENT GUARD: ${b} still present in superagent image' Dockerfile \
+    && grep -qF 'ENV DSH_DESKTOP_ENABLED=0' Dockerfile \
+    && grep -qF 'CHROMIUM_FLAVOR=none' Dockerfile \
     && grep -qF '[ "${VARIANT}" != superagent ] || set -- --superagent "${SUPERAGENT_PLUGIN_DIR}";' Dockerfile \
     && grep -qxF 'ARG SUPERAGENT_PLUGIN_DIR=/opt/dsh-superagent' Dockerfile \
     && grep -qxF 'ARG SUPERAGENT_DEFAULTS_DIR=/opt/deepseek-harness-augmented/superagent' Dockerfile \
@@ -460,7 +476,7 @@ superagent_overlay() {
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' "${o}")" == 'dsh-superagent-home:/home/node/.dsh,${DSH_SUPERAGENT_WORKSPACE:-dsh-superagent-workspace}:/workspace' ]] \
     && [[ "$(yq '.volumes | keys | join(",")' "${o}")" == dsh-superagent-home,dsh-superagent-workspace ]] \
     && [[ "$(yq '.services.deepseek-harness.volumes | join(",")' compose.yaml)" == *':/home/node/.dsh,'*':/workspace' ]] \
-    && [[ "$(yq '.services.deepseek-harness.environment.DSH_DESKTOP_ENABLED' "${o}")" == '${DSH_DESKTOP_ENABLED:-0}' ]] \
+    && [[ "$(yq '.services.deepseek-harness.environment.DSH_DESKTOP_ENABLED' "${o}")" == '0' ]] \
     && ! yq '.services.deepseek-harness.ports[]' "${o}" | grep -q ':6080' \
     && [[ -n "$(yq '.services.deepseek-harness.mem_limit // ""' "${o}")" ]] \
     && [[ -n "$(yq '.services.deepseek-harness.cpus // ""' "${o}")" ]] \
@@ -789,7 +805,7 @@ superagent_egress_overlay() {
          'http_access deny private_nets' 'http_access allow allowed_domains' 'http_access deny all')" ]]
 }
 if command -v yq >/dev/null 2>&1; then
-  check "superagent overlay: own project, own volumes, desktop off by default, bounded CPU/mem, no DSH_WORKSPACE, Docker socket or literal tokens" superagent_overlay
+  check "superagent overlay: own project, own volumes, desktop off, bounded CPU/mem, no DSH_WORKSPACE, Docker socket or literal tokens" superagent_overlay
   check "superagent egress overlay: pinned hardened non-root Squid on internal network, refuses names off the allowlist before any DNS lookup, then private/metadata IPs, defaults to deny all; NODE_USE_ENV_PROXY; only the hardened ingress forwarder publishes the port" superagent_egress_overlay
 else
   skip_or_strict "yq not installed (superagent overlay checks)"
@@ -1155,6 +1171,7 @@ check "augmented-bash-env parses (bash -n)" bash -n scripts/augmented-bash-env
 check "refresh-checksums.py compiles" python3 -m py_compile scripts/refresh-checksums.py
 check "install-dsh-plugins.mjs parses" node --check scripts/install-dsh-plugins.mjs
 check "augmented-entrypoint parses (sh -n)" sh -n scripts/augmented-entrypoint
+check "augmented-render-agents.mjs parses" node --check scripts/augmented-render-agents.mjs
 check "smoke-always-on.mjs parses" node --check scripts/smoke-always-on.mjs
 check "smoke-github-login.mjs parses" node --check scripts/smoke-github-login.mjs
 check "smoke-oidc.mjs parses" node --check scripts/smoke-oidc.mjs

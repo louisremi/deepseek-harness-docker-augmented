@@ -168,7 +168,11 @@ refusal this image patches: see
 
 `DSH_DESKTOP_ENABLED=0` turns off Xvfb, Chromium and noVNC, so ports 6080 and
 9222 never listen and [compose.yaml](../compose.yaml)'s healthcheck stays
-unhealthy. Probe the web port alone:
+unhealthy. The entrypoint also switches `DSH_AGENTS_HOME` to a headless copy of
+`AGENTS.md` that omits the local Browser/noVNC section; if you attach an
+isolated browser sidecar, set `DSH_BROWSER_CDP_URL` (e.g.
+`ws://browser:8787/devtools/browser`) to advertise only that CDP endpoint to
+agents. Probe the web port alone:
 
 ```yaml
 healthcheck:
@@ -197,9 +201,13 @@ The noVNC port 6080 has no authentication of its own: never publish it.
 - **The model-facing `AGENTS.md`.** dsh loads a shared user-global
   `$DSH_AGENTS_HOME/AGENTS.md` after your `$DSH_HOME/AGENTS.md`. The image sets
   `DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents` (read-only, so it
-  always matches the image). Your own `~/.dsh/AGENTS.md` still loads first, and
-  project `AGENTS.md` files take precedence. To use a shared root of your own
-  instead, override `DSH_AGENTS_HOME`, e.g. `/workspace/.agents`.
+  always matches the image). When `DSH_DESKTOP_ENABLED=0` (always true on the
+  `superagent` variant), the entrypoint serves a headless copy with no local
+  Browser/noVNC section, and appends a sidecar Browser section only when
+  `DSH_BROWSER_CDP_URL` is configured. Your own `~/.dsh/AGENTS.md` still loads
+  first, and project `AGENTS.md` files take precedence. To use a shared root of
+  your own instead, override `DSH_AGENTS_HOME`, e.g. `/workspace/.agents` (an
+  explicit override is left untouched by the entrypoint).
 
 ## Native `ocr review` (optional)
 

@@ -22,7 +22,7 @@ pre-installed.
 - `apt-get`, `sudo`, `npm install -g` and `pip install` into system or
   `/opt` paths all fail. See "Installing more" below.
 - The user reaches you only through the browser. They cannot see this
-  machine's screen or files, except through the Web UI and the noVNC desktop.
+  machine's screen or files, except through the Web UI<!-- desktop --> and the noVNC desktop<!-- /desktop -->.
 
 ## Pre-installed command-line tools
 
@@ -105,17 +105,28 @@ Prefer these to writing ad-hoc scripts. Check versions with `--version`.
 
 ## Browser
 
+<!-- desktop -->
 - A persistent Chromium runs on a virtual display and is shared with the
   user's noVNC desktop (the "Browser desktop" button). Its DevTools endpoint
   is `http://127.0.0.1:9222`.
 - To inspect or operate web pages, prefer the Browser Use tools when they are
   available. They drive that same Chromium, so the user can watch and take over.
 - In scripts: Playwright (Node or Python) can attach with
-  `connectOverCDP("http://127.0.0.1:9222")`, or launch its own headless
+  `connectOverCDP("http://127.0.0.1:9222")`.
+<!-- /desktop -->
+<!-- chromium -->
+- In scripts: Playwright (Node or Python) can launch its own headless
   browser with `executablePath` (`executable_path` in Python) set to
   `/usr/local/bin/chromium-docker`. Do not run `playwright install`: browser
   downloads are disabled and not needed.
 - For one-off screenshots or PDFs: `chromium-docker --headless=new --screenshot=out.png <url>`.
+<!-- /chromium -->
+<!-- nochromium -->
+- This container has no browser: Playwright cannot launch one and
+  `playwright install` is disabled. Do not try to download or build one.
+  Browser tests and screenshots work only if a browser sidecar is advertised
+  below; otherwise tell the user they are not possible here.
+<!-- /nochromium -->
 
 ## Sharing files with the user
 
