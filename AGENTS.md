@@ -91,8 +91,8 @@ short; do not put repository instructions there.
 | Path | Purpose |
 | --- | --- |
 | `Dockerfile` | The image (all variants). Base pins and contract assertions, the superagent builder stage, Lax, cross-site page-load and `job_output` wait-visibility patches, tools, seed profile, entrypoint, `DSH_AGENTS_HOME`, `BASH_ENV`, manifest. Every pin carries a `# renovate:` comment (`# renovate-git-refs:` for the superagent commit). |
-| `agents/AGENTS.md` | Model-facing instructions rendered at build time into `$DSH_AGENTS_HOME` (and `agents-headless` for desktop variants) by `scripts/augmented-render-agents.mjs`. Its `<!-- commands -->` table is smoke-tested; `<!-- desktop -->` blocks appear only when desktop is enabled. |
-| `scripts/augmented-render-agents.mjs` | Build-time: renders `agents/AGENTS.md` into desktop (`--desktop`) and headless (`--headless`) copies, failing with `AGENTS GUARD:` if markers are unbalanced or headless leaks local browser/noVNC text. |
+| `agents/AGENTS.md` | Model-facing instructions rendered at build time into `$DSH_AGENTS_HOME` (and `agents-headless` for desktop variants) by `scripts/augmented-render-agents.mjs`. Its `<!-- commands -->` table is smoke-tested; `<!-- desktop -->` blocks appear only with the desktop, `<!-- chromium -->` ones only where Chromium is installed, `<!-- nochromium -->` ones only on superagent. |
+| `scripts/augmented-render-agents.mjs` | Build-time: renders `agents/AGENTS.md` into desktop (`--desktop`), headless-with-Chromium (`--headless`) and no-browser (`--nobrowser`, superagent) copies, failing with `AGENTS GUARD:` if markers are unbalanced or a copy mentions what it must not (or lacks what it must). |
 | `tools/dsh-plugins/package.json` | dsh plugins of the seed profile (exact pins) and which start enabled (`dshPlugins.enabled`). Not an npm project. |
 | `tools/npm/package.json` + `package-lock.json` | npm CLIs (exact versions) and the `allowScripts` install-script policy. |
 | `tools/python/requirements.txt` | Python libraries (exact `==` pins, wheels only). |
@@ -137,7 +137,11 @@ short; do not put repository instructions there.
   `ENTRYPOINT` resets it; smoke-tested), users, ports or ENV beyond `PATH`
   (appended), `DSH_AGENTS_HOME`, the Playwright download switches,
   `DSH_ALWAYS_ON=1` (upstream bundles dsh-always-on off; this image exists
-  for remote browsers, where it is the point) and `BASH_ENV`. `BASH_ENV` is
+  for remote browsers, where it is the point) and `BASH_ENV`. The superagent
+  variant alone also sets `DSH_DESKTOP_ENABLED=0`, `CHROMIUM_FLAVOR=none` and
+  empties the base's browser pointers (`CHROME_BIN`, `CHROME_PATH`, `BROWSER`,
+  `PUPPETEER_EXECUTABLE_PATH`, `DISPLAY`), and its entrypoint refuses to turn
+  the desktop on: it ships no browser (issue #310). `BASH_ENV` is
   a deliberate, maintainer-approved exception: the per-project `TMPDIR`
   must be computed inside the sandbox on every tool call (see
   `scripts/augmented-bash-env`). Do not add a static `TMPDIR` instead.

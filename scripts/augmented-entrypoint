@@ -51,6 +51,22 @@ is_info_cmd() {
   return 1
 }
 
+# Superagent removes Chromium, chromium-docker and the Xvfb/noVNC desktop
+# stack, so the desktop cannot be switched on; force 0 when unset so upstream's
+# entrypoint never defaults to 1. Checked before anything is seeded, so a
+# refusal leaves the home untouched; the usual "off" spellings are accepted.
+if ! is_info_cmd "$@" && [ -e "${superagent_defaults}" ]; then
+  case "${DSH_DESKTOP_ENABLED:-0}" in
+    0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff]) ;;
+    *)
+      echo "augmented: refusing to start: DSH_DESKTOP_ENABLED=${DSH_DESKTOP_ENABLED} is not supported on the superagent image (Chromium and the desktop stack are removed; use an isolated browser sidecar instead, see docs/superagent.md)" >&2
+      exit 1
+      ;;
+  esac
+  DSH_DESKTOP_ENABLED=0
+  export DSH_DESKTOP_ENABLED
+fi
+
 # The seed pins pnpm's store at the build's Harness home (/home/node/.dsh).
 # Seeded into another DSH_HOME, point the profile at the store copied next to
 # it; otherwise a later `dsh plugin add` fails (unexpected store location).
@@ -186,18 +202,6 @@ if [ -e "${superagent_defaults}" ] && [ -e "${profile}/package.json" ] && ! supe
 fi
 
 if ! is_info_cmd "$@"; then
-  # Superagent removes Chromium, chromium-docker and the Xvfb/noVNC desktop
-  # stack, so DSH_DESKTOP_ENABLED cannot be switched on; force 0 when unset so
-  # upstream's entrypoint never defaults to 1.
-  if [ -e "${superagent_defaults}" ]; then
-    if [ "${DSH_DESKTOP_ENABLED:-0}" != 0 ]; then
-      echo "augmented: refusing to start: DSH_DESKTOP_ENABLED=${DSH_DESKTOP_ENABLED} is not supported on the superagent image (Chromium and the desktop stack are removed; use an isolated browser sidecar instead, see docs/superagent.md)" >&2
-      exit 1
-    fi
-    DSH_DESKTOP_ENABLED=0
-    export DSH_DESKTOP_ENABLED
-  fi
-
   # Optional Docker secret for DEEPSEEK_API_KEY (all variants). dsh's
   # credentials-local resolves $DSH_HOME/.credentials.yaml first and falls back
   # to process.env, so UI-saved keys still take precedence and secret rotation
@@ -375,16 +379,36 @@ if ! is_info_cmd "$@"; then
           echo "augmented: invalid DSH_BROWSER_CDP_URL (expected a single-line http/https/ws/wss URL without whitespace or quotes)" >&2
           exit 1
         fi
-        agents_runtime="$(mktemp -d /tmp/dsh-augmented-agents.XXXXXX)"
-        chmod 0700 "${agents_runtime}"
+        # A fixed path, replaced on every start: a restart of a container whose
+        # /tmp is not a tmpfs must not pile up one directory per start.
+        agents_runtime=/tmp/dsh-augmented-agents
+        if [ -e "${agents_runtime}" ]; then
+          chmod -R u+w "${agents_runtime}" 2>/dev/null || true
+          rm -rf "${agents_runtime}"
+        fi
+        mkdir -m 0700 "${agents_runtime}"
         {
           cat "${agents_base}/AGENTS.md"
-          printf '\n## Browser\n\n'
-          printf '%s\n' "- An isolated browser sidecar is available over the Chrome DevTools Protocol"
-          printf '%s\n' "  at \`${DSH_BROWSER_CDP_URL}\`. There is no local browser or noVNC desktop in this"
-          printf '%s\n' "  container."
-          printf '%s\n' "- Connect from Node or Python Playwright with"
-          printf '%s\n' "  \`connectOverCDP(\"${DSH_BROWSER_CDP_URL}\")\`."
+          printf '\n## Browser sidecar\n\n'
+          printf '%s\n' "- An isolated browser sidecar is reachable over the Chrome DevTools Protocol"
+          printf '%s\n' "  at \`${DSH_BROWSER_CDP_URL}\`."
+          printf '%s\n' "- Connect from Playwright with \`connectOverCDP(\"${DSH_BROWSER_CDP_URL}\")\`"
+          printf '%s\n' "  (Node) or \`connect_over_cdp(\"${DSH_BROWSER_CDP_URL}\")\` (Python)."
+          # The DevTools `Host` check only matters for an http(s) URL naming a
+          # host (an IP literal or localhost always passes).
+          cdp_host="${DSH_BROWSER_CDP_URL#*://}"; cdp_host="${cdp_host%%/*}"; cdp_host="${cdp_host%%:*}"
+          case "${DSH_BROWSER_CDP_URL}" in
+            http://*|https://*)
+              case "${cdp_host}" in
+                ''|localhost|\[*) ;;
+                *[!0-9.]*)
+                  printf '%s\n' "- If the connection is refused because of the \`Host\` header (Chromium's"
+                  printf '%s\n' "  DevTools server rejects DNS names), resolve the host name to an IP address"
+                  printf '%s\n' "  first and connect to that address with the same port."
+                  ;;
+              esac
+              ;;
+          esac
         } > "${agents_runtime}/AGENTS.md"
         chmod 0444 "${agents_runtime}/AGENTS.md"
         chmod 0500 "${agents_runtime}"
@@ -395,7 +419,7 @@ if ! is_info_cmd "$@"; then
         export DSH_AGENTS_HOME
       fi
     fi
-    unset agents_base agents_runtime
+    unset agents_base agents_runtime cdp_host
   fi
 fi
 

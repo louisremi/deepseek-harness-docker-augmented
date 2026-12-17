@@ -178,8 +178,9 @@ case "${base_variant}" in
       run '
         test "${DSH_DESKTOP_ENABLED:-}" = 0
         test "${CHROMIUM_FLAVOR:-}" = none
-        test -z "${CHROME_BIN:-}" && test -z "${CHROME_PATH:-}" && test -z "${BROWSER:-}" \
-          && test -z "${PUPPETEER_EXECUTABLE_PATH:-}" && test -z "${DISPLAY:-}"
+        for v in CHROME_BIN CHROME_PATH BROWSER PUPPETEER_EXECUTABLE_PATH DISPLAY; do
+          if [ -n "$(printenv "$v")" ]; then echo "browser env pointer still set: $v" >&2; exit 1; fi
+        done
         for b in chromium chromium-docker chrome google-chrome google-chrome-stable Xvfb x11vnc websockify openbox; do
           if command -v "$b" >/dev/null; then echo "unexpected browser/desktop binary: $b" >&2; exit 1; fi
         done
@@ -338,15 +339,26 @@ pass "MANIFEST.txt present"
 # --- 5. model-facing instructions -------------------------------------------
 run 'test "${DSH_AGENTS_HOME}" = /opt/deepseek-harness-augmented/agents && test -s "${DSH_AGENTS_HOME}/AGENTS.md" && ! test -w "${DSH_AGENTS_HOME}/AGENTS.md"' \
   || fail "DSH_AGENTS_HOME/AGENTS.md missing or writable"
+# Rendered by the image's own node from the repository's script and source (the
+# host needs no node).
+render_expected() {  # render_expected <mode> <dst>
+  docker run --rm --entrypoint node \
+    --volume "${root}/scripts/augmented-render-agents.mjs:/render.mjs:ro" \
+    --volume "${root}/agents/AGENTS.md:/src.md:ro" \
+    "${image}" /render.mjs /src.md /dev/stdout "--$1" > "$2"
+}
 expected_agents_desktop="$(make_tmp dsh-augmented-smoke-agents-desktop)"
 expected_agents_headless="$(make_tmp dsh-augmented-smoke-agents-headless)"
-node "${root}/scripts/augmented-render-agents.mjs" "${root}/agents/AGENTS.md" "${expected_agents_desktop}" --desktop \
-  || fail "could not render expected desktop AGENTS.md"
-node "${root}/scripts/augmented-render-agents.mjs" "${root}/agents/AGENTS.md" "${expected_agents_headless}" --headless \
-  || fail "could not render expected headless AGENTS.md"
+expected_agents_nobrowser="$(make_tmp dsh-augmented-smoke-agents-nobrowser)"
 if [[ "${variant}" == superagent ]]; then
-  cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents/AGENTS.md) "${expected_agents_headless}" \
-    || fail "superagent baked AGENTS.md differs from rendered headless agents/AGENTS.md"
+  render_expected nobrowser "${expected_agents_nobrowser}" || fail "could not render expected no-browser AGENTS.md"
+else
+  render_expected desktop "${expected_agents_desktop}" || fail "could not render expected desktop AGENTS.md"
+  render_expected headless "${expected_agents_headless}" || fail "could not render expected headless AGENTS.md"
+fi
+if [[ "${variant}" == superagent ]]; then
+  cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents/AGENTS.md) "${expected_agents_nobrowser}" \
+    || fail "superagent baked AGENTS.md differs from rendered no-browser agents/AGENTS.md"
   run '! test -e /opt/deepseek-harness-augmented/agents-headless' \
     || fail "superagent image should not carry a redundant agents-headless directory"
   run '
@@ -357,13 +369,17 @@ if [[ "${variant}" == superagent ]]; then
     grep -qF "agents-friction/AGENTS.md" /opt/devtools/MANIFEST.txt
   ' || fail "superagent agents-friction/AGENTS.md missing, writable, or absent from MANIFEST.txt"
   cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents-friction/AGENTS.md) \
-         <(cat "${expected_agents_headless}"; printf '\n'; cat "${root}/superagent/friction-log.md") \
-    || fail "baked agents-friction/AGENTS.md differs from rendered headless agents/AGENTS.md + superagent/friction-log.md"
-  pass "agents/AGENTS.md baked headless at \$DSH_AGENTS_HOME (no Browser/noVNC section), read-only; superagent agents-friction/AGENTS.md baked"
+         <(cat "${expected_agents_nobrowser}"; printf '\n'; cat "${root}/superagent/friction-log.md") \
+    || fail "baked agents-friction/AGENTS.md differs from rendered no-browser agents/AGENTS.md + superagent/friction-log.md"
+  pass "agents/AGENTS.md baked no-browser at \$DSH_AGENTS_HOME (no Chromium/noVNC text), read-only; superagent agents-friction/AGENTS.md baked"
 else
   cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents/AGENTS.md) "${expected_agents_desktop}" \
     || fail "baked AGENTS.md differs from rendered desktop agents/AGENTS.md"
-  run 'test -s /opt/deepseek-harness-augmented/agents-headless/AGENTS.md && ! test -w /opt/deepseek-harness-augmented/agents-headless/AGENTS.md' \
+  run '
+    f=/opt/deepseek-harness-augmented/agents-headless/AGENTS.md
+    test -s "$f"
+    if test -w "$f"; then exit 1; fi
+  ' \
     || fail "agents-headless/AGENTS.md missing or writable"
   cmp -s <(docker run --rm --entrypoint cat "${image}" /opt/deepseek-harness-augmented/agents-headless/AGENTS.md) "${expected_agents_headless}" \
     || fail "baked agents-headless/AGENTS.md differs from rendered headless agents/AGENTS.md"
@@ -1694,21 +1710,27 @@ cdp_url="ws://browser:8787/devtools/browser"
 cdp_port="$(start "${cdp_c}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
   --env DSH_DESKTOP_ENABLED=0 --env DSH_BROWSER_CDP_URL="${cdp_url}")"
 wait_ready "${cdp_c}" "${cdp_port}"
+if [[ "${variant}" == superagent ]]; then cdp_has_chromium=0; else cdp_has_chromium=1; fi
+# Each assertion is its own `if`: under errexit a failing `! cmd`, or a non-final
+# member of an `&&` list, would not stop the script.
 in_container "${cdp_c}" '
-  agents_dir=""
-  for f in /proc/[0-9]*/environ; do
-    [ -r "$f" ] || continue
-    val="$(tr "\0" "\n" < "$f" | sed -n "s/^DSH_AGENTS_HOME=//p" | head -n1)"
-    case "${val}" in /tmp/dsh-augmented-agents.*) agents_dir="${val}"; break ;; esac
-  done
-  test -n "${agents_dir}"
+  agents_dir=/tmp/dsh-augmented-agents
+  val="$(for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null | sed -n "s/^DSH_AGENTS_HOME=//p" | head -n1; done | head -n1)"
+  if [ "${val}" != "${agents_dir}" ]; then echo "DSH_AGENTS_HOME is ${val}" >&2; exit 1; fi
   test -f "${agents_dir}/AGENTS.md"
   test "$(stat -c %a "${agents_dir}/AGENTS.md")" = 444
+  grep -qF "## Browser sidecar" "${agents_dir}/AGENTS.md"
   grep -qF "connectOverCDP(\"'"${cdp_url}"'\")" "${agents_dir}/AGENTS.md"
-  ! grep -qF "chromium-docker" "${agents_dir}/AGENTS.md"
-  ! grep -qF "noVNC desktop" "${agents_dir}/AGENTS.md"
-  ! grep -qF "127.0.0.1:9222" "${agents_dir}/AGENTS.md"
-' || fail "DSH_BROWSER_CDP_URL did not generate read-only sidecar AGENTS.md for dsh"
+  grep -qF "connect_over_cdp(\"'"${cdp_url}"'\")" "${agents_dir}/AGENTS.md"
+  if grep -qF "127.0.0.1:9222" "${agents_dir}/AGENTS.md"; then echo "local CDP endpoint advertised" >&2; exit 1; fi
+  if grep -qF "noVNC" "${agents_dir}/AGENTS.md"; then echo "noVNC advertised" >&2; exit 1; fi
+  if grep -qF "Host\` header" "${agents_dir}/AGENTS.md"; then echo "Host-header hint on a ws:// URL" >&2; exit 1; fi
+  if [ "'"${cdp_has_chromium}"'" = 1 ]; then
+    grep -qF "chromium-docker" "${agents_dir}/AGENTS.md"
+  elif grep -qF "chromium-docker" "${agents_dir}/AGENTS.md"; then
+    echo "chromium-docker advertised on an image without Chromium" >&2; exit 1
+  fi
+' || fail "DSH_BROWSER_CDP_URL did not generate the read-only sidecar AGENTS.md for dsh"
 docker stop --time 60 "${cdp_c}" >/dev/null
 cdp_bad="dsh-augmented-smoke-cdp-bad-${suffix}"; containers+=("${cdp_bad}")
 docker run --name "${cdp_bad}" "${hardening[@]}" --shm-size 1g \
@@ -1735,6 +1757,21 @@ in_container "${cdp_custom}" '
   test "$found" = 1
 ' || fail "custom DSH_AGENTS_HOME was overwritten by DSH_BROWSER_CDP_URL"
 docker stop --time 60 "${cdp_custom}" >/dev/null
+if [[ "${variant}" == superagent ]]; then
+  cdp_fr="dsh-augmented-smoke-cdp-friction-${suffix}"
+  cdp_fr_port="$(start "${cdp_fr}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+    --env DSH_DESKTOP_ENABLED=0 --env DSH_BROWSER_CDP_URL="http://browser:9222" \
+    --env DSH_SUPERAGENT_FRICTION_LOGS=1)"
+  wait_ready "${cdp_fr}" "${cdp_fr_port}"
+  in_container "${cdp_fr}" '
+    f=/tmp/dsh-augmented-agents/AGENTS.md
+    grep -qF "## Friction logs" "$f"
+    grep -qF "## Browser sidecar" "$f"
+    grep -qF "resolve the host name to an IP address" "$f"
+    if grep -qF "chromium-docker" "$f"; then echo "chromium-docker advertised" >&2; exit 1; fi
+  ' || fail "friction-log mode and DSH_BROWSER_CDP_URL do not compose into one AGENTS.md"
+  docker stop --time 60 "${cdp_fr}" >/dev/null
+fi
 pass "DSH_BROWSER_CDP_URL: generates read-only sidecar AGENTS.md, rejects invalid URLs, respects custom DSH_AGENTS_HOME"
 
 # A relocated Harness home (docs/install.md: DSH_HOME on a volume of your own, e.g.

@@ -1,70 +1,98 @@
 #!/usr/bin/env node
-// Build-time renderer for agents/AGENTS.md: strips `<!-- desktop -->` markers
-// for the desktop copy, or removes their content for the headless copy
-// (superagent variant, and any variant run with DSH_DESKTOP_ENABLED=0).
+// Build-time renderer for agents/AGENTS.md. Three kinds of marker pairs
+// (`<!-- NAME -->` ... `<!-- /NAME -->`, block or inline, never nested):
 //
-//   node scripts/augmented-render-agents.mjs <src> <dst> --desktop|--headless
+//   desktop     only with the Xvfb/noVNC desktop (shared Chromium, :9222)
+//   chromium    only where Chromium is installed (every variant but superagent)
+//   nochromium  only where it is not (superagent)
+//
+// Modes: --desktop (desktop + chromium), --headless (chromium: a desktop
+// variant run with DSH_DESKTOP_ENABLED=0), --nobrowser (nochromium: the
+// superagent variant).
+//
+//   node scripts/augmented-render-agents.mjs <src> <dst> --desktop|--headless|--nobrowser
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
+const KEEP = {
+  "--desktop": ["desktop", "chromium"],
+  "--headless": ["chromium"],
+  "--nobrowser": ["nochromium"],
+};
 const [src, dst, mode] = process.argv.slice(2);
-if (!src || !dst || (mode !== "--desktop" && mode !== "--headless")) {
-  console.error("usage: augmented-render-agents.mjs <src> <dst> --desktop|--headless");
+if (!src || !dst || !KEEP[mode]) {
+  console.error("usage: augmented-render-agents.mjs <src> <dst> --desktop|--headless|--nobrowser");
   process.exit(2);
 }
 
 const raw = readFileSync(src, "utf8");
-const openRe = /<!-- desktop -->/g;
-const closeRe = /<!-- \/desktop -->/g;
-const opens = (raw.match(openRe) || []).length;
-const closes = (raw.match(closeRe) || []).length;
-if (opens === 0 || opens !== closes) {
-  console.error(`AGENTS GUARD: expected matching <!-- desktop --> / <!-- /desktop --> markers in ${src} (opens=${opens}, closes=${closes})`);
-  process.exit(1);
-}
+const names = Object.keys(KEEP).flatMap((m) => KEEP[m]).filter((n, i, a) => a.indexOf(n) === i);
+const markerRe = new RegExp(`<!-- (/?)(${names.join("|")}) -->`, "g");
 
-// Verify strict non-nested pairing before transforming.
-let depth = 0;
-for (const m of raw.matchAll(/<!-- (\/?)desktop -->/g)) {
-  depth += m[1] === "/" ? -1 : 1;
-  if (depth < 0 || depth > 1) {
-    console.error(`AGENTS GUARD: unbalanced or nested <!-- desktop --> markers in ${src}`);
+// Strict, non-nested pairing of each name, and every name used at least once.
+let open = null;
+const used = new Set();
+for (const m of raw.matchAll(markerRe)) {
+  const [, close, name] = m;
+  if (!close && open === null) { open = name; used.add(name); }
+  else if (close && open === name) open = null;
+  else {
+    console.error(`AGENTS GUARD: unbalanced or nested <!-- ${name} --> markers in ${src}`);
     process.exit(1);
   }
 }
-if (depth !== 0) {
-  console.error(`AGENTS GUARD: unclosed <!-- desktop --> marker in ${src}`);
+if (open !== null) {
+  console.error(`AGENTS GUARD: unclosed <!-- ${open} --> marker in ${src}`);
   process.exit(1);
 }
-
-let out;
-if (mode === "--desktop") {
-  out = raw
-    .replace(/^<!-- desktop -->\n/gm, "")
-    .replace(/^<!-- \/desktop -->\n?/gm, "")
-    .replace(/<!-- \/?desktop -->/g, "");
-} else {
-  // Block form (`<!-- desktop -->\n...\n<!-- /desktop -->\n`) and inline form.
-  out = raw
-    .replace(/^<!-- desktop -->\n[\s\S]*?^<!-- \/desktop -->\n?/gm, "")
-    .replace(/<!-- desktop -->[\s\S]*?<!-- \/desktop -->/g, "")
-    .replace(/\n{3,}/g, "\n\n");
-}
-
-if (/<!-- \/?desktop -->/.test(out)) {
-  console.error(`AGENTS GUARD: leftover desktop marker after rendering (${mode})`);
-  process.exit(1);
-}
-if (mode === "--headless") {
-  for (const forbidden of ["## Browser", "chromium-docker", "noVNC", "127.0.0.1:9222", "Browser Use"]) {
-    if (out.includes(forbidden)) {
-      console.error(`AGENTS GUARD: headless AGENTS.md still mentions '${forbidden}'`);
-      process.exit(1);
-    }
+for (const n of names) {
+  if (!used.has(n)) {
+    console.error(`AGENTS GUARD: expected <!-- ${n} --> markers in ${src}`);
+    process.exit(1);
   }
-} else if (!out.includes("## Browser") || !out.includes("chromium-docker")) {
-  console.error("AGENTS GUARD: desktop AGENTS.md is missing its Browser section");
+}
+
+let out = raw;
+for (const n of names) {
+  if (KEEP[mode].includes(n)) {
+    out = out
+      .replace(new RegExp(`^<!-- ${n} -->\\n`, "gm"), "")
+      .replace(new RegExp(`^<!-- /${n} -->\\n?`, "gm"), "")
+      .replace(new RegExp(`<!-- /?${n} -->`, "g"), "");
+  } else {
+    // Block form, then inline form.
+    out = out
+      .replace(new RegExp(`^<!-- ${n} -->\\n[\\s\\S]*?^<!-- /${n} -->\\n?`, "gm"), "")
+      .replace(new RegExp(`<!-- ${n} -->[\\s\\S]*?<!-- /${n} -->`, "g"), "");
+  }
+}
+out = out.replace(/\n{3,}/g, "\n\n");
+
+if (markerRe.test(out)) {
+  console.error(`AGENTS GUARD: leftover marker after rendering (${mode})`);
   process.exit(1);
+}
+const need = {
+  "--desktop": ["noVNC", "127.0.0.1:9222", "chromium-docker"],
+  "--headless": ["chromium-docker"],
+  "--nobrowser": ["no browser"],
+}[mode];
+const forbid = {
+  "--desktop": [],
+  "--headless": ["noVNC", "127.0.0.1:9222", "Browser Use"],
+  "--nobrowser": ["noVNC", "127.0.0.1:9222", "Browser Use", "chromium-docker", "executablePath"],
+}[mode];
+for (const s of need) {
+  if (!out.includes(s)) {
+    console.error(`AGENTS GUARD: ${mode} AGENTS.md is missing '${s}'`);
+    process.exit(1);
+  }
+}
+for (const s of forbid) {
+  if (out.includes(s)) {
+    console.error(`AGENTS GUARD: ${mode} AGENTS.md still mentions '${s}'`);
+    process.exit(1);
+  }
 }
 
 mkdirSync(dirname(dst), { recursive: true });

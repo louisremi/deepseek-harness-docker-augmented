@@ -77,13 +77,12 @@ agents_home() {
     && grep -qE '^    DSH_AGENTS_HOME=/opt/deepseek-harness-augmented/agents \\$' Dockerfile \
     && grep -qxF 'COPY scripts/augmented-render-agents.mjs /usr/local/lib/deepseek-harness-augmented/augmented-render-agents.mjs' Dockerfile \
     && test -s agents/AGENTS.md || return 1
-  if command -v node >/dev/null; then
-    tmp="$(mktemp -d)"
-    node scripts/augmented-render-agents.mjs agents/AGENTS.md "${tmp}/desktop.md" --desktop \
-      && node scripts/augmented-render-agents.mjs agents/AGENTS.md "${tmp}/headless.md" --headless \
-      || rc=1
-    rm -rf "${tmp}"
-  fi
+  tmp="$(mktemp -d)"
+  node scripts/augmented-render-agents.mjs agents/AGENTS.md "${tmp}/desktop.md" --desktop \
+    && node scripts/augmented-render-agents.mjs agents/AGENTS.md "${tmp}/headless.md" --headless \
+    && node scripts/augmented-render-agents.mjs agents/AGENTS.md "${tmp}/nobrowser.md" --nobrowser \
+    || rc=1
+  rm -rf "${tmp}"
   return "${rc}"
 }
 bash_env() {
@@ -105,7 +104,11 @@ check "bubblewrap contract assertion (bwrap variant) + sandbox-chain guard prese
 check "SameSite=Lax patch + guard present" lax_patch
 check "cross-site page-load patch: test, then guarded patch, of dsh-client-connection" fence_patch
 check "job_output wait-visibility patch: test, then guarded patch, of dsh-tool-jobs" tool_jobs_patch
-check "model-facing AGENTS.md wired through DSH_AGENTS_HOME (with guard)" agents_home
+if command -v node >/dev/null; then
+  check "model-facing AGENTS.md wired through DSH_AGENTS_HOME (with guard) and rendered in all three modes" agents_home
+else
+  skip_or_strict "node not installed (model-facing AGENTS.md wiring and render check)"
+fi
 check "BASH_ENV script baked, wired and syntax-checked in the build; compose sets no TMPDIR" bash_env
 check "every COPY source is allowed by the .dockerignore allow-list" copy_sources_in_context
 superagent_build() {

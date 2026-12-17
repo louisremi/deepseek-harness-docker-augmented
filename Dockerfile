@@ -477,9 +477,11 @@ RUN set -eux; \
 # the independent tool copies below, so a fork bump never invalidates apt,
 # release binaries, npm CLIs, or the Python venv.
 # Chromium, chromium-docker and the Xvfb/noVNC desktop stack are removed here:
-# superagent Executors read untrusted issues/PRs, so a --no-sandbox browser
-# binary must not be launchable inside the agent container (issue #310; browsing
-# comes from an optional isolated sidecar, docs/superagent.md).
+# superagent Executors read untrusted issues/PRs, so the image ships no
+# --no-sandbox browser (issue #310; browsing comes from an optional isolated
+# sidecar, docs/superagent.md). This is not a guarantee that no browser can run:
+# an Executor can still download one into /workspace unless the egress overlay
+# blocks it.
 # git-lfs: the worker git configuration the plugin writes declares the LFS
 # filters (required), so a repository using LFS needs the binary.
 COPY --from=superagent --chown=root:root /out/ /
@@ -494,9 +496,12 @@ RUN set -eux; \
       fi; \
       exit 0; \
     fi; \
-    apt-get purge --yes --auto-remove \
-      chromium chromium-common \
-      novnc openbox websockify x11-utils x11vnc xterm xvfb; \
+    pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'chromium*' novnc openbox websockify x11-utils x11vnc xterm xvfb 2>/dev/null | awk '$1 == "ii" { print $2 }')"; \
+    case " $(echo ${pkgs}) " in *" chromium "*) ;; \
+      *) echo "SUPERAGENT GUARD: the base no longer has the chromium package installed; re-read how upstream ships its browser before changing this purge (docs/maintenance/bump-upstream.md)" >&2; exit 1 ;; esac; \
+    apt-get purge --yes --auto-remove ${pkgs}; \
+    left="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'chromium*' novnc openbox websockify x11vnc xvfb 2>/dev/null | awk '$1 == "ii" { print $2 }')"; \
+    test -z "${left}" || { echo "SUPERAGENT GUARD: packages still installed after the purge: ${left}" >&2; exit 1; }; \
     rm -rf \
       /usr/local/bin/chromium-docker \
       /usr/local/bin/chrome \
@@ -585,11 +590,11 @@ COPY scripts/augmented-entrypoint /usr/local/bin/augmented-entrypoint
 # image keep the file in step with the image (a copy into mutable user memory
 # would go stale). Desktop variants bake both the desktop copy (default) and
 # a headless copy (used when DSH_DESKTOP_ENABLED=0); superagent bakes only the
-# headless copy (no local browser/noVNC). augmented-entrypoint switches to the
+# no-browser copy (no Chromium, no noVNC). augmented-entrypoint switches to the
 # headless copy when DSH_DESKTOP_ENABLED=0, and appends a sidecar Browser
 # section when DSH_BROWSER_CDP_URL is set. Override DSH_AGENTS_HOME to use
 # another directory. VARIANT=superagent also bakes
-# /opt/deepseek-harness-augmented/agents-friction (the headless AGENTS.md +
+# /opt/deepseek-harness-augmented/agents-friction (the no-browser AGENTS.md +
 # superagent/friction-log.md), opted into at runtime via
 # DSH_SUPERAGENT_FRICTION_LOGS=1 in augmented-entrypoint.
 COPY agents/ /tmp/agents-src/
@@ -597,7 +602,7 @@ COPY scripts/augmented-render-agents.mjs /usr/local/lib/deepseek-harness-augment
 RUN set -eux; \
     render=/usr/local/lib/deepseek-harness-augmented/augmented-render-agents.mjs; \
     if [ "${VARIANT}" = superagent ]; then \
-      node "${render}" /tmp/agents-src/AGENTS.md /opt/deepseek-harness-augmented/agents/AGENTS.md --headless; \
+      node "${render}" /tmp/agents-src/AGENTS.md /opt/deepseek-harness-augmented/agents/AGENTS.md --nobrowser; \
     else \
       node "${render}" /tmp/agents-src/AGENTS.md /opt/deepseek-harness-augmented/agents/AGENTS.md --desktop; \
       node "${render}" /tmp/agents-src/AGENTS.md /opt/deepseek-harness-augmented/agents-headless/AGENTS.md --headless; \

@@ -42,10 +42,10 @@ updates are reviewed in the fork, not in this repository. The
 build fails if dsh's own compatibility check would refuse the plugin. Renovate
 follows the fork's `augmented` branch and refreshes the checksum
 (`python3 scripts/refresh-checksums.py --tool dsh-superagent`). The image
-strips Chromium, `chromium-docker`, Xvfb, noVNC and their X11 desktop packages
-(`DSH_DESKTOP_ENABLED=0`, `CHROMIUM_FLAVOR=none`) so a prompt-injected Executor
-cannot launch a `--no-sandbox` browser inside the agent container, and bakes the
-headless copy of `agents/AGENTS.md` (with no local Browser/noVNC section). It
+removes the Chromium, `chromium-docker`, Xvfb and noVNC packages
+(`DSH_DESKTOP_ENABLED=0`, `CHROMIUM_FLAVOR=none`), so the image ships no
+`--no-sandbox` browser for a prompt-injected Executor to launch, and bakes a
+copy of `agents/AGENTS.md` that says there is no browser. It
 also adds `git-lfs`: the worker git configuration the plugin writes declares
 the LFS filters.
 
@@ -529,17 +529,22 @@ Run the commands from the stack's checkout, with its `COMPOSE_FILE` (see
 Because the `superagent` image has no Chromium, `chromium-docker`, or Xvfb/noVNC
 desktop, **Playwright and browser tests inside a project cannot launch a local
 browser out of the box**. Executors that need to render pages, take PR
-screenshots, or run browser tests must either connect to an isolated browser
-sidecar over Chrome DevTools Protocol (`connectOverCDP`) or manage their own
-browser binary (note that the image sets `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1`
-and `PLAYWRIGHT_BROWSERS_PATH=0`, and strips Chromium's shared X11/GTK
-libraries from the rootfs).
+screenshots, or run browser tests connect to an isolated browser sidecar over
+Chrome DevTools Protocol (`connectOverCDP` in Node, `connect_over_cdp` in
+Python). The image sets `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and
+`PLAYWRIGHT_BROWSERS_PATH=0`, but an Executor can still download a browser into
+`/workspace` when its network allows it; the
+[egress overlay](../compose.superagent-egress.yaml) is what stops that.
 
 When you configure `DSH_BROWSER_CDP_URL` (e.g.
-`ws://browser:8787/devtools/browser`), the entrypoint generates a read-only
-model-facing `AGENTS.md` that advertises only that CDP endpoint (with no
-mention of a local browser or noVNC). Without `DSH_BROWSER_CDP_URL`,
-`AGENTS.md` omits the Browser section entirely.
+`ws://browser:8787/devtools/browser`), the entrypoint serves a read-only
+model-facing `AGENTS.md` (`/tmp/dsh-augmented-agents`, regenerated on every
+start) made of the image's copy, then the friction-log instructions when that
+mode is on, then a `## Browser sidecar` section naming the endpoint. An
+`http(s)://` URL that names a host (not an IP) adds a hint about the DevTools
+`Host` check (below).
+Without `DSH_BROWSER_CDP_URL`, `AGENTS.md` says the container has no browser
+and that browser tests are not possible.
 
 ### Sidecar security requirements
 
@@ -557,7 +562,10 @@ the only access control**:
 - **Disposable:** no persistent browser profile (for Chromium, mount a `tmpfs`
   `--user-data-dir`), recreated rather than reused.
 - **Restricted egress:** limit outbound access to an allowlist (see the
-  Squid proxy caveat per engine below).
+  Squid proxy caveat per engine below). Both examples below only isolate the
+  sidecar from the Harness's networks: Kitesurf's own SSRF guard (not the
+  network) is what keeps it away from LAN and metadata addresses there, and the
+  Chromium example uses an `internal: true` network.
 
 ### Choosing the engine
 
@@ -610,7 +618,7 @@ services:
         priority: 10
     depends_on:
       browser:
-        condition: service_healthy
+        condition: service_started
 
 networks:
   # Set `internal: true` when browsing only other containers on this network.
@@ -623,13 +631,26 @@ When layered with [compose.superagent-egress.yaml](../compose.superagent-egress.
 replace `default:` under `deepseek-harness.networks` with `superagent-internal:`
 (keeping `priority: 100`), and enforce outbound egress filtering on
 `superagent-browser` at the host firewall or use the Chromium sidecar below.
+The overlay sends the Harness's HTTP(S) traffic through Squid, which would
+refuse the sidecar: also set `NO_PROXY` and `no_proxy` to
+`localhost,127.0.0.1,::1,browser` in the Harness's `environment` (the overlay's
+value, plus `browser`).
 
 ### Alternative: Chromium headless-shell behind the Squid egress proxy
 
 When you need full Chromium rendering, `page.pdf()`, or outbound egress
 restricted through [compose.superagent-egress.yaml](../compose.superagent-egress.yaml)'s
 Squid allowlist, use `chromedp/headless-shell` (amd64 and arm64) on an
-`internal: true` network with `--proxy-server`:
+`internal: true` network with `--proxy-server`. Two details make this work
+together with the egress overlay:
+
+- Chromium's DevTools HTTP server rejects requests whose `Host` header is a DNS
+  name rather than an IP or `localhost`, so the sidecar gets a fixed address
+  and `DSH_BROWSER_CDP_URL` uses it (pick a subnet that is free on your host).
+  The agent never has to resolve a name.
+- The overlay sends the Harness's HTTP(S) traffic through Squid, which refuses
+  private addresses: that address is added to `NO_PROXY` and `no_proxy`
+  (the overlay's value, plus the sidecar).
 
 ```yaml
 services:
@@ -650,7 +671,8 @@ services:
     pids_limit: 256
     mem_limit: 2g
     networks:
-      - superagent-browser
+      superagent-browser:
+        ipv4_address: 172.30.250.10
     restart: unless-stopped
 
   egress-proxy:
@@ -661,9 +683,11 @@ services:
 
   deepseek-harness:
     environment:
-      DSH_BROWSER_CDP_URL: http://browser:9222
+      DSH_BROWSER_CDP_URL: http://172.30.250.10:9222
+      NO_PROXY: localhost,127.0.0.1,::1,172.30.250.10
+      no_proxy: localhost,127.0.0.1,::1,172.30.250.10
       DSH_WEB_RELAY_INTERFACE: eth0
-    networks:
+    networks: !override
       superagent-internal:
         priority: 100
       superagent-browser:
@@ -675,16 +699,13 @@ services:
 networks:
   superagent-browser:
     internal: true
+    ipam:
+      config:
+        - subnet: 172.30.250.0/24
 ```
 
-Note on Chromium's `Host` header check: Chromium's DevTools HTTP server rejects
-requests whose `Host` header is a DNS name rather than an IP or `localhost`.
-In Node Playwright, resolve the sidecar IP before calling `connectOverCDP`:
-
-```js
-import { lookup } from "node:dns/promises";
-import { chromium } from "playwright";
-
-const { address } = await lookup("browser");
-const browser = await chromium.connectOverCDP(`http://${address}:9222`);
-```
+Because the URL is already an IP address, the model-facing `AGENTS.md` only
+needs to say `connectOverCDP("http://172.30.250.10:9222")` (the `Host`-header
+hint is only added for a URL that names a host). A name in
+`DSH_BROWSER_CDP_URL` (for example `http://browser:9222`) works only when the
+agent resolves it to an IP first, and then that IP must be in `NO_PROXY` too.
