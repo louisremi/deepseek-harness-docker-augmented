@@ -488,8 +488,8 @@ COPY --from=superagent --chown=root:root /out/ /
 # The import proves the packed plugin loads on this dsh with its production
 # dependencies and the runtime's SDK peers (an error would otherwise only show
 # at start).
-# The purge list comes from dpkg-query through awk (a failure of either leaves it
-# empty, which the guard below turns into an error) and is word-split on purpose.
+# The purge list comes from dpkg-query through awk (dpkg-query exits 1 when a
+# name matches nothing, hence `|| true`; an empty list is caught by the guards) and is word-split on purpose.
 # hadolint ignore=DL3008,DL4006,SC2086
 RUN set -eux; \
     if [ "${VARIANT}" != superagent ]; then \
@@ -498,11 +498,11 @@ RUN set -eux; \
       fi; \
       exit 0; \
     fi; \
-    pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'chromium*' novnc openbox websockify x11-utils x11vnc xterm xvfb 2>/dev/null | awk '$1 == "ii" { print $2 }')"; \
+    pkgs="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'chromium*' novnc openbox websockify x11-utils x11vnc xterm xvfb 2>/dev/null | awk '$1 == "ii" { print $2 }')" || true; \
     case " $(echo ${pkgs}) " in *" chromium "*) ;; \
       *) echo "SUPERAGENT GUARD: the base no longer has the chromium package installed; re-read how upstream ships its browser before changing this purge (docs/maintenance/bump-upstream.md)" >&2; exit 1 ;; esac; \
     apt-get purge --yes --auto-remove ${pkgs}; \
-    left="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'chromium*' novnc openbox websockify x11vnc xvfb 2>/dev/null | awk '$1 == "ii" { print $2 }')"; \
+    left="$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' 'chromium*' novnc openbox websockify x11vnc xvfb 2>/dev/null | awk '$1 == "ii" { print $2 }')" || true; \
     test -z "${left}" || { echo "SUPERAGENT GUARD: packages still installed after the purge: ${left}" >&2; exit 1; }; \
     rm -rf \
       /usr/local/bin/chromium-docker \

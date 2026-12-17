@@ -1715,8 +1715,14 @@ if [[ "${variant}" == superagent ]]; then cdp_has_chromium=0; else cdp_has_chrom
 # member of an `&&` list, would not stop the script.
 in_container "${cdp_c}" '
   agents_dir=/tmp/dsh-augmented-agents
-  val="$(for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null | sed -n "s/^DSH_AGENTS_HOME=//p" | head -n1; done | head -n1)"
-  if [ "${val}" != "${agents_dir}" ]; then echo "DSH_AGENTS_HOME is ${val}" >&2; exit 1; fi
+  # Some processes (this shell) carry the original image environment: look
+  # for the one dsh runs with.
+  found=0
+  for f in /proc/[0-9]*/environ; do
+    [ -r "$f" ] || continue
+    if tr "\0" "\n" < "$f" | grep -qx "DSH_AGENTS_HOME=${agents_dir}"; then found=1; break; fi
+  done
+  if [ "${found}" != 1 ]; then echo "no process runs with DSH_AGENTS_HOME=${agents_dir}" >&2; exit 1; fi
   test -f "${agents_dir}/AGENTS.md"
   test "$(stat -c %a "${agents_dir}/AGENTS.md")" = 444
   grep -qF "## Browser sidecar" "${agents_dir}/AGENTS.md"
