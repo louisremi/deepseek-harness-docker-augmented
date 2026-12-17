@@ -334,15 +334,15 @@ if [[ "${variant}" == superagent ]]; then
     || fail "baked agents-friction/AGENTS.md differs from agents/AGENTS.md + superagent/friction-log.md"
   pass "agents/AGENTS.md and superagent agents-friction/AGENTS.md baked, read-only"
 else
-  run 'test ! -e /opt/deepseek-harness-augmented/agents-friction' \
-    || fail "${variant} must not contain /opt/deepseek-harness-augmented/agents-friction"
+  run 'test ! -e /opt/deepseek-harness-augmented/agents-friction && test ! -e /tmp/friction-log' \
+    || fail "${variant} must not contain agents-friction or a stray /tmp/friction-log"
   friction_warn_c="dsh-augmented-smoke-friction-warn-${suffix}"; containers+=("${friction_warn_c}")
   docker run --name "${friction_warn_c}" "${hardening[@]}" --shm-size 1g \
     --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
-    --env DSH_AUGMENTED_SEED=0 --env DSH_SUPERAGENT_FRICTION_LOGS=1 \
+    --env DSH_AUGMENTED_SEED=0 --env DSH_SUPERAGENT_FRICTION_LOGS=on \
     "${image}" true >/dev/null 2>&1 || true
   logged "${friction_warn_c}" -qF 'augmented: warning: DSH_SUPERAGENT_FRICTION_LOGS is only supported in the superagent variant; ignoring' \
-    || { logs "${friction_warn_c}" >&2; fail "${variant}: no warning when DSH_SUPERAGENT_FRICTION_LOGS=1 is set"; }
+    || { logs "${friction_warn_c}" >&2; fail "${variant}: no warning when DSH_SUPERAGENT_FRICTION_LOGS=on is set"; }
   pass "agents/AGENTS.md baked at \$DSH_AGENTS_HOME, read-only; no agents-friction (warns and ignores DSH_SUPERAGENT_FRICTION_LOGS)"
 fi
 

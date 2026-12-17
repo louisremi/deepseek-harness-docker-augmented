@@ -58,7 +58,10 @@ below). On top of each base it adds only:
    into `/opt/dsh-superagent`, linked **enabled** into the seed profile
    (`install-dsh-plugins.mjs --superagent`), with a defaults database that
    starts paused with every Source and evaluation off, plus `git-lfs`
-   (`docs/superagent.md`, issue #276);
+   (`docs/superagent.md`, issue #276), and opt-in friction-log mode
+   (`DSH_SUPERAGENT_FRICTION_LOGS`: `DSH_AGENTS_HOME` switches to the baked
+   `agents-friction` directory, `agents/AGENTS.md` plus
+   `superagent/friction-log.md`);
 7. **`DEEPSEEK_API_KEY_FILE` and generic `DSH_SECRET_<NAME>_FILE`** (all
    variants, PR #290 and issue #304): the entrypoint reads each file (a Docker
    secret), strips line endings (`DSH_SECRET_*`: trailing ones only), exports
@@ -126,7 +129,7 @@ short; do not put repository instructions there.
 
 ## Invariants: never break these
 
-- **Stay close to upstream.** Add only the seven things above. Do not change
+- **Stay close to upstream.** Add only the things above. Do not change
   upstream's entrypoint behaviour, CMD (restated verbatim because our
   `ENTRYPOINT` resets it; smoke-tested), users, ports or ENV beyond `PATH`
   (appended), `DSH_AGENTS_HOME`, the Playwright download switches,

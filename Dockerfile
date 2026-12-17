@@ -567,19 +567,23 @@ COPY scripts/augmented-entrypoint /usr/local/bin/augmented-entrypoint
 # (AGENTS.md + superagent/friction-log.md), opted into at runtime via
 # DSH_SUPERAGENT_FRICTION_LOGS=1 in augmented-entrypoint.
 COPY agents/ /opt/deepseek-harness-augmented/agents/
-RUN --mount=type=bind,from=friction-log,source=/out,target=/tmp/friction-log,ro \
-    set -eux; \
+# COPY + rm instead of a bind mount: a mount target would stay behind as an
+# empty directory in every variant.
+COPY --from=friction-log /out/ /tmp/friction-log/
+RUN set -eux; \
     if [ "${VARIANT}" != superagent ]; then \
       if [ -e /tmp/friction-log/friction-log.md ] || [ -e /opt/deepseek-harness-augmented/agents-friction ]; then \
         echo "SUPERAGENT GUARD: VARIANT=${VARIANT} must not contain friction-log instructions" >&2; exit 1; \
       fi; \
+      rm -rf /tmp/friction-log; \
       exit 0; \
     fi; \
     test -s /tmp/friction-log/friction-log.md; \
     install -d -m 0755 /opt/deepseek-harness-augmented/agents-friction; \
     { cat /opt/deepseek-harness-augmented/agents/AGENTS.md; printf '\n'; cat /tmp/friction-log/friction-log.md; } \
       > /opt/deepseek-harness-augmented/agents-friction/AGENTS.md; \
-    chmod 0644 /opt/deepseek-harness-augmented/agents-friction/AGENTS.md
+    chmod 0644 /opt/deepseek-harness-augmented/agents-friction/AGENTS.md; \
+    rm -rf /tmp/friction-log
 
 # ---------- Persistent per-project TMPDIR -----------------------------------
 # bash sources $BASH_ENV before every dsh tool call; the script points TMPDIR

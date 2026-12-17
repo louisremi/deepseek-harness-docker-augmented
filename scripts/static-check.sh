@@ -744,8 +744,11 @@ SH
   # Fail-closed cases: invalid booleans and custom DSH_AGENTS_HOME conflict.
   for val in maybe 2 on; do
     expect_friction_fail "invalid value (${val}) on superagent" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS must be a boolean" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
-    expect_friction_fail "invalid value (${val}) on other variant" "${ep_other}" "DSH_SUPERAGENT_FRICTION_LOGS must be a boolean" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
+    # Other variants ignore the variable whatever its value.
+    check_home_eq "invalid value (${val}) on other variant warns and ignores" "${ep_other}" "${t}/agents" "only supported in the superagent variant; ignoring" "DSH_AGENTS_HOME=${t}/agents" "DSH_SUPERAGENT_FRICTION_LOGS=${val}"
   done
+  # A trailing slash on the default path is not a custom DSH_AGENTS_HOME.
+  check_home_eq "default path with trailing slash" "${ep_sa}" "${t}/agents-friction" "augmented: friction-log mode enabled" "DSH_AGENTS_HOME=${t}/agents//" "DSH_SUPERAGENT_FRICTION_LOGS=1"
   expect_friction_fail "custom DSH_AGENTS_HOME conflict" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS cannot be combined with a custom DSH_AGENTS_HOME (/custom/agents)" "DSH_AGENTS_HOME=/custom/agents" "DSH_SUPERAGENT_FRICTION_LOGS=1"
   expect_friction_fail "empty DSH_AGENTS_HOME conflict" "${ep_sa}" "DSH_SUPERAGENT_FRICTION_LOGS cannot be combined with a custom DSH_AGENTS_HOME ()" "DSH_AGENTS_HOME=" "DSH_SUPERAGENT_FRICTION_LOGS=1"
 

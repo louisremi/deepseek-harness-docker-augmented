@@ -396,27 +396,45 @@ When enabled on the `superagent` variant, `augmented-entrypoint` switches
 [superagent/friction-log.md](../superagent/friction-log.md) to
 [agents/AGENTS.md](../agents/AGENTS.md). That reaches both Superagent Worker
 sessions and interactive sessions in the container. An invalid boolean value or
-a custom `DSH_AGENTS_HOME` fails closed at startup; on non-`superagent`
-variants the variable logs a warning and is ignored.
+a custom `DSH_AGENTS_HOME` (a trailing slash on the default path is fine)
+fails closed at startup; on non-`superagent` variants the variable logs a
+warning and is ignored whatever its value.
 
 - **What gets filed:** before finishing a task or handing off a ticket, if the
   agent hit friction with the harness, container tools, sandbox, `AGENTS.md` or
-  `dsh-superagent` (not bugs in the watched project itself), it quietly creates
-  a new `[friction]` issue on `louisremi/dsh-software-factory` using the
-  container's existing `gh` authentication. It tries `--label friction-log`
-  first (create the `friction-log` label on the repo if you want it applied by
-  collaborator accounts) and retries without `--label` if labeling fails. Smooth
-  sessions file nothing, and failures to authenticate or create an issue are
-  skipped without failing the task.
+  `dsh-superagent` (not bugs in the watched project itself), it files at most
+  one `[friction]` issue per session on `louisremi/dsh-software-factory`, using
+  the container's existing `gh` authentication. It first searches open issues
+  and comments on an existing one instead of duplicating it. It tries
+  `--label friction-log` and, if labeling fails, checks that the issue was not
+  created anyway before retrying without the label. Smooth sessions file
+  nothing, and failures to authenticate or create an issue are skipped without
+  failing the task. On the watched repository the agent says in its final
+  handoff only that a friction report was filed, without a link.
+- **Token requirements:** filing needs a token that may open issues on
+  `louisremi/dsh-software-factory`. A fine-grained token scoped to your single
+  target repository (the hardening advice above) cannot, so every attempt is
+  skipped silently and nothing is reported; a classic token with `public_repo`
+  works but is broader than that advice. Labels only apply when the account
+  has triage rights on the repository: GitHub drops them silently for other
+  accounts, and you cannot create the label on a repository you do not
+  maintain. They matter only when the Superagent watches
+  `louisremi/dsh-software-factory` itself.
+- **Disclosures that cannot be redacted:** each issue is publicly authored by
+  the container's GitHub account, with its login, creation time and activity
+  pattern. A bot account named after your organization or project therefore
+  links your deployment to it, however clean the issue body is. Use a generic
+  account name if that matters.
 - **Privacy and prompt-injection caveat:** `louisremi/dsh-software-factory` is
   a public repository. The instructions require strict redaction (no target
   repository name/URL, issue/PR links, source code, proprietary file paths,
   secrets, tokens, hostnames or user identities; only generic harness friction
-  plus image/dsh/superagent version metadata) and forbid mentioning filed logs
-  on the watched repository. Because redaction is prompt-enforced rather than a
-  technical filter, weigh the data-leakage and prompt-injection risks before
-  enabling it on repositories with sensitive code or untrusted public
-  contributors. If the Superagent watches `louisremi/dsh-software-factory`
+  plus image/dsh/superagent version metadata). Because redaction is
+  prompt-enforced rather than a technical filter, weigh the data-leakage and
+  prompt-injection risks before enabling it on repositories with sensitive code
+  or untrusted public contributors. `api.github.com` is on the egress
+  allowlist, so the egress overlay does not stop a prompt-injected agent from
+  posting there. If the Superagent watches `louisremi/dsh-software-factory`
   itself, keep the agent's GitHub account out of `allowed` (and keep proactive
   `eval.mode` in mind) so its own friction issues do not loop back as work.
 
