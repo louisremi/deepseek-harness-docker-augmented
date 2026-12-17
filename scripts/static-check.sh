@@ -772,6 +772,69 @@ else
 fi
 check "dind-guard.sh: parses, fails closed, firewalls before exec'ing the image's entrypoint" dind_guard
 
+step "Kata DinD overlay (compose.dind-kata.yaml)"
+# Same strict allow-list discipline as compose.dind-sysbox.yaml: every key of
+# both services and of the file is checked here, plus pin parity with Sysbox.
+dind_kata_pin() {
+  local sysbox_img kata_img
+  sysbox_img="$(yq '.services.dind.image' compose.dind-sysbox.yaml)"
+  kata_img="$(yq '.services.dind.image' compose.dind-kata.yaml)"
+  [[ "${kata_img}" == "${sysbox_img}" ]] \
+    || { echo "  compose.dind-kata.yaml dind image '${kata_img}' differs from compose.dind-sysbox.yaml '${sysbox_img}'" >&2; return 1; }
+}
+dind_kata_overlay() {
+  local o=compose.dind-kata.yaml
+  keys_are "${o}" '.' services,volumes \
+    && keys_are "${o}" '.services' deepseek-harness,dind \
+    && keys_are "${o}" '.volumes' dind-certs-ca,dind-certs-client,dind-kata-data \
+    && value_is "${o}" '[.volumes[]] | all_c(. == null)' true \
+    && keys_are "${o}" '.services.dind' cap_add,device_cgroup_rules,entrypoint,environment,healthcheck,image,privileged,restart,runtime,security_opt,volumes \
+    && value_is "${o}" '.services.dind.runtime' kata \
+    && value_is "${o}" '.services.dind.privileged' false \
+    && value_is "${o}" '.services.dind.cap_add | join(",")' ALL \
+    && value_is "${o}" '.services.dind.security_opt | join(",")' 'apparmor=unconfined,seccomp=unconfined' \
+    && value_is "${o}" '.services.dind.device_cgroup_rules | join(",")' 'a *:* rwm' \
+    && value_is "${o}" '.services.dind.entrypoint | join(" ")' '/bin/sh /usr/local/bin/dind-kata-entrypoint.sh' \
+    && value_is "${o}" '.services.dind.healthcheck.test | join(" ")' 'CMD /bin/sh /usr/local/bin/dind-kata-entrypoint.sh check' \
+    && value_is "${o}" '.services.dind.environment | to_entries | map(.key + "=" + .value) | join(",")' \
+         'DOCKER_TLS_CERTDIR=/certs,DOCKER_TLS_SAN=DNS:dind,DSH_DIND_KATA_DISK_SIZE=${DSH_DIND_KATA_DISK_SIZE:-20G}' \
+    && value_is "${o}" '.services.dind.volumes | join(",")' \
+         "./dind/dind-kata-entrypoint.sh:/usr/local/bin/dind-kata-entrypoint.sh:ro,./dind/dind-guard.sh:/usr/local/bin/dind-guard.sh:ro,dind-certs-ca:/certs/ca,dind-certs-client:/certs/client,dind-kata-data:/var/lib/docker-backing,$(workspace_of compose.yaml deepseek-harness)" \
+    && keys_are "${o}" '.services.deepseek-harness' depends_on,environment,volumes \
+    && value_is "${o}" '.services.deepseek-harness.environment | to_entries | map(.key + "=" + .value) | join(",")' \
+         'DOCKER_HOST=tcp://dind:2376,DOCKER_TLS_VERIFY=1,DOCKER_CERT_PATH=/certs/client' \
+    && value_is "${o}" '.services.deepseek-harness.volumes | join(",")' 'dind-certs-client:/certs/client:ro' \
+    && value_is "${o}" '.services.deepseek-harness.depends_on | to_entries | map(.key + "=" + .value.condition) | join(",")' \
+         'dind=service_healthy'
+}
+dind_kata_superagent() {
+  # Replaces dind's /workspace with the Superagent's own, and nothing else.
+  local o=compose.dind-kata.superagent.yaml
+  keys_are "${o}" '.' services \
+    && keys_are "${o}" '.services' dind \
+    && keys_are "${o}" '.services.dind' volumes \
+    && value_is "${o}" '.services.dind.volumes | join(",")' "$(workspace_of compose.superagent.yaml deepseek-harness)"
+}
+dind_kata_entrypoint() {
+  local e=dind/dind-kata-entrypoint.sh
+  sh -n "${e}" \
+    && grep -qx 'set -eu' "${e}" \
+    && grep -qF "grep -Eq '^[1-9][0-9]*[GMK]\$'" "${e}" \
+    && grep -qF 'mkfs.ext4 -q -F -L dind-data "${tmp}"' "${e}" \
+    && grep -qF 'mv "${tmp}" "${img}"' "${e}" \
+    && grep -qF 'e2fsck -p "${img}"' "${e}" \
+    && grep -qF '[ "$(fs_type_of "${target}")" = ext4 ]' "${e}" \
+    && grep -qx 'exec /bin/sh "${guard}" "\$@"' "${e}"
+}
+if command -v yq >/dev/null 2>&1; then
+  check "Kata DinD image matches Sysbox DinD pin" dind_kata_pin
+  check "Kata DinD overlay: exactly the allowed keys; kata runtime, privileged=false, explicit guest caps, ext4 loop backing, guarded, TLS, compose.yaml's workspace, no Harness home" dind_kata_overlay
+  check "Kata DinD Superagent companion: only dind's /workspace, the Superagent's own" dind_kata_superagent
+else
+  skip_or_strict "yq not installed (Kata DinD overlay checks)"
+fi
+check "dind-kata-entrypoint.sh: parses, fails closed, validates disk size, mounts ext4 loop, execs dind-guard.sh" dind_kata_entrypoint
+
 step "Pocket ID sign-in overlay (compose.pocket-id.yaml)"
 pocket_id_pin() {
   local line
@@ -850,10 +913,13 @@ compose_merges() {
   docker compose -f compose.yaml config -q \
     && docker compose -f compose.yaml -f compose.bwrap.yaml config -q \
     && docker compose -f compose.yaml -f compose.dind-sysbox.yaml config -q \
+    && docker compose -f compose.yaml -f compose.dind-kata.yaml config -q \
     && docker compose -f compose.yaml -f compose.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.dind-sysbox.yaml -f compose.dind-sysbox.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml -f compose.dind-sysbox.yaml -f compose.dind-sysbox.superagent.yaml config -q \
+    && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.dind-kata.yaml -f compose.dind-kata.superagent.yaml config -q \
+    && docker compose -f compose.yaml -f compose.bwrap.yaml -f compose.superagent.yaml -f compose.dind-kata.yaml -f compose.dind-kata.superagent.yaml config -q \
     && docker compose -f compose.yaml -f compose.superagent.yaml -f compose.superagent-egress.yaml config -q \
     && env DSH_AUTH_PUBLIC_URL=https://id.example.com DSH_AUTH_OWNER=owner \
          DSH_OIDC_PUBLIC_URL=https://dsh.example.com DSH_OIDC_ALLOWED_EMAILS=a@b.c \
@@ -946,7 +1012,7 @@ else
   skip_or_strict "hadolint not installed"
 fi
 if command -v shellcheck >/dev/null 2>&1; then
-  check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env dind/dind-guard.sh
+  check "shellcheck" shellcheck -x scripts/*.sh scripts/augmented-entrypoint scripts/augmented-bash-env dind/dind-guard.sh dind/dind-kata-entrypoint.sh
 else
   skip_or_strict "shellcheck not installed"
 fi

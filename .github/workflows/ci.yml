@@ -77,7 +77,9 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "${{ github.event_name }}" != "pull_request" && "${{ github.event_name }}" != "push" ]]; then
-            echo "image_changed=true" >> "$GITHUB_OUTPUT"; exit 0
+            echo "image_changed=true" >> "$GITHUB_OUTPUT"
+            echo "kata_dind_changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
             base="${{ github.event.pull_request.base.sha }}"
@@ -85,7 +87,9 @@ jobs:
             base="${{ github.event.before }}"
           fi
           if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
-            echo "image_changed=true" >> "$GITHUB_OUTPUT"; exit 0
+            echo "image_changed=true" >> "$GITHUB_OUTPUT"
+            echo "kata_dind_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           files="$(git diff --name-only "${base}" HEAD)"
           echo "${files}"
@@ -96,6 +100,11 @@ jobs:
             echo "image_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "image_changed=false" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "${files}" | grep -Eq '^(compose\.dind-kata(\.superagent)?\.yaml$|dind/|scripts/smoke-dind-kata\.sh$|\.github/workflows/ci\.yml$)'; then
+            echo "kata_dind_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "kata_dind_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
       # Should this run publish an image? Values from the event reach the
@@ -142,6 +151,44 @@ jobs:
       # dashboard to other containers fails here instead of auto-merging.
       - name: tsdproxy dashboard stays off the compose network
         run: scripts/smoke-tsdproxy.sh
+      # Runs whenever Kata DinD files or Renovate's docker:dind pin change.
+      - name: Kata Containers DinD smoke test (runtime-rs + QEMU)
+        if: steps.changes.outputs.kata_dind_changed == 'true'
+        run: |
+          set -euo pipefail
+          ls -la /dev/kvm
+          command -v zstd >/dev/null || { sudo apt-get update && sudo apt-get install -y zstd; }
+          KATA_VER=4.4.0
+          curl -fsSL -o /tmp/kata-static.tar.zst \
+            "https://github.com/kata-containers/kata-containers/releases/download/${KATA_VER}/kata-static-${KATA_VER}-amd64.tar.zst"
+          echo "ccbc0cbc591089d0c57012b78da64b23ef43e0bac0f869dc7bfebe8588c33986  /tmp/kata-static.tar.zst" | sha256sum --check --strict -
+          sudo tar --zstd -xf /tmp/kata-static.tar.zst -C /
+          rm -f /tmp/kata-static.tar.zst
+          sudo mkdir -p /etc/docker
+          tmp_cfg="$(mktemp)"
+          if [[ -s /etc/docker/daemon.json ]]; then
+            jq '.runtimes.kata = {
+              "runtimeType": "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2",
+              "options": {
+                "ConfigPath": "/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml"
+              }
+            }' /etc/docker/daemon.json > "${tmp_cfg}"
+          else
+            jq -n '{
+              "runtimes": {
+                "kata": {
+                  "runtimeType": "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2",
+                  "options": {
+                    "ConfigPath": "/opt/kata/share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml"
+                  }
+                }
+              }
+            }' > "${tmp_cfg}"
+          fi
+          sudo install -m 0644 "${tmp_cfg}" /etc/docker/daemon.json
+          rm -f "${tmp_cfg}"
+          sudo systemctl restart docker
+          scripts/smoke-dind-kata.sh
 
   build:
     needs: validate

@@ -8,7 +8,10 @@ can then run disposable containers: `postgres:16-alpine` test databases,
 The image ships only the Docker client (`docker`, `docker compose`,
 `docker buildx`). The daemon is a pinned `docker:29-dind` sidecar run by
 [Nestybox Sysbox](https://github.com/nestybox/sysbox) (`runtime: sysbox-runc`),
-added by an overlay on top of the stack you already run:
+added by an overlay on top of the stack you already run (if your host has KVM
+and you prefer a dedicated guest kernel with hardware VM isolation instead of
+Sysbox's shared-kernel user namespace, see the
+[Kata Containers overlay](kata-docker.md)):
 
 | File | Adds |
 | --- | --- |
@@ -111,10 +114,11 @@ added by an overlay on top of the stack you already run:
   unhealthy `dind`. If `dind` is unhealthy, `docker compose restart dind`
   applies the rules again.
 - **What remains shared:** the host's Linux kernel (Sysbox is OS-level
-  virtualization, not a hypervisor), outbound network access (inner
-  containers reach whatever `dind` can reach, including your LAN, unless the
-  host restricts egress), and the host's CPU, memory and PIDs (see "Resource
-  limits").
+  virtualization, not a hypervisor — if you want a separate guest kernel behind
+  a KVM boundary, use the [Kata Containers overlay](kata-docker.md) instead),
+  outbound network access (inner containers reach whatever `dind` can reach,
+  including your LAN, unless the host restricts egress), and the host's CPU,
+  memory and PIDs (see "Resource limits").
 
 ## Host prerequisites
 
