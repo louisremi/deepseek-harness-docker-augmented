@@ -85,6 +85,17 @@ Both overlays share the same Harness-side configuration, TLS setup, and
   does not apply. Only `/workspace` is shared: Superagent Ticket directories
   must live under `/workspace` (see
   [superagent.md](superagent.md#moving-the-ticket-directory-root)).
+- **DNS inside the Kata VM (`DSH_DIND_KATA_DNS`):** on user-defined Compose
+  networks, Docker writes `nameserver 127.0.0.11` (its host-side embedded DNS),
+  which is unreachable inside a Kata VM
+  ([kata-containers#6688](https://github.com/kata-containers/kata-containers/issues/6688)).
+  `dind` never needs Compose service discovery (only the `runc` Harness
+  resolves `dind`, and `dind-guard.sh` blocks the Compose subnet anyway), so
+  `dind-kata-entrypoint.sh` replaces `127.0.0.11` in `/etc/resolv.conf` with
+  `DSH_DIND_KATA_DNS` if set, otherwise any non-loopback IP from Docker's
+  `# ExtServers:` hint, otherwise `1.1.1.1` and `9.9.9.9`. Set
+  `DSH_DIND_KATA_DNS` (space- or comma-separated IPs) if your network requires
+  a specific internal resolver.
 - **Published ports are on `dind`, not `127.0.0.1`.** Publish with `-p 5432`
   (not `-p 127.0.0.1::5432`) and connect to `dind:<port>`.
 
@@ -265,7 +276,9 @@ DSH_PORT=3082 DSH_SUPERAGENT_WORKSPACE=/abs/path/to/project \
 ```
 
 Optional: set `DSH_DIND_KATA_DISK_SIZE` (default `20G`, e.g. `40G`) before the
-first start to change the sparse `ext4` disk size for `/var/lib/docker`.
+first start to change the sparse `ext4` disk size for `/var/lib/docker`, or
+`DSH_DIND_KATA_DNS` (e.g. `192.168.1.1` or `1.1.1.1 8.8.8.8`) to override the
+DNS servers used inside the Kata VM.
 
 Check that both `dind` and `deepseek-harness` become healthy:
 

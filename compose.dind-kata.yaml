@@ -49,6 +49,7 @@ services:
       DOCKER_TLS_CERTDIR: /certs
       DOCKER_TLS_SAN: DNS:dind
       DSH_DIND_KATA_DISK_SIZE: ${DSH_DIND_KATA_DISK_SIZE:-20G}
+      DSH_DIND_KATA_DNS: ${DSH_DIND_KATA_DNS:-}
     volumes:
       - ./dind/dind-kata-entrypoint.sh:/usr/local/bin/dind-kata-entrypoint.sh:ro
       - ./dind/dind-guard.sh:/usr/local/bin/dind-guard.sh:ro

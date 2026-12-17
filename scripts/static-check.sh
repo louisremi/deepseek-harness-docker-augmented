@@ -797,7 +797,7 @@ dind_kata_overlay() {
     && value_is "${o}" '.services.dind.entrypoint | join(" ")' '/bin/sh /usr/local/bin/dind-kata-entrypoint.sh' \
     && value_is "${o}" '.services.dind.healthcheck.test | join(" ")' 'CMD /bin/sh /usr/local/bin/dind-kata-entrypoint.sh check' \
     && value_is "${o}" '.services.dind.environment | to_entries | map(.key + "=" + .value) | join(",")' \
-         'DOCKER_TLS_CERTDIR=/certs,DOCKER_TLS_SAN=DNS:dind,DSH_DIND_KATA_DISK_SIZE=${DSH_DIND_KATA_DISK_SIZE:-20G}' \
+         'DOCKER_TLS_CERTDIR=/certs,DOCKER_TLS_SAN=DNS:dind,DSH_DIND_KATA_DISK_SIZE=${DSH_DIND_KATA_DISK_SIZE:-20G},DSH_DIND_KATA_DNS=${DSH_DIND_KATA_DNS:-}' \
     && value_is "${o}" '.services.dind.volumes | join(",")' \
          "./dind/dind-kata-entrypoint.sh:/usr/local/bin/dind-kata-entrypoint.sh:ro,./dind/dind-guard.sh:/usr/local/bin/dind-guard.sh:ro,dind-certs-ca:/certs/ca,dind-certs-client:/certs/client,dind-kata-data:/var/lib/docker-backing,$(workspace_of compose.yaml deepseek-harness)" \
     && keys_are "${o}" '.services.deepseek-harness' depends_on,environment,volumes \
@@ -820,6 +820,7 @@ dind_kata_entrypoint() {
   sh -n "${e}" \
     && grep -qx 'set -eu' "${e}" \
     && grep -qF "grep -Eq '^[1-9][0-9]*[GMK]\$'" "${e}" \
+    && grep -qF '127\.0\.0\.11' "${e}" \
     && grep -qF 'mkfs.ext4 -q -F -L dind-data "${tmp}"' "${e}" \
     && grep -qF 'mv "${tmp}" "${img}"' "${e}" \
     && grep -qF 'e2fsck -p "${img}"' "${e}" \

@@ -52,6 +52,44 @@ remount_rw /sys
 remount_rw /sys/fs/cgroup
 remount_rw /proc/sys
 
+# On user-defined Compose networks, Docker writes `nameserver 127.0.0.11`
+# (its host-side embedded DNS), which is unreachable inside a Kata VM
+# (kata-containers/kata-containers#6688). dind never needs Compose service
+# DNS (dind-guard.sh blocks the Compose subnet anyway; only the runc Harness
+# resolves `dind`). Replace 127.0.0.11 with DSH_DIND_KATA_DNS if set, else
+# any non-loopback IP from Docker's `# ExtServers: [...]` hint, else public DNS.
+if [ -f /etc/resolv.conf ] \
+    && grep -Eq '^[[:space:]]*nameserver[[:space:]]+127\.0\.0\.11([[:space:]]|$)' /etc/resolv.conf; then
+  dns_list=""
+  if [ -n "${DSH_DIND_KATA_DNS:-}" ]; then
+    dns_list="$(printf '%s\n' "${DSH_DIND_KATA_DNS}" | tr ',' ' ')"
+    for ns in ${dns_list}; do
+      if ! printf '%s\n' "${ns}" | grep -Eq '^[0-9a-fA-F:.]+$'; then
+        echo "dind-kata: invalid DSH_DIND_KATA_DNS entry '${ns}' (expected IPv4/IPv6 address)" >&2
+        exit 1
+      fi
+    done
+  else
+    ext="$(sed -n 's/^# ExtServers: \[\(.*\)\]$/\1/p' /etc/resolv.conf | head -n 1)"
+    for tok in ${ext}; do
+      case "${tok}" in
+        127.*|::1|host\(*|*\)*) continue ;;
+      esac
+      if printf '%s\n' "${tok}" | grep -Eq '^[0-9a-fA-F:.]+$'; then
+        dns_list="${dns_list:+${dns_list} }${tok}"
+      fi
+    done
+    [ -n "${dns_list}" ] || dns_list="1.1.1.1 9.9.9.9"
+  fi
+  {
+    printf '# Rewritten by dind-kata-entrypoint.sh (127.0.0.11 is unreachable in Kata)\n'
+    for ns in ${dns_list}; do
+      printf 'nameserver %s\n' "${ns}"
+    done
+  } > /etc/resolv.conf
+  echo "dind-kata: replaced unreachable 127.0.0.11 in /etc/resolv.conf with (${dns_list})" >&2
+fi
+
 size="${DSH_DIND_KATA_DISK_SIZE:-20G}"
 if ! printf '%s\n' "${size}" | grep -Eq '^[1-9][0-9]*[GMK]$'; then
   echo "dind-kata: invalid DSH_DIND_KATA_DISK_SIZE='${size}' (expected e.g. 20G, 512M)" >&2
