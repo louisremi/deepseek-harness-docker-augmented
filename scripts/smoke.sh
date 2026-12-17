@@ -70,6 +70,10 @@ run() { docker run --rm "${hardening[@]}" --entrypoint bash "${image}" -ec "$1";
 pass() { printf 'ok   %s\n' "$1"; }
 warn() { printf 'WARN %s\n' "$1" >&2; [[ -z "${GITHUB_ACTIONS:-}" ]] || printf '::warning::%s\n' "$1"; }
 fail() { printf 'FAIL %s\n' "$1" >&2; exit 1; }
+# Read logs into a string first: `docker logs | grep -q` under pipefail fails
+# with SIGPIPE whenever grep matches before docker logs finishes writing.
+logs() { docker logs "$@" 2>&1 || true; }
+logged() { local c="$1"; shift; grep "$@" <<<"$(logs "${c}")"; }
 
 arg() {  # read an ARG default from the Dockerfile
   sed -n "s/^ARG $1=//p" "${root}/Dockerfile" | head -n1
@@ -658,10 +662,6 @@ superagent_ready() {  # superagent_ready <name> <port>: dsh-superagent registere
   code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:$2/augmented-smoke-unregistered")"
   [[ "${code}" == 404 ]] || fail "superagent ($1): an unregistered path answered ${code}, not 404; the activation check proves nothing"
 }
-# Read logs into a string first: `docker logs | grep -q` under pipefail fails
-# with SIGPIPE whenever grep matches before docker logs finishes writing.
-logs() { docker logs "$@" 2>&1 || true; }
-logged() { local c="$1"; shift; grep "$@" <<<"$(logs "${c}")"; }
 
 volume="dsh-augmented-smoke-home-${suffix}"; volumes+=("${volume}")
 docker volume create "${volume}" >/dev/null
