@@ -1,5 +1,5 @@
 #!/bin/sh
-# Entrypoint of louisremi/deepseek-harness-augmented: seed the `web` profile,
+# Entrypoint of louisremi/dsh-software-factory: seed the `web` profile,
 # resolve optional file-backed secrets and declarative Superagent setup, then
 # hand over to upstream's entrypoint unchanged.
 #
@@ -347,12 +347,10 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
   # GH_TOKEN / GITHUB_TOKEN from worker environments, so credentials must live
   # in $GH_CONFIG_DIR/hosts.yml. Rotate when the secret's SHA-256 changes;
   # leave a manual `gh auth login` (no marker) untouched.
-  if [ -n "${DSH_SUPERAGENT_GH_TOKEN_FILE:-}" ] && [ -n "${DSH_SUPERAGENT_GH_TOKEN:-}" ]; then
-    echo "augmented: both DSH_SUPERAGENT_GH_TOKEN and DSH_SUPERAGENT_GH_TOKEN_FILE are set; set only one" >&2
+  if [ -n "${DSH_SUPERAGENT_GH_TOKEN:-}" ]; then
+    echo "augmented: DSH_SUPERAGENT_GH_TOKEN has been removed; move the token to a file and set DSH_SUPERAGENT_GH_TOKEN_FILE (see compose.superagent.yaml)" >&2
     exit 1
   fi
-  gh_token_mode=""
-  gh_token_hash=""
   if [ -n "${DSH_SUPERAGENT_GH_TOKEN_FILE:-}" ]; then
     if [ ! -f "${DSH_SUPERAGENT_GH_TOKEN_FILE}" ] || [ ! -r "${DSH_SUPERAGENT_GH_TOKEN_FILE}" ]; then
       echo "augmented: DSH_SUPERAGENT_GH_TOKEN_FILE (${DSH_SUPERAGENT_GH_TOKEN_FILE}) is missing or unreadable" >&2
@@ -362,14 +360,7 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
       echo "augmented: DSH_SUPERAGENT_GH_TOKEN_FILE (${DSH_SUPERAGENT_GH_TOKEN_FILE}) is empty" >&2
       exit 1
     fi
-    gh_token_mode="file"
     gh_token_hash="$(tr -d '\r\n' < "${DSH_SUPERAGENT_GH_TOKEN_FILE}" | sha256sum | awk '{print $1}')"
-  elif [ -n "${DSH_SUPERAGENT_GH_TOKEN:-}" ]; then
-    gh_token_mode="env"
-    gh_token_hash="$(printf '%s' "${DSH_SUPERAGENT_GH_TOKEN}" | tr -d '\r\n' | sha256sum | awk '{print $1}')"
-  fi
-
-  if [ -n "${gh_token_mode}" ]; then
     gh_marker="${gh_dir}/.augmented-token-sha256"
     need_gh_login=0
     if [ ! -e "${gh_dir}/hosts.yml" ]; then
@@ -385,15 +376,9 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
       mkdir -p "${gh_dir}"
       chmod 0700 "${gh_dir}" 2>/dev/null || true
       gh_login_ok=1
-      if [ "${gh_token_mode}" = file ]; then
-        tr -d '\r\n' < "${DSH_SUPERAGENT_GH_TOKEN_FILE}" \
-          | GH_TOKEN='' GITHUB_TOKEN='' XDG_STATE_HOME="${sa_xdg_state}" gh auth login --hostname github.com --git-protocol https --with-token \
-          || gh_login_ok=0
-      else
-        printf '%s' "${DSH_SUPERAGENT_GH_TOKEN}" | tr -d '\r\n' \
-          | GH_TOKEN='' GITHUB_TOKEN='' XDG_STATE_HOME="${sa_xdg_state}" gh auth login --hostname github.com --git-protocol https --with-token \
-          || gh_login_ok=0
-      fi
+      tr -d '\r\n' < "${DSH_SUPERAGENT_GH_TOKEN_FILE}" \
+        | GH_TOKEN='' GITHUB_TOKEN='' XDG_STATE_HOME="${sa_xdg_state}" gh auth login --hostname github.com --git-protocol https --with-token \
+        || gh_login_ok=0
       if [ "${gh_login_ok}" != 1 ]; then
         echo "augmented: gh could not log in with the Superagent's GitHub token (its error is above); not starting. Check the network, or use a classic personal access token with the repo, read:org and notifications scopes (gh requires read:org; the GitHub Source reads notifications, which fine-grained tokens cannot). The next start retries." >&2
         exit 1
@@ -477,6 +462,24 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
     sa_auto_clone="$(printf '%s\n' "${sa_fields}" | sed -n 3p)"
     sa_has_config="$(printf '%s\n' "${sa_fields}" | sed -n 4p)"
   }
+  # Sign-in users may also request work. When "Login with GitHub" is on
+  # (DSH_GITHUB_AUTH_CLIENT_ID), a fresh state is seeded with the sign-in
+  # allowlist as the GitHub Source's allowed senders, unless the operator set
+  # DSH_SUPERAGENT_GITHUB_ALLOWED (or a seed file, which an env value would
+  # override). Safe direction: a signed-in user is an owner and could do
+  # more than request work. Pinned `login:id` entries pass through: the
+  # Superagent pins the numeric id too (fork v0.1.0-augmented.4). As with any
+  # allowed sender plus a repository, this enables the GitHub Source and
+  # starts unpaused (docs/superagent.md). Existing state is never touched.
+  if [ "${sa_fresh}" = 1 ] && [ "${DSH_AUGMENTED_SEED:-1}" != 0 ] \
+    && [ -n "${DSH_GITHUB_AUTH_CLIENT_ID:-}" ] && [ -z "${DSH_SUPERAGENT_SEED_FILE:-}" ] \
+    && [ -z "$(printf '%s' "${DSH_SUPERAGENT_GITHUB_ALLOWED:-}" | tr -d '[:space:],')" ]; then
+    sa_signin_logins="$(printf '%s' "${DSH_GITHUB_AUTH_ALLOWED_USERS:-}" | tr -s ',[:space:]' '\n' | sed -e '/^$/d' | paste -sd, -)"
+    if [ -n "${sa_signin_logins}" ]; then
+      export DSH_SUPERAGENT_GITHUB_ALLOWED="${sa_signin_logins}"
+      echo "augmented: DSH_SUPERAGENT_GITHUB_ALLOWED defaults to the GitHub sign-in allowlist (${sa_signin_logins})" >&2
+    fi
+  fi
   # DSH_AUGMENTED_SEED=0 seeds nothing: no declarative settings, no clone, no
   # database (the gh login above still applies).
   if [ "${DSH_AUGMENTED_SEED:-1}" = 0 ]; then
@@ -525,7 +528,7 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
       if [ -e "${gh_dir}/hosts.yml" ]; then
         sa_reason="could not clone ${sa_repository} into ${sa_repo_dir}; check the agent account's access to the repository, and the network"
       else
-        sa_reason="could not clone ${sa_repository} into ${sa_repo_dir}; gh is not logged in, so a private repository needs DSH_SUPERAGENT_GH_TOKEN_FILE (or DSH_SUPERAGENT_GH_TOKEN); otherwise check the network"
+        sa_reason="could not clone ${sa_repository} into ${sa_repo_dir}; gh is not logged in, so a private repository needs DSH_SUPERAGENT_GH_TOKEN_FILE; otherwise check the network"
       fi
       return 1
     fi
@@ -564,12 +567,12 @@ if [ -e "${superagent_defaults}" ] && ! is_info_cmd "$@" && superagent_enabled; 
     if mkdir -p "${home}/state" && mkdir -m 0700 "${seed_stage}"; then
       if [ "${sa_has_config}" = 1 ]; then
         if [ -n "${seed_json_arg}" ]; then
-          node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite" --seed-json "${seed_json_arg}" && seed_ok=1 || true
+          if node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite" --seed-json "${seed_json_arg}"; then seed_ok=1; fi
         else
-          node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite" && seed_ok=1 || true
+          if node --no-warnings "${superagent_seed_cli}" --write "${seed_stage}/orchestrator.sqlite"; then seed_ok=1; fi
         fi
       else
-        cp "${superagent_defaults}" "${seed_stage}/orchestrator.sqlite" && seed_ok=1 || true
+        if cp "${superagent_defaults}" "${seed_stage}/orchestrator.sqlite"; then seed_ok=1; fi
       fi
     fi
     if [ "${seed_ok}" = 1 ] \

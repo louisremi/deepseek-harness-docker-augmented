@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke-test a built louisremi/deepseek-harness-augmented image.
+# Smoke-test a built louisremi/dsh-software-factory image.
 #
 #   scripts/smoke.sh <image> [default|bwrap|ungoogled|superagent]
 #
@@ -194,6 +194,12 @@ run '
   test "$(grep -c "deepseek-harness-augmented: cross-site page loads" "$f")" = 1
 ' || fail "cross-site page-load patch missing from dsh-client-connection"
 pass "cross-site page-load patch present in dsh-client-connection"
+run '
+  f=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-tool-jobs/lib/index.js
+  test "$(grep -c "deepseek-harness-augmented: job_output wait visibility" "$f")" = 1
+  node --input-type=module -e "await import(process.argv[1])" "$f"
+' || fail "job_output wait-visibility patch missing or broken in dsh-tool-jobs"
+pass "job_output wait-visibility patch present in dsh-tool-jobs"
 
 # --- 4. tools ----------------------------------------------------------------
 yq_v="$(arg YQ_VERSION)"; fzf_v="$(arg FZF_VERSION)"; atuin_v="$(arg ATUIN_VERSION)"; ocr_v="$(arg OCR_VERSION)"
@@ -351,7 +357,9 @@ docker run --rm --entrypoint sh "${image}" -c '! test -e /workspace/.tmp' \
   || fail "the image contains /workspace/.tmp (a BASH_ENV was sourced during the build)"
 scratch="dsh-augmented-smoke-tmpdir-${suffix}"
 containers+=("${scratch}")
-docker run --detach --name "${scratch}" "${hardening[@]}" --entrypoint sleep "${image}" infinity >/dev/null
+docker run --detach --name "${scratch}" "${hardening[@]}" \
+  --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=64m,uid=1000,gid=1000 \
+  --entrypoint sleep "${image}" infinity >/dev/null
 in_scratch() { docker exec --workdir "$1" "${scratch}" "${@:2}"; }   # as the image's runtime user
 [[ "$(in_scratch / id -un)" == node ]] || fail "docker exec does not run as the runtime user node"
 in_scratch / mkdir -p /workspace/smoke-proj/sub/dir
@@ -439,6 +447,74 @@ got="$(in_scratch /workspace/ro-parent/child env -u TMPDIR bash -c 'echo "$TMPDI
 [[ "${got}" == /workspace/ro-parent/child/.tmp ]] || fail "read-only parent walk gave '${got}', expected /workspace/ro-parent/child/.tmp"
 in_scratch / sh -c "chmod 0755 /workspace/ro-parent"
 pass "BASH_ENV: symlinked .tmp is refused (not followed), read-only parent directory is skipped"
+
+# Superagent Tickets each get a git worktree (.git as a file) under a ticket
+# root: this image's seeded /workspace/.superagent-tickets, the plugin's default
+# ${DSH_HOME}/state/superagent/work (outside HOME=/workspace), or
+# DSH_SUPERAGENT_TICKET_ROOT. Each Ticket must get its own self-ignoring .tmp,
+# so git status and `ocr delegate preview` skip scratch files, while the root
+# (and, for the plugin's default, state/superagent) never gets one. Under HOME,
+# the plain walk would stop at the writable root and share <root>/.tmp.
+sa_origin=/workspace/sa-origin
+in_scratch / sh -c "
+  set -e
+  mkdir -p ${sa_origin}
+  cd ${sa_origin}
+  git init -q
+  git config user.email smoke@example.invalid
+  git config user.name smoke
+  printf 'package main\n' > main.go
+  git add main.go && git commit -qm init
+" || fail "could not prepare the origin repository for the Superagent BASH_ENV smoke test"
+sa_n=0
+check_ticket_root() {   # <ticket root> [VAR=value...]: run from a fresh Ticket worktree under it
+  local ticket_root="$1" ticket got; shift
+  sa_n=$((sa_n + 1))
+  ticket="${ticket_root}/ticket-${sa_n}"
+  in_scratch "${sa_origin}" sh -c "
+    set -e
+    git worktree add -q -b agent/ticket-${sa_n} ${ticket}
+    mkdir -p ${ticket}/sub
+    printf 'package main\n\nvar _ = 1\n' > ${ticket}/main.go
+  " || fail "could not prepare a Superagent git worktree under ${ticket_root}"
+  got="$(in_scratch "${ticket}" env -u TMPDIR "$@" bash -c 'echo "$TMPDIR"')"
+  [[ "${got}" == "${ticket}/.tmp" ]] || fail "TMPDIR in a Ticket worktree under ${ticket_root} is '${got}', expected ${ticket}/.tmp"
+  got="$(in_scratch "${ticket}/sub" env -u TMPDIR "$@" bash -c 'echo "$TMPDIR"')"
+  [[ "${got}" == "${ticket}/.tmp" ]] || fail "TMPDIR in a Ticket worktree subdirectory under ${ticket_root} is '${got}', expected ${ticket}/.tmp"
+  in_scratch "${ticket}" env -u TMPDIR "$@" bash -ec 'printf "{}\n" > "$TMPDIR/package.json"' \
+    || fail "could not write to \$TMPDIR in a Ticket worktree under ${ticket_root}"
+  [[ "$(in_scratch "${ticket}" sh -c 'tail -n 1 .tmp/.gitignore')" == '*' ]] \
+    || fail "${ticket}/.tmp/.gitignore was not created with '*'"
+  [[ "$(in_scratch "${ticket}" git status --porcelain --untracked-files=all)" == " M main.go" ]] \
+    || fail "git sees scratch files in ${ticket}/.tmp: $(in_scratch "${ticket}" git status --porcelain --untracked-files=all)"
+  in_scratch "${ticket}" env -u TMPDIR "$@" bash -ec '
+    ocr delegate preview --format json | jq -e ".mode == \"workspace\" and .reviewable_count == 1 and .reviewable_files[0].path == \"main.go\"" >/dev/null
+  ' || fail "ocr delegate preview picked up scratch files from ${ticket}/.tmp"
+  got="$(in_scratch "${ticket_root}" env -u TMPDIR "$@" bash -c 'echo "[${TMPDIR-}]"')"
+  [[ "${got}" == "[]" ]] || fail "cwd ${ticket_root} set TMPDIR to '${got}', expected unset"
+  ! in_scratch / test -e "${ticket_root}/.tmp" || fail "${ticket_root}/.tmp was created"
+}
+in_scratch / mkdir -p /workspace/.superagent-tickets /home/node/.dsh/state/superagent/work /workspace/custom-tickets
+check_ticket_root /workspace/.superagent-tickets
+check_ticket_root /home/node/.dsh/state/superagent/work
+got="$(in_scratch /home/node/.dsh/state/superagent env -u TMPDIR bash -c 'echo "[${TMPDIR-}]"')"
+[[ "${got}" == "[]" ]] || fail "cwd /home/node/.dsh/state/superagent set TMPDIR to '${got}', expected unset"
+check_ticket_root /workspace/custom-tickets DSH_SUPERAGENT_TICKET_ROOT=/workspace/custom-tickets
+# Symlinked .tmp inside a Ticket directory is refused too; and a relocated
+# DSH_HOME under $HOME still resolves to <ticket>/.tmp (not DSH_HOME/.tmp).
+sa_sym=/workspace/.superagent-tickets/ticket-sym
+sa_sym_target=/workspace/sa-sym-target
+in_scratch / sh -c "mkdir -p ${sa_sym} ${sa_sym_target} && ln -s ${sa_sym_target} ${sa_sym}/.tmp"
+got="$(in_scratch "${sa_sym}" env -u TMPDIR bash -c 'echo "[${TMPDIR-}]"')"
+[[ "${got}" == "[]" ]] || fail "a symlinked .tmp in a Ticket directory was followed: '${got}'"
+in_scratch / sh -c "test ! -e ${sa_sym_target}/.gitignore" || fail "BASH_ENV wrote .gitignore through a symlinked Ticket .tmp"
+sa_reloc_dsh=/workspace/relocated-dsh
+sa_reloc_ticket="${sa_reloc_dsh}/state/superagent/work/ticket-reloc"
+in_scratch / mkdir -p "${sa_reloc_ticket}/sub"
+got="$(in_scratch "${sa_reloc_ticket}/sub" env -u TMPDIR DSH_HOME="${sa_reloc_dsh}" bash -c 'echo "$TMPDIR"')"
+[[ "${got}" == "${sa_reloc_ticket}/.tmp" ]] || fail "with relocated DSH_HOME under \$HOME, TMPDIR is '${got}', expected ${sa_reloc_ticket}/.tmp"
+! in_scratch / test -e "${sa_reloc_dsh}/.tmp" || fail "relocated DSH_HOME under \$HOME got ${sa_reloc_dsh}/.tmp instead of ticket .tmp"
+pass "BASH_ENV: a Ticket worktree under /workspace/.superagent-tickets, \$DSH_HOME/state/superagent/work or DSH_SUPERAGENT_TICKET_ROOT gets its own self-ignoring .tmp (git status and ocr delegate preview clean, roots untouched, symlink refused, relocated DSH_HOME works)"
 
 # docs/install.md's recipe for users with their own BASH_ENV ("source ours from it",
 # "make your file safe under set -u"), exercised as written: an own file that
@@ -705,13 +781,16 @@ if [[ "${variant}" == superagent ]]; then
   settings="$(panel_json "${api_base}/settings")" || fail "superagent: signed-in GET settings failed"
   jq -e '.blocks.eval.value.mode == "off" and ([.sources[] | .value.enabled] | any | not) and (.sources[] | select(.id == "github") | .value.config.cli == "/usr/local/bin/gh")' <<<"${settings}" >/dev/null \
     || fail "superagent: a fresh volume has evaluation/Source on or GitHub CLI != /usr/local/bin/gh"
+  # Ticket directories under /workspace, the only path a dind daemon mounts (#341).
+  jq -e '.blocks.executor.value.directory == "/workspace/.superagent-tickets" and .environment.root == "/workspace/.superagent-tickets"' <<<"${settings}" >/dev/null \
+    || fail "superagent: a fresh volume's ticket directory root is not /workspace/.superagent-tickets: $(jq -c '[.blocks.executor.value.directory, .environment.root]' <<<"${settings}")"
   models_resp="$(panel_json "${api_base}/models")" || fail "superagent: GET models failed (modelCatalog incompatibility?)"
   jq -e '(.groups | type == "array") and (.default.provider | length > 0)' <<<"${models_resp}" >/dev/null \
     || fail "superagent: GET models returned unexpected payload: ${models_resp}"
   rev="$(jq '.blocks.eval.revision' <<<"${settings}")"
   panel_json --request PUT --header 'content-type: application/json' --data "{\"value\":{\"mode\":\"observe\",\"timeoutSeconds\":120,\"model\":null},\"revision\":${rev}}" \
     "${api_base}/settings/eval" >/dev/null || fail "superagent: saving the eval block failed"
-  pass "superagent API: owner-only, same-origin on the declared published port, cross-site nav 403; fresh volume paused, Sources and evaluation off, GitHub CLI defaulted, GET models works"
+  pass "superagent API: owner-only, same-origin on the declared published port, cross-site nav 403; fresh volume paused, Sources and evaluation off, GitHub CLI defaulted, tickets under /workspace, GET models works"
   docker restart --time 60 "${main}" >/dev/null
   wait_ready "${main}" "${port}"
   curl --silent --max-time 15 --output /dev/null --cookie-jar "${cookie_jar}" "http://127.0.0.1:${port}/?token=${token}"
@@ -746,6 +825,8 @@ if [[ "${variant}" == superagent ]]; then
   [[ "${code}" == 200 ]] || fail "superagent: signed-in GET state through a DSH_SUPERAGENT_TRUSTED_HOSTS name returned ${code}, expected 200"
   code="$(proxied_status superagent.smoke.test)"
   [[ "${code}" == 401 ]] || fail "superagent: GET state through a trusted name without a session returned ${code}, expected 401"
+  code="$(proxied_status superagent.smoke.test --cookie "${proxy_trusted}" --header 'Origin: http://superagent.smoke.test')"
+  [[ "${code}" == 403 ]] || fail "superagent: GET state through a bare trusted name with an http:// Origin returned ${code}, expected 403 (a bare name is HTTPS-only)"
   code="$(proxied_status superagent.smoke.test --cookie "${proxy_trusted}" --header 'Origin: https://evil.example')"
   [[ "${code}" == 403 ]] || fail "superagent: GET state through a trusted name with a foreign Origin returned ${code}, expected 403"
   code="$(proxied_status other.smoke.test --cookie "${proxy_other}" --header 'Origin: https://other.smoke.test')"
@@ -753,7 +834,7 @@ if [[ "${variant}" == superagent ]]; then
   code="$(proxied_status evil.example --cookie "${proxy_trusted}")"
   [[ "${code}" == 403 ]] || fail "superagent: GET state with an undeclared Host returned ${code}, expected 403"
   docker stop --time 60 "${proxied}" >/dev/null
-  pass "superagent API behind a proxy: 200 on a DSH_SUPERAGENT_TRUSTED_HOSTS name, 401 without a session; 403 for a foreign Origin, an untrusted or an undeclared Host"
+  pass "superagent API behind a proxy: 200 on a DSH_SUPERAGENT_TRUSTED_HOSTS name, 401 without a session; 403 for an http:// Origin on a bare name, a foreign Origin, an untrusted or an undeclared Host"
 
   # Fail closed: a home where the defaults cannot be written (here state/ is
   # read-only) must stop the container, not start the plugin unpaused. Uses a
@@ -871,6 +952,7 @@ if [[ "${variant}" == superagent ]]; then
     and (.blocks.policy.value.sources.github.bots | map(.id) == ["dependabot[bot]"])
     and (.blocks.executor.value.prepare | contains("git -C '\''/workspace/smoke-repo'\''"))
     and (.blocks.executor.value.prepare | contains("/workspace/smoke-repo/") | not)
+    and .blocks.executor.value.directory == "/workspace/.superagent-tickets"
   ' <<<"${decl_settings}" >/dev/null || fail "superagent declarative: unexpected settings: ${decl_settings}"
   decl_prompts="$(decl_json "${decl_api}/prompts")" || fail "superagent declarative: GET prompts failed"
   jq -e '
@@ -994,6 +1076,31 @@ YAML
     || fail "superagent: a failed clone still seeded the Superagent state"
   pass "superagent: a clone that fails on a fresh home stops the container before seeding (fail closed)"
 
+  # A fresh state takes the GitHub sign-in allowlist as the allowed senders
+  # (pinned `login:id` entries kept) unless DSH_SUPERAGENT_GITHUB_ALLOWED
+  # is set; without a client ID nothing is derived. `"${image}" true` runs
+  # `dsh true`, which fails after the entrypoint: only the logs count.
+  derive_log() {  # derive_log <name> <env args...>
+    local name="$1"; shift; containers+=("${name}")
+    docker run --name "${name}" "${hardening[@]}" --shm-size 1g \
+      --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+      --env DSH_SUPERAGENT_AUTO_CLONE=0 --env DSH_SUPERAGENT_GITHUB_REPOSITORY=smoke/smoke-repo \
+      "$@" "${image}" true >/dev/null 2>&1 || true
+  }
+  derive_log "dsh-augmented-smoke-sa-derive-${suffix}" \
+    --env DSH_GITHUB_AUTH_CLIENT_ID=Iv23liSmoke --env DSH_GITHUB_AUTH_ALLOWED_USERS='Alice:123, bob carol:7'
+  logged "dsh-augmented-smoke-sa-derive-${suffix}" -qF 'DSH_SUPERAGENT_GITHUB_ALLOWED defaults to the GitHub sign-in allowlist (Alice:123,bob,carol:7)' \
+    || { logs "dsh-augmented-smoke-sa-derive-${suffix}" >&2; fail "superagent: the sign-in allowlist did not seed the allowed senders"; }
+  derive_log "dsh-augmented-smoke-sa-derive-set-${suffix}" \
+    --env DSH_GITHUB_AUTH_CLIENT_ID=Iv23liSmoke --env DSH_GITHUB_AUTH_ALLOWED_USERS=alice:1 --env DSH_SUPERAGENT_GITHUB_ALLOWED=dave
+  derive_log "dsh-augmented-smoke-sa-derive-off-${suffix}" --env DSH_GITHUB_AUTH_ALLOWED_USERS=alice:1
+  for n in derive-set derive-off; do
+    if logged "dsh-augmented-smoke-sa-${n}-${suffix}" -qF 'defaults to the GitHub sign-in allowlist'; then
+      fail "superagent: the sign-in allowlist overrode an explicit DSH_SUPERAGENT_GITHUB_ALLOWED, or seeded without a client ID (${n})"
+    fi
+  done
+  pass "superagent: sign-in allowlist seeds the allowed senders only when DSH_SUPERAGENT_GITHUB_ALLOWED is unset and sign-in is configured"
+
   # A repository directory with a trailing slash, next to leftovers of an
   # interrupted clone (the entrypoint runs as PID 7 under tini on every start,
   # so a leftover of that PID would make `git clone` refuse): the directory is
@@ -1047,9 +1154,9 @@ YAML
     || fail "superagent: DSH_AUGMENTED_SEED=0 still validated the declarative settings"
   pass "superagent: DSH_AUGMENTED_SEED=0 skips the declarative settings and the clone"
 
-  # The agent's gh token, without network: conflicting or broken settings
-  # refuse to start with their own message; a manual login is left alone, the
-  # token never reaches dsh, and GH_CONFIG_DIR follows a relocated DSH_HOME.
+  # The agent's gh token, without network: removed plain-text token, missing
+  # or empty file refuse to start with their own message; a manual login is
+  # left alone, the token never reaches dsh, and GH_CONFIG_DIR follows a relocated DSH_HOME.
   gh_token_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-ghtoken.XXXXXX")"; tmpfiles+=("${gh_token_file}")
   printf 'ghp_smoke_not_a_token\n' > "${gh_token_file}"
   gh_empty_file="$(mktemp "${TMPDIR:-/tmp}/dsh-augmented-smoke-ghempty.XXXXXX")"; tmpfiles+=("${gh_empty_file}")
@@ -1062,9 +1169,8 @@ YAML
       && fail "superagent: container started despite ${expected}"
     logged "${c}" -qF "${expected}" || { logs "${c}" >&2; fail "superagent: no '${expected}' message"; }
   }
-  gh_case both 'both DSH_SUPERAGENT_GH_TOKEN and DSH_SUPERAGENT_GH_TOKEN_FILE are set; set only one' \
-    --volume "${gh_token_file}:/run/smoke-gh-token:ro" \
-    --env DSH_SUPERAGENT_GH_TOKEN=ghp_smoke --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-token
+  gh_case removed 'DSH_SUPERAGENT_GH_TOKEN has been removed; move the token to a file and set DSH_SUPERAGENT_GH_TOKEN_FILE' \
+    --env DSH_SUPERAGENT_GH_TOKEN=ghp_smoke
   gh_case missing 'DSH_SUPERAGENT_GH_TOKEN_FILE (/run/smoke-gh-missing) is missing or unreadable' \
     --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-missing
   gh_case empty 'DSH_SUPERAGENT_GH_TOKEN_FILE (/run/smoke-gh-empty) is empty' \
@@ -1107,11 +1213,12 @@ YAML
   gh_empty_c="dsh-augmented-smoke-sa-gh-emptydir-${suffix}"; containers+=("${gh_empty_c}")
   docker run --name "${gh_empty_c}" "${hardening[@]}" --shm-size 1g \
     --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
-    --env GH_CONFIG_DIR= --env DSH_SUPERAGENT_GH_TOKEN=ghp_smoke --entrypoint sh "${image}" \
+    --volume "${gh_token_file}:/run/smoke-gh-token:ro" \
+    --env GH_CONFIG_DIR= --env DSH_SUPERAGENT_GH_TOKEN_FILE=/run/smoke-gh-token --entrypoint sh "${image}" \
     -c '/usr/local/bin/augmented-entrypoint --version >/dev/null && mkdir -p "$DSH_HOME/gh" && echo "github.com: {}" > "$DSH_HOME/gh/hosts.yml" && exec /usr/local/bin/augmented-entrypoint true' >/dev/null 2>&1 || true
   logged "${gh_empty_c}" -qF 'augmented: /home/node/.dsh/gh/hosts.yml already exists from a manual login' \
     || { logs "${gh_empty_c}" >&2; fail "superagent: an empty GH_CONFIG_DIR did not resolve to the Harness home"; }
-  pass "superagent gh token: conflicting, missing or empty settings refuse to start; a manual login is kept, the token never reaches dsh, GH_CONFIG_DIR follows DSH_HOME (and an empty one)"
+  pass "superagent gh token: removed plain-text token, missing or empty file refuse to start; a manual login is kept, the token never reaches dsh, GH_CONFIG_DIR follows DSH_HOME (and an empty one)"
 
   # Fail closed on invalid declarative config. Each case here and below checks
   # its own message: `"${image}" true` runs `dsh true`, so
@@ -1385,13 +1492,18 @@ if grep -Eqi 'failed to load plugin|plugin tree failed|incompatible|error' <<<"$
 fi
 pass "dsh web still boots with every bundled plugin enabled"
 
-# dsh-oidc-login ships enabled but is inert without DSH_OIDC_ISSUER: no
-# sign-in route, and / keeps dsh's own 401 sign-in page.
+# dsh-oidc-login and dsh-github-login ship enabled but are inert until
+# configured: no sign-in routes, and / keeps dsh's own 401 sign-in page.
 code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/auth/login")"
 [[ "${code}" == 404 ]] || fail "unconfigured dsh-oidc-login: GET /auth/login returned ${code}, expected 404"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:${port}/auth/github/login")"
+[[ "${code}" == 404 ]] || fail "unconfigured dsh-github-login: GET /auth/github/login returned ${code}, expected 404"
+gh_status="$(curl --silent --max-time 15 --write-out '\n%{http_code}' "http://127.0.0.1:${port}/auth/github/status")"
+[[ "${gh_status##*$'\n'}" == 200 && "$(jq -r '.enabled' <<<"${gh_status%$'\n'*}")" == false ]] \
+  || fail "unconfigured dsh-github-login: GET /auth/github/status returned '${gh_status}', expected 200 {\"enabled\":false}"
 code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header 'Accept: text/html' --header 'Sec-Fetch-Mode: navigate' "http://127.0.0.1:${port}/")"
-[[ "${code}" == 401 ]] || fail "unconfigured dsh-oidc-login: browser GET / returned ${code}, expected 401"
-pass "dsh-oidc-login without configuration: no /auth routes, dsh's own sign-in only"
+[[ "${code}" == 401 ]] || fail "unconfigured auth plugins: browser GET / returned ${code}, expected 401"
+pass "dsh-github-login and dsh-oidc-login without configuration: inert, dsh's own sign-in only"
 
 # Configured with an issuer that is down. The plugin must leave "/" to dsh:
 # a route collision there stops dsh's remote login (QR, device pairing) from
@@ -1437,7 +1549,9 @@ pass "dsh-oidc-login configured: all entries active, / is dsh's sign-in (401), p
 # (DSH_OIDC_CLIENT_SECRET_FILE, as compose.pocket-id.yaml does).
 # Superagent variant: the OIDC session must also be an owner for the panel API
 # on a reverse-proxy name (DSH_SUPERAGENT_TRUSTED_HOSTS), with a bad Origin or
-# Host refused. Pocket ID itself is passkey-only (WebAuthn) and is not driven.
+# Host refused. This public URL is plain HTTP, so the panel host is listed with
+# http:// (a bare host matches only an https:// Origin). Pocket ID itself is
+# passkey-only (WebAuthn) and is not driven.
 oidc_live="dsh-augmented-smoke-oidc-live-${suffix}"
 oidc_provider_port=39999
 oidc_secret_file="$(make_tmp dsh-augmented-smoke-oidc-secret)"
@@ -1448,7 +1562,7 @@ port="$(start "${oidc_live}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,u
   --volume "${oidc_secret_file}:/run/secrets/dsh_oidc_client_secret:ro" \
   --env DSH_OIDC_ISSUER="http://127.0.0.1:${oidc_provider_port}" --env DSH_OIDC_CLIENT_ID=dsh \
   --env DSH_OIDC_CLIENT_SECRET_FILE=/run/secrets/dsh_oidc_client_secret --env DSH_OIDC_PUBLIC_URL=http://dsh.smoke.test \
-  --env DSH_OIDC_ALLOWED_EMAILS=owner@example.com --env DSH_SUPERAGENT_TRUSTED_HOSTS=dsh.smoke.test \
+  --env DSH_OIDC_ALLOWED_EMAILS=owner@example.com --env DSH_SUPERAGENT_TRUSTED_HOSTS=http://dsh.smoke.test \
   -- --trusted-host dsh.smoke.test)"
 wait_ready "${oidc_live}" "${port}"
 [[ "${variant}" != superagent ]] || superagent_ready "${oidc_live}" "${port}"
@@ -1458,6 +1572,47 @@ docker exec -i --env OIDC_PROVIDER_PORT="${oidc_provider_port}" --env OIDC_PUBLI
   "${oidc_live}" node --input-type=module - <"${root}/scripts/smoke-oidc.mjs" \
   || { logs "${oidc_live}" | grep -E 'oidc-login|superagent|orchestrator' | tail -n 20 >&2; fail "OIDC sign-in end to end failed (see the ok lines above)"; }
 pass "dsh-oidc-login: real OIDC sign-in via CLIENT_SECRET_FILE, cross-site callback, unverified refusal, logout$([[ "${variant}" != superagent ]] || echo ", Superagent owner")"
+
+# A real "Login with GitHub" sign-in, end to end: scripts/smoke-github-login.mjs
+# runs a mock GitHub OAuth + REST API server on the container's loopback
+# (dsh-github-login accepts http: web/api URLs only on loopback) and walks the
+# PKCE flow under an https: publicUrl (exercising __Host- + Secure cookies),
+# reading the client secret from DSH_GITHUB_AUTH_CLIENT_SECRET_FILE.
+# Superagent variant: the GitHub session must also be an owner for the panel API
+# on DSH_SUPERAGENT_TRUSTED_HOSTS.
+gh_live="dsh-augmented-smoke-github-live-${suffix}"
+gh_mock_port=39998
+gh_secret_file="$(make_tmp dsh-augmented-smoke-github-secret)"
+printf '%s\n' 'smoke-github-secret' > "${gh_secret_file}"
+chmod 0644 "${gh_secret_file}"
+port="$(start "${gh_live}" --tmpfs /home/node/.dsh:rw,nosuid,nodev,size=256m,uid=1000,gid=1000 \
+  --env DSH_DESKTOP_ENABLED=0 \
+  --volume "${gh_secret_file}:/run/secrets/dsh_github_client_secret:ro" \
+  --env DSH_GITHUB_AUTH_CLIENT_ID=Iv1.smoke \
+  --env DSH_GITHUB_AUTH_CLIENT_SECRET_FILE=/run/secrets/dsh_github_client_secret \
+  --env DSH_GITHUB_AUTH_PUBLIC_URL=https://dsh.smoke.test \
+  --env DSH_GITHUB_AUTH_ALLOWED_USERS=OctoCat:1 \
+  --env DSH_GITHUB_AUTH_WEB_URL="http://127.0.0.1:${gh_mock_port}" \
+  --env DSH_GITHUB_AUTH_API_URL="http://127.0.0.1:${gh_mock_port}" \
+  --env DSH_SUPERAGENT_TRUSTED_HOSTS=dsh.smoke.test \
+  -- --trusted-host dsh.smoke.test)"
+wait_ready "${gh_live}" "${port}"
+[[ "${variant}" != superagent ]] || superagent_ready "${gh_live}" "${port}"
+gh_logs="$(docker logs "${gh_live}" 2>&1)"
+if grep -Eq 'did not activate|duplicate exact route' <<<"${gh_logs}"; then
+  grep -E -A2 'did not activate|duplicate exact route' <<<"${gh_logs}" | head -n 10 >&2
+  fail "dsh-github-login configured: an entry did not activate (route collision with dsh?)"
+fi
+gh_token="$(sed -n 's#^dsh web: http://[^/]*/?token=\([^ ]*\).*#\1#p' <<<"${gh_logs}" | tail -n1)"
+code="$(curl --silent --max-time 15 --output /dev/null --write-out '%{http_code}' --header 'Host: dsh.smoke.test' "http://127.0.0.1:${port}/?token=${gh_token}")"
+[[ "${code}" == 303 ]] || fail "dsh-github-login: native token link gave '${code}', expected 303"
+docker exec -i --env GITHUB_MOCK_PORT="${gh_mock_port}" --env GITHUB_PUBLIC_HOST=dsh.smoke.test \
+  --env GITHUB_CLIENT_ID=Iv1.smoke --env GITHUB_CLIENT_SECRET=smoke-github-secret \
+  --env GITHUB_ALLOWED_LOGIN=octocat --env GITHUB_ALLOWED_ID=1 \
+  --env SUPERAGENT="$([[ "${variant}" == superagent ]] && echo 1 || echo 0)" \
+  "${gh_live}" node --input-type=module - <"${root}/scripts/smoke-github-login.mjs" \
+  || { logs "${gh_live}" | grep -E 'github-login|superagent|orchestrator' | tail -n 20 >&2; fail "GitHub login end to end failed (see the ok lines above)"; }
+pass "dsh-github-login: real GitHub OAuth+PKCE via CLIENT_SECRET_FILE, __Host- cookies, id pinning, POST logout, native token 303$([[ "${variant}" != superagent ]] || echo ", Superagent owner")"
 
 # --- 9. runtime: bind-mount-like empty home, and an existing profile --------
 empty="dsh-augmented-smoke-empty-${suffix}"
@@ -1486,6 +1641,8 @@ in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile
 # the image has the tarball in its store but no registry metadata cache.
 in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web add --prefer-offline --ignore-scripts @louisremi/dsh-oidc-login@'"$(plugin_version @louisremi/dsh-oidc-login)" >/dev/null 2>&1 \
   || fail "dsh plugin add fails on a relocated DSH_HOME"
+in_container "${relocated}" 'cd "$DSH_HOME/profiles/web" && dsh plugin --profile web add --prefer-offline --ignore-scripts @louisremi/dsh-github-login@'"$(plugin_version @louisremi/dsh-github-login)" >/dev/null 2>&1 \
+  || fail "dsh plugin add of dsh-github-login fails on a relocated DSH_HOME"
 if [[ "${variant}" == superagent ]]; then
   in_container "${relocated}" "test \"\$(readlink -f \"\$DSH_HOME/profiles/web/node_modules/dsh-superagent\")\" = '${superagent_dir}'" \
     || fail "superagent: after dsh plugin install/add in a relocated DSH_HOME, dsh-superagent no longer links to ${superagent_dir}"
@@ -1537,11 +1694,12 @@ if [[ "${variant}" == superagent ]]; then
 else
   port="$(start "${old}" --volume "${oldvol}:/home/node/.dsh" --env DSH_DESKTOP_ENABLED=0)"
   wait_ready "${old}" "${port}"
+  logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-github-login' || fail "no hint for an existing profile without dsh-github-login"
   logged "${old}" -q 'augmented: this image bundles @louisremi/dsh-oidc-login' || fail "no hint for an existing profile without the plugins"
   logged "${old}" -q 'augmented: this image runs the @louisremi/dsh-always-on bundled by upstream' \
     || fail "no hint for an existing profile that still has its own dsh-always-on (seeded by an older image)"
   ! logged "${old}" -q 'augmented: seeded' || fail "entrypoint overwrote an existing profile"
-  in_container "${old}" '! grep -q dsh-oidc-login "$DSH_HOME/profiles/web/package.json" && grep -q "\"@louisremi/dsh-always-on\":\"0.7.0\"" "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' || fail "existing profile was modified"
+  in_container "${old}" '! grep -q dsh-oidc-login "$DSH_HOME/profiles/web/package.json" && ! grep -q dsh-github-login "$DSH_HOME/profiles/web/package.json" && grep -q "\"@louisremi/dsh-always-on\":\"0.7.0\"" "$DSH_HOME/profiles/web/package.json" && ! test -e "$DSH_HOME/pnpm-store"' || fail "existing profile was modified"
   pass "existing profile left untouched, missing plugins and its stale dsh-always-on reported"
 fi
 

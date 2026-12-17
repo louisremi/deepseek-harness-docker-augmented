@@ -29,9 +29,11 @@ if command -v bwrap >/dev/null; then printf 'bwrap=%s\n' "$(bwrap --version | aw
 section "patches"
 auth_token_js=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-host-authentication-token/lib/index.js
 client_conn_js=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-client-connection/lib/index.js
+tool_jobs_js=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-tool-jobs/lib/index.js
 grep -o 'HttpOnly; SameSite=[A-Za-z]*' "${auth_token_js}"
 grep -o 'deepseek-harness-augmented: cross-site page loads' "${client_conn_js}"
-sha256sum "${auth_token_js}" "${client_conn_js}"
+grep -o 'deepseek-harness-augmented: job_output wait visibility' "${tool_jobs_js}"
+sha256sum "${auth_token_js}" "${client_conn_js}" "${tool_jobs_js}"
 
 section "runtime scripts"
 sha256sum /usr/local/bin/augmented-entrypoint /opt/deepseek-harness-augmented/augmented-bash-env

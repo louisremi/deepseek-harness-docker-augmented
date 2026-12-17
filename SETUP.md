@@ -8,7 +8,7 @@ Day-to-day use is in [README.md](README.md) and [docs/install.md](docs/install.m
 
 1. **Docker Hub:** secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (access
    token with read/write). The first publish creates the public repository
-   `louisremi/deepseek-harness-augmented`.
+   `louisremi/dsh-software-factory`.
 2. **Renovate** runs as a private GitHub App of your own (Settings → Developer
    settings → GitHub Apps → New GitHub App):
    - Webhook: uncheck *Active* (the URL is then no longer required). No
@@ -48,7 +48,7 @@ Day-to-day use is in [README.md](README.md) and [docs/install.md](docs/install.m
 ## The same settings via `gh`
 
 ```bash
-R=louisremi/deepseek-harness-docker-augmented
+R=louisremi/dsh-software-factory
 gh repo edit $R --delete-branch-on-merge
 gh secret set DOCKERHUB_USERNAME -R $R; gh secret set DOCKERHUB_TOKEN -R $R
 gh variable set RENOVATE_APP_CLIENT_ID -R $R

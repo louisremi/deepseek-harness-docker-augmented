@@ -45,27 +45,54 @@
 #   the container before anything is seeded; the next start tries again.
 #   Afterwards the same problems only log a warning.
 #
-# Prefer Docker secrets (*_FILE) over inline tokens in production, in a file
-# of its own, compose.superagent.secrets.yaml (git-ignored, like secrets/), added
+# Pass the agent's GitHub token (DSH_SUPERAGENT_GH_TOKEN_FILE) and, in
+# production, model/auth keys as Docker secrets in a file of its own,
+# compose.superagent.secrets.yaml (git-ignored, like secrets/), added
 # to the command above with `-f compose.superagent.secrets.yaml` after this
 # overlay. Not compose.override.yaml: Compose ignores it as soon as -f is
 # given, and a plain `docker compose up` of the personal Harness would load
-# the Superagent's token into it.
+# the Superagent's token into it. Only the GitHub token is required; uncomment
+# the others for the files you created under ./secrets/ (a missing file stops
+# `docker compose up`, and DEEPSEEK_API_KEY_FILE replaces DEEPSEEK_API_KEY:
+# setting both refuses to start).
 #   services:
 #     deepseek-harness:
-#       secrets: [deepseek_api_key, superagent_gh_token]
+#       secrets:
+#         - superagent_gh_token
+#         # - deepseek_api_key
+#         # - dsh_github_client_secret
 #       environment:
-#         DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
 #         DSH_SUPERAGENT_GH_TOKEN_FILE: /run/secrets/superagent_gh_token
+#         # DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek_api_key
+#         # Optional "Login with GitHub" client secret (docs/github-login.md):
+#         # DSH_GITHUB_AUTH_CLIENT_SECRET_FILE: /run/secrets/dsh_github_client_secret
 #   secrets:
-#     deepseek_api_key:    { file: ./secrets/deepseek_api_key }
 #     superagent_gh_token: { file: ./secrets/superagent_gh_token }
+#     # deepseek_api_key:    { file: ./secrets/deepseek_api_key }
+#     # dsh_github_client_secret: { file: ./secrets/dsh_github_client_secret }
+#
+# A model provider other than DeepSeek (docs/superagent.md, "Provider overlay
+# example"): copy superagent/provider.example.patch.yml, then in the same
+# compose.superagent.secrets.yaml:
+#   services:
+#     deepseek-harness:
+#       command:
+#         - web
+#         - --patch
+#         - /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml
+#         - --patch
+#         - /opt/deepseek-harness/web.cordis.patch.yml
+#         - --patch
+#         - /opt/superagent/myprovider.patch.yml
+#         - --no-open
+#       volumes:
+#         - ./superagent/myprovider.patch.yml:/opt/superagent/myprovider.patch.yml:ro
 #
 # Needs Docker Compose >= 2.24 (`!override`).
 name: dsh-superagent
 services:
   deepseek-harness:
-    image: docker.io/louisremi/deepseek-harness-augmented:${DSH_AUGMENTED_TAG:-superagent}
+    image: docker.io/louisremi/dsh-software-factory:${DSH_AUGMENTED_TAG:-superagent}
     # Desktop/noVNC/Chromium CDP (:6080, :9222) are off by default so
     # prompt-injected Executors have no unauthenticated browser/CDP surface.
     ports: !override
@@ -82,11 +109,15 @@ services:
       # UI-saved keys in $DSH_HOME/.credentials.yaml take precedence over env.
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_API_KEY_FILE: ${DEEPSEEK_API_KEY_FILE:-}
-      # Agent GitHub PAT (set at most one of _TOKEN / _TOKEN_FILE). Persisted
-      # into $GH_CONFIG_DIR via `gh auth login --with-token` and unset before dsh
-      # starts (dsh-superagent strips GH_TOKEN/GITHUB_TOKEN from workers).
-      DSH_SUPERAGENT_GH_TOKEN: ${DSH_SUPERAGENT_GH_TOKEN:-}
+      # Agent GitHub PAT file (Docker secret via compose.superagent.secrets.yaml;
+      # see the header above). Persisted into $GH_CONFIG_DIR via
+      # `gh auth login --with-token` and unset before dsh starts
+      # (dsh-superagent strips GH_TOKEN/GITHUB_TOKEN from workers).
       DSH_SUPERAGENT_GH_TOKEN_FILE: ${DSH_SUPERAGENT_GH_TOKEN_FILE:-}
+      # Removed plain-text token, forwarded only so that a value left in an
+      # old .env.superagent stops the container with a message instead of
+      # being dropped without one. Never set it.
+      DSH_SUPERAGENT_GH_TOKEN: ${DSH_SUPERAGENT_GH_TOKEN:-}
       # Optional mounted YAML or JSON seed file for advanced rules, admission
       # tables, Feishu, or custom prompt sections (env vars override it).
       DSH_SUPERAGENT_SEED_FILE: ${DSH_SUPERAGENT_SEED_FILE:-}
@@ -110,6 +141,7 @@ services:
       DSH_SUPERAGENT_REPO_DIR: ${DSH_SUPERAGENT_REPO_DIR:-}
       DSH_SUPERAGENT_AUTO_CLONE: ${DSH_SUPERAGENT_AUTO_CLONE:-}
       DSH_SUPERAGENT_PREPARE_COMMAND: ${DSH_SUPERAGENT_PREPARE_COMMAND:-}
+      DSH_SUPERAGENT_TICKET_ROOT: ${DSH_SUPERAGENT_TICKET_ROOT:-}
       DSH_SUPERAGENT_BLOCKED_COMMANDS: ${DSH_SUPERAGENT_BLOCKED_COMMANDS:-}
       DSH_SUPERAGENT_COMMIT_AUTHOR: ${DSH_SUPERAGENT_COMMIT_AUTHOR:-}
       DSH_SUPERAGENT_DISCLOSURE_LINE: ${DSH_SUPERAGENT_DISCLOSURE_LINE:-}

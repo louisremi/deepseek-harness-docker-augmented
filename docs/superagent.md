@@ -21,9 +21,10 @@ commits rather than a patch file, plus the changes below.
 | `engines.dsh` covers dsh 0.2.2 and 0.2.3 | Without it dsh refuses to load the plugin on the bundled dsh |
 | Panel API only for the **signed-in owner** | Stock checks Host, Origin and a header, which any client reaching the port can forge |
 | `DSH_SUPERAGENT_PUBLIC_PORT` | Docker publishes the Web server on another host port; the panel API refused every call |
-| `DSH_SUPERAGENT_TRUSTED_HOSTS` | The panel API behind a reverse proxy name (e.g. tsdproxy) |
+| `DSH_SUPERAGENT_TRUSTED_HOSTS` | The panel API behind a reverse proxy name (e.g. tsdproxy). A bare name matches only an `https://` Origin; list a plain-HTTP proxy as `http://<name>` |
 | Model catalog on dsh 0.2.3+ | Reads `ctx.modelController.catalog()` with fallback to `sessionController.modelCatalog()` so model suggestions work on 0.2.3+ |
 | Declarative first-start seeding (`./seed`) & default workspace | Seeds `orchestrator.sqlite` from env vars and/or a YAML/JSON seed file, and registers the repo directory once in `workspaceRegistry` |
+| Pinned `login:id` GitHub allowed accounts | Pins allowed GitHub senders to their numeric account ID so a renamed or re-registered login cannot inherit access |
 | `Closes #<issue>` on the agent's PRs | A PR made for an Issue closes it on merge |
 | A seeded `pr-review` Policy rule | Reviews new PRs with `ocr` in delegation mode (in this image) |
 | A race-free Feishu consumer test | The fork's tests run in the image build |
@@ -78,17 +79,35 @@ completely, copy [.env.superagent.example](../.env.superagent.example) to its ow
 file, `.env.superagent` (git-ignored), and pass it with `--env-file`. Do not
 copy it to `.env`: that file is read by the personal Harness (and the Pocket
 ID overlay) in the same directory, which would then move to the Superagent's
-ports. For Docker secrets (`*_FILE`), add a `compose.superagent.secrets.yaml`
-(git-ignored; the example is in the header of
+ports. Write the agent's GitHub token to `./secrets/superagent_gh_token` (and,
+recommended, your model/auth keys under `./secrets/`) and mount them through
+`compose.superagent.secrets.yaml` (git-ignored; the example is in the header of
 [compose.superagent.yaml](../compose.superagent.yaml)) with one more `-f`, not a
 `compose.override.yaml`: Compose ignores that one whenever `-f` is given, and
 loads it into the personal Harness.
 
 ```bash
 cp .env.superagent.example .env.superagent && $EDITOR .env.superagent
+mkdir -p secrets && (umask 077 && cat > secrets/superagent_gh_token)  # paste PAT, then Ctrl-D
+# Compose mounts it with this owner and mode 0600, and the container runs as
+# uid 1000 (with `user:`, that uid instead): unless that is you, give it the
+# file (as root, e.g. on Unraid, without sudo).
+[ "$(id -u)" = 1000 ] || sudo chown 1000:1000 secrets/superagent_gh_token
+# The smallest secrets file: the GitHub token only. The header of
+# compose.superagent.yaml shows how to add the DeepSeek key (then remove
+# DEEPSEEK_API_KEY from .env.superagent) and the sign-in client secret.
+cat > compose.superagent.secrets.yaml <<'EOF'
+services:
+  deepseek-harness:
+    secrets: [superagent_gh_token]
+    environment:
+      DSH_SUPERAGENT_GH_TOKEN_FILE: /run/secrets/superagent_gh_token
+secrets:
+  superagent_gh_token: { file: ./secrets/superagent_gh_token }
+EOF
 # Hosts WITH Landlock (add -f compose.bwrap.yaml before compose.superagent.yaml on hosts without Landlock):
 docker compose --env-file .env.superagent \
-  -f compose.yaml -f compose.superagent.yaml up -d
+  -f compose.yaml -f compose.superagent.yaml -f compose.superagent.secrets.yaml up -d
 ```
 
 Four settings cover a complete zero-UI GitHub deployment:
@@ -99,16 +118,24 @@ Four settings cover a complete zero-UI GitHub deployment:
   resolver (a key saved later in **Settings → Models** still takes precedence,
   and rotating the secret takes effect on restart). For non-DeepSeek providers,
   use `DSH_SECRET_<NAME>_FILE` (below).
-- `DSH_SUPERAGENT_GH_TOKEN_FILE` (Docker secret, recommended) or
-  `DSH_SUPERAGENT_GH_TOKEN`: authenticates `gh` into `$GH_CONFIG_DIR` via
-  `gh auth login --with-token` and is unset before `dsh` starts (because
+- `DSH_SUPERAGENT_GH_TOKEN_FILE` (Docker secret, mounted via
+  `compose.superagent.secrets.yaml`): authenticates `gh` into `$GH_CONFIG_DIR`
+  via `gh auth login --with-token` and is unset before `dsh` starts (because
   dsh-superagent strips `GH_TOKEN`/`GITHUB_TOKEN` from worker shells). Use a
   **classic** personal access token of the agent account with the `repo`,
   `read:org` and `notifications` scopes: gh refuses a classic token without
   `read:org`, and the GitHub Source polls notifications, which fine-grained
-  tokens cannot read. If gh cannot log in with it, the container stops with a
-  message. A rotated secret re-authenticates automatically; a manual
-  `gh auth login` is left untouched.
+  tokens cannot read. Without Swarm, Compose mounts the file with its host
+  owner and mode, so it must be readable by the container's user (`node`, uid
+  1000, or the uid of a `user:` override such as Unraid's `99:100`); otherwise
+  the container stops with "is missing or unreadable". Keep it `0600` and
+  `chown` it to that uid, as the quick start does. If gh cannot log in with
+  it, the container stops with a message. A rotated secret re-authenticates
+  automatically; a manual `gh auth login` is left untouched. Plain-text
+  `DSH_SUPERAGENT_GH_TOKEN` has been removed (setting it refuses to start);
+  migrate by moving the token to `./secrets/superagent_gh_token` and setting
+  `DSH_SUPERAGENT_GH_TOKEN_FILE` — the stored login hash marker keeps an
+  unchanged token from logging in again.
 - `DSH_SUPERAGENT_GITHUB_REPOSITORY`: `owner/name` of the repository to watch.
   When no checkout exists yet, the entrypoint atomically clones it into
   `/workspace/<repo>` (or reuses `/workspace` if it already has `.git`) using a
@@ -119,8 +146,9 @@ Four settings cover a complete zero-UI GitHub deployment:
   (`DSH_SUPERAGENT_REPO_DIR=/workspace`), but upstream sets `HOME=/workspace`,
   so tools' dotfiles (`.local`, `.cache`, …) then land in the checkout as
   untracked files; the default `/workspace/<repo>` keeps them out of it.
-- `DSH_SUPERAGENT_GITHUB_ALLOWED`: comma-separated GitHub logins allowed to
-  request work. When **both** `REPOSITORY` and `ALLOWED` are set on a fresh
+- `DSH_SUPERAGENT_GITHUB_ALLOWED`: comma-separated GitHub logins (or
+  `login:id` to pin each account's numeric ID) allowed to request work. When
+  **both** `REPOSITORY` and `ALLOWED` are set on a fresh
   volume, the GitHub Source starts **enabled** and processing starts
   **unpaused** (proactive `eval.mode` still defaults to `off`; set
   `DSH_SUPERAGENT_PAUSED=true` to stay paused, or `DSH_SUPERAGENT_EVAL_MODE=observe|auto`
@@ -142,7 +170,33 @@ Optional env vars in [compose.superagent.yaml](../compose.superagent.yaml) cover
 `DSH_SUPERAGENT_GITHUB_BOTS`, observation switches
 (`DSH_SUPERAGENT_GITHUB_OBSERVE_ISSUES`/`PULLS`/`COMMENTS`/`CI`),
 `DSH_SUPERAGENT_MAX_WORKERS`, `DSH_SUPERAGENT_PREPARE_COMMAND`,
-`DSH_SUPERAGENT_REPO_DIR`, and `DSH_SUPERAGENT_AUTO_CLONE=0`.
+`DSH_SUPERAGENT_REPO_DIR`, `DSH_SUPERAGENT_TICKET_ROOT` (below) and
+`DSH_SUPERAGENT_AUTO_CLONE=0`.
+
+### Ticket directories
+
+Each Ticket's Executor works in its own directory (with the default prepare
+command, a `git worktree` of the checkout), under the **Execution → Ticket
+directory root** setting. The plugin's own default is
+`$DSH_HOME/state/superagent/work`, in the Harness home; this image seeds
+`/workspace/.superagent-tickets` instead, beside the checkout
+`/workspace/<repo>`. Under `/workspace`, a Docker daemon that mounts only the
+workspace ([below](#running-docker-containers-inside-tests-kata-containers-or-sysbox)) sees a
+Ticket's files at the same path, and the worktree's `.git` reaches the
+checkout's. `DSH_SUPERAGENT_TICKET_ROOT` (an absolute path) or the seed file's
+`executor.directory` choose another root; an empty `executor.directory` keeps
+the plugin's default. With `DSH_SUPERAGENT_REPO_DIR=/workspace` the root lies
+inside the checkout: add `.superagent-tickets/` to its `.git/info/exclude`.
+
+An Executor's shell gets `TMPDIR=<ticket>/.tmp`, which ignores itself for git,
+when its Ticket lives under one of the roots above: the seeded one, the
+plugin's default, or `DSH_SUPERAGENT_TICKET_ROOT`. A root set only in the
+panel or in the seed file's `executor.directory` is not recognized (#375):
+Tickets there may share one `.tmp` or get no `TMPDIR` at all.
+
+Like every declarative setting, this only seeds a fresh volume. To move an
+existing deployment, see
+[Moving the ticket directory root](#moving-the-ticket-directory-root).
 
 For custom Policy rules, admission tables, Feishu, or full prompt overrides,
 mount a YAML or JSON file and point `DSH_SUPERAGENT_SEED_FILE` at it (env vars
@@ -167,6 +221,49 @@ secrets:
   myprovider_api_key:  { file: ./secrets/myprovider_api_key }
   superagent_gh_token: { file: ./secrets/superagent_gh_token }
 ```
+
+### Provider overlay example
+
+[superagent/provider.example.patch.yml](../superagent/provider.example.patch.yml)
+is a complete, annotated overlay for an OpenAI-compatible provider. Copy it,
+rename `myprovider`, and add it to `command:` **after** the image's two patches,
+with a read-only mount (the commented lines in
+[compose.superagent.yaml](../compose.superagent.yaml) show where):
+
+```yaml
+services:
+  deepseek-harness:
+    command:
+      - web
+      - --patch
+      - /opt/deepseek-harness/plugins/dsh-always-on/cordis.patch.yml
+      - --patch
+      - /opt/deepseek-harness/web.cordis.patch.yml
+      - --patch
+      - /opt/superagent/myprovider.patch.yml
+      - --no-open
+    volumes:
+      - ./superagent/myprovider.patch.yml:/opt/superagent/myprovider.patch.yml:ro
+    environment:
+      # provider/model[:effort], split on the FIRST "/": a model id that
+      # contains "/" works.
+      DSH_SUPERAGENT_EXECUTOR_MODEL: myprovider/vendor/Model-Name:high
+```
+
+Points that are easy to miss:
+
+- `apiKeyEnv` must match the `<NAME>` in `DSH_SECRET_<NAME>_FILE` and contain
+  `KEY` or `TOKEN`, so that dsh keeps the variable out of agent shells.
+- `DSH_SUPERAGENT_EXECUTOR_MODEL=myprovider/vendor/Model-Name:high` parses as
+  provider `myprovider`, model `vendor/Model-Name`, effort `high`, although the
+  model id contains a `/`.
+- `agent-default-model` sets the default of interactive sessions; the
+  Superagent's Executor model (and the Eval model) are set separately, by
+  `DSH_SUPERAGENT_EXECUTOR_MODEL` / `DSH_SUPERAGENT_EVAL_MODEL`.
+- `reasoningEfforts` lists the effort levels the model offers (`null` is sent as
+  "no value"), and `compat.thinkingFormat: deepseek` is only for models that
+  return DeepSeek-style reasoning output. Leave both out for a model without
+  reasoning control.
 
 To let `ocr review` use the same provider and secret, add the `ocr` config
 from [Native `ocr review`](install.md#native-ocr-review-optional) to that
@@ -218,6 +315,29 @@ names the project `dsh-superagent` and mounts `dsh-superagent-home` and
 `DSH_SUPERAGENT_WORKSPACE` (default: the `dsh-superagent-workspace` volume)
 in place of `compose.yaml`'s home and `DSH_WORKSPACE`, so it can neither
 replace your personal Harness nor see its home or workspace.
+
+## Signing in to the Superagent panel
+
+The recommended way for collaborators to sign in to the Superagent web UI is
+**"Login with GitHub"** ([docs/github-login.md](github-login.md)), backed by a
+zero-permission GitHub App:
+
+- `DSH_GITHUB_AUTH_ALLOWED_USERS` lists the owners who may sign in (pin
+  `login:id`). A fresh state also takes it as the allowed senders of the GitHub
+  Source unless `DSH_SUPERAGENT_GITHUB_ALLOWED` or a seed file is set (with a
+  repository, that enables the Source; see
+  [github-login.md](github-login.md#superagent-variant-composesuperagentyaml)).
+- Configure `DSH_GITHUB_AUTH_CLIENT_ID`, `DSH_GITHUB_AUTH_CLIENT_SECRET_FILE`
+  (in `compose.superagent.secrets.yaml`) and `DSH_GITHUB_AUTH_PUBLIC_URL`, and
+  declare the public hostname in both `DSH_SUPERAGENT_TRUSTED_HOSTS` and
+  `--trusted-host`.
+- Works behind [compose.superagent-egress.yaml](../compose.superagent-egress.yaml)
+  with no allowlist changes (`github.com` and `api.github.com` are already
+  allowed).
+
+If you prefer a self-hosted OIDC provider instead of GitHub,
+`@louisremi/dsh-oidc-login` ([docs/pocket-id.md](pocket-id.md)) works as an
+alternative and its session is also accepted as an owner by the panel API.
 
 ## Prompt-injection threat model and hardening
 
@@ -300,17 +420,76 @@ variants the variable logs a warning and is ignored.
   itself, keep the agent's GitHub account out of `allowed` (and keep proactive
   `eval.mode` in mind) so its own friction issues do not loop back as work.
 
-## Running Docker containers inside tests (Sysbox)
+## Running Docker containers inside tests (Kata Containers or Sysbox)
 
-If the repository's test
-suite spins up disposable containers (for example `postgres:16-alpine`), add
-[compose.dind-sysbox.yaml](../compose.dind-sysbox.yaml) and then
-[compose.dind-sysbox.superagent.yaml](../compose.dind-sysbox.superagent.yaml) to
-the commands above. This gives the agents an unprivileged `docker:27-dind`
-sidecar run by [Nestybox Sysbox](https://github.com/nestybox/sysbox) (no
-`--privileged`, no host `/var/run/docker.sock`; the Harness home is never
-mounted into it). It works with every variant, but read its security model
-first: every session that can run `docker` gets root over the workspace. The
-guide is [docs/sysbox-docker.md](sysbox-docker.md): prerequisites (Sysbox
-CE ≥ v0.7.1, Linux ≥ 5.19, `ext4`/`xfs`), Unraid, verification, resource
-limits.
+If the repository's test suite spins up disposable containers (for example
+`postgres:16-alpine`), attach a `docker:29-dind` sidecar (never the host
+`/var/run/docker.sock`, and never mounting the Harness home into it). Two
+swappable overlays are provided:
+
+- **VM-isolated with [Kata Containers](https://katacontainers.io/)
+  (recommended on KVM-capable hosts; for untrusted repositories keep the
+  workspace a named volume, see the guide's security model):**
+  add [compose.dind-kata.yaml](../compose.dind-kata.yaml) and then
+  [compose.dind-kata.superagent.yaml](../compose.dind-kata.superagent.yaml).
+  Runs `dind` in a lightweight QEMU microVM with its own guest Linux kernel
+  (`runtime-rs`), so a kernel exploit in test code stops at the hypervisor.
+  The shared `/workspace` is the exception: with a host directory, root in
+  `dind` can plant root-owned files in it.
+  Guide: [docs/kata-docker.md](kata-docker.md).
+- **OS-level isolation with [Nestybox Sysbox](https://github.com/nestybox/sysbox)
+  (when `/dev/kvm` is unavailable):** add
+  [compose.dind-sysbox.yaml](../compose.dind-sysbox.yaml) and then
+  [compose.dind-sysbox.superagent.yaml](../compose.dind-sysbox.superagent.yaml).
+  Runs an unprivileged `dind` sidecar in a Linux user namespace (shared host
+  kernel; requires Sysbox CE ≥ v0.7.1, Linux ≥ 5.19, `ext4`/`xfs`). Guide:
+  [docs/sysbox-docker.md](sysbox-docker.md).
+
+Both work with every variant, share the same `dind-guard.sh` firewall, and use
+separate storage volumes (`dind-kata-data` vs `dind-data`). Read the security
+model first: under either runtime, every session that can run `docker` gets
+root over `/workspace`.
+
+Bind mounts (`docker run -v`) resolve on the `dind` side, where only
+`/workspace` exists: Ticket directories must be under it, which is the default
+of a volume seeded by this image (see [Ticket directories](#ticket-directories)).
+A deployment seeded before that keeps its Tickets in
+`$DSH_HOME/state/superagent/work`: move its root first.
+
+### Moving the ticket directory root
+
+For a deployment whose **Execution → Ticket directory root** is empty (it
+shows *Empty uses /home/node/.dsh/state/superagent/work*), as every
+deployment seeded before this setting existed is, and an image update does
+not change that:
+
+Run the commands from the stack's checkout, with its `COMPOSE_FILE` (see
+[kata-docker.md](kata-docker.md) or [sysbox-docker.md](sysbox-docker.md)).
+
+1. Check that `dind` mounts the Superagent's workspace (the stack includes
+   `compose.dind-kata.superagent.yaml` or `compose.dind-sysbox.superagent.yaml`):
+   `docker compose -p dsh-superagent exec dind ls /workspace` lists the checkout.
+2. With `DSH_SUPERAGENT_REPO_DIR=/workspace` only (checkout at the mount
+   root), keep the new root out of `git status` first:
+   `docker compose -p dsh-superagent exec deepseek-harness sh -c 'echo .superagent-tickets/ >> /workspace/.git/info/exclude'`.
+3. In the panel, set **Execution → Ticket directory root** to
+   `/workspace/.superagent-tickets` and save. Only the panel (or its API) can
+   change it; the Superagent's own Sessions cannot. It takes effect without
+   a restart. The default prepare command needs no change: it creates each
+   worktree at `$DSH_SUPERAGENT_DIR`, wherever the root is (check a custom one
+   for paths under `state/superagent/work`).
+4. Tickets accepted from now on get a directory there. Every existing Ticket
+   keeps the directory it was given, including one resumed later by a new
+   comment, so its containers still cannot mount it. Do not move those
+   directories: the Ticket and git's worktree list both record the old path,
+   and a Ticket whose directory is missing runs the prepare command again,
+   which fails because its `agent/<name>` branch already exists.
+5. Once the old Tickets are finished, remove their worktrees from the
+   checkout:
+   `docker compose -p dsh-superagent exec deepseek-harness git -C /workspace/<repo> worktree list`,
+   then `… git -C /workspace/<repo> worktree remove <path>` for each path under
+   `/home/node/.dsh/state/superagent/work` (`--force` for one holding changes
+   you no longer need; their `agent/*` branches stay).
+6. Verify from a new Ticket's directory, or from any directory under the new
+   root: `docker run --rm -v "$PWD:$PWD" -w "$PWD" alpine:3 ls` lists its
+   files.

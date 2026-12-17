@@ -184,7 +184,8 @@ try {
 
   if (superagent) {
     // The panel API answers only an owner, same-origin, on a host it trusts:
-    // here the public name, as behind a reverse proxy.
+    // here the public name, as behind a reverse proxy. It is served over plain
+    // HTTP, so smoke.sh lists it as http://<name> in DSH_SUPERAGENT_TRUSTED_HOSTS.
     const panel = { 'x-orchestrator-request': '1', origin: `http://${publicHost}` };
     const state = await get('/orchestrator/api/state', { ...panel, cookie: session });
     assert.equal(state.status, 200, `panel GET state with the OIDC session gave ${state.status}: ${state.body}`);
