@@ -15,13 +15,19 @@
 #
 # Rules:
 # - A TMPDIR that is already a writable directory is left alone.
-# - Projects live under $HOME (upstream sets HOME=/workspace, the mount point),
-#   and Superagent ticket worktrees live under
-#   ${DSH_HOME:-/home/node/.dsh}/state/superagent/work (outside $HOME).
-#   Nothing happens when neither root matches, when a root is unset or /, or at
-#   a root itself; $HOME/.tmp and .../work/.tmp are never created. The
-#   Superagent work root is checked first so it still wins if DSH_HOME happens
-#   to live under $HOME.
+# - Projects live under $HOME (upstream sets HOME=/workspace, the mount point).
+#   Superagent Tickets each get a directory under a ticket root, which is a
+#   root of its own, so every Ticket gets <ticket>/.tmp: the walk below would
+#   otherwise stop at the first writable directory, and uncaged Executors
+#   (danger-full-access) can write the ticket root itself, so concurrent
+#   Tickets would share <root>/.tmp outside their worktrees. Ticket roots, all
+#   checked before $HOME: $DSH_SUPERAGENT_TICKET_ROOT (absolute),
+#   $HOME/.superagent-tickets (this image's seeded default, docs/superagent.md)
+#   and ${DSH_HOME:-/home/node/.dsh}/state/superagent/work (the plugin's
+#   default, outside $HOME). A root set only in the panel or the seed file's
+#   executor.directory is not visible here (issue #375).
+#   Nothing happens when no root matches, when a root is unset, relative or /,
+#   or at a root itself; $HOME/.tmp and <ticket root>/.tmp are never created.
 # - Walking from the matched root down to $PWD, the first directory whose real
 #   (non-symlink) .tmp can really be written wins. Symlinked .tmp entries are
 #   refused so a repository cannot redirect TMPDIR (or .gitignore creation)
@@ -39,7 +45,7 @@
 # - Same code as upstream's /opt/deepseek-harness/bwrap-bash-env
 #   (runzhliu/deepseek-harness-docker#49) except the root rules above (upstream
 #   also accepts $HOME/.tmp, for sessions rooted at /workspace itself, and does
-#   not know about Superagent's work root) and the .gitignore rule above.
+#   not know about Superagent's ticket roots) and the .gitignore rule above.
 # - Never fail, print or leak variables: every `bash -c` sources this, also
 #   under `set -euo pipefail`. Under `bash -x` its lines are not traced (the
 #   guard below runs with stderr discarded) unless BASH_XTRACEFD points
@@ -53,30 +59,26 @@ if ! { [ -d "${TMPDIR:-}" ] && [ -w "${TMPDIR:-}" ]; }; then
   case ${PWD:-} in
     */./* | */../* | */. | */.. | *//*) ;;
     *)
+      __dsh_tmp_home=${HOME:-}
+      __dsh_tmp_home=${__dsh_tmp_home%/}
       __dsh_tmp_dsh=${DSH_HOME:-/home/node/.dsh}
       __dsh_tmp_dsh=${__dsh_tmp_dsh%/}
-      case $__dsh_tmp_dsh in
-        */./* | */../* | */. | */.. | *//*) ;;
-        /?*)
-          case ${PWD:-} in
-            "$__dsh_tmp_dsh"/state/superagent/work/?*)
-              __dsh_tmp_root=$__dsh_tmp_dsh/state/superagent/work
-              ;;
-          esac
-          ;;
-      esac
-      if [ -z "$__dsh_tmp_root" ]; then
-        __dsh_tmp_home=${HOME:-}
-        __dsh_tmp_home=${__dsh_tmp_home%/}
-        case $__dsh_tmp_home in
+      # First match wins; $PWD at a root itself stops the search with no root.
+      for __dsh_tmp_cand in "${DSH_SUPERAGENT_TICKET_ROOT:-}" \
+        "${__dsh_tmp_home:+$__dsh_tmp_home/.superagent-tickets}" \
+        "${__dsh_tmp_dsh:+$__dsh_tmp_dsh/state/superagent/work}" \
+        "$__dsh_tmp_home"; do
+        __dsh_tmp_cand=${__dsh_tmp_cand%/}
+        case $__dsh_tmp_cand in
           */./* | */../* | */. | */.. | *//*) ;;
           /?*)
             case ${PWD:-} in
-              "$__dsh_tmp_home"/?*) __dsh_tmp_root=$__dsh_tmp_home ;;
+              "$__dsh_tmp_cand") break ;;
+              "$__dsh_tmp_cand"/?*) __dsh_tmp_root=$__dsh_tmp_cand; break ;;
             esac
             ;;
         esac
-      fi
+      done
       ;;
   esac
   if [ -n "$__dsh_tmp_root" ]; then
@@ -118,7 +120,7 @@ if ! { [ -d "${TMPDIR:-}" ] && [ -w "${TMPDIR:-}" ]; }; then
   fi
 fi
 
-unset __dsh_tmp_dsh __dsh_tmp_home __dsh_tmp_root __dsh_tmp_rest __dsh_tmp_dir __dsh_tmp_probe
+unset __dsh_tmp_dsh __dsh_tmp_home __dsh_tmp_cand __dsh_tmp_root __dsh_tmp_rest __dsh_tmp_dir __dsh_tmp_probe
 case $__dsh_tmp_flags in
   *x*) unset __dsh_tmp_flags; set -x ;;
   *) unset __dsh_tmp_flags ;;
