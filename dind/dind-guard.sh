@@ -1,7 +1,9 @@
 #!/bin/sh
-# Entrypoint of the dind sidecar of compose.dind-sysbox.yaml (mounted
-# read-only; not in the image). It firewalls the sidecar, then hands over to
-# docker:dind's own dockerd-entrypoint.sh unchanged (TLS on :2376).
+# Firewall of the dind sidecar of compose.dind-sysbox.yaml (its entrypoint) and
+# of compose.dind-kata.yaml (exec'd by dind-kata-entrypoint.sh, its entrypoint,
+# once the guest is prepared); mounted read-only, not in the image. It
+# firewalls the sidecar, then hands over to docker:dind's own
+# dockerd-entrypoint.sh unchanged (TLS on :2376).
 #
 #   dind-guard.sh           apply the rules, then exec dockerd-entrypoint.sh
 #   dind-guard.sh check     healthcheck: rules in place and the daemon answers
@@ -23,7 +25,7 @@
 # The healthcheck catches rules that disappear, not a deliberate bypass: an
 # inner container with --network host and --privileged or NET_ADMIN can
 # rewrite these rules. Accepted, since only Docker access can start one
-# (docs/sysbox-docker.md, "Security model").
+# (docs/sysbox-docker.md and docs/kata-docker.md, "Security model").
 set -eu
 
 state=/run/dind-guard.iptables

@@ -64,8 +64,9 @@ running as another user, updating: [docs/install.md](docs/install.md).
 
 - **Tailnet only**: serve dsh and Pocket ID on your Tailscale tailnet, with no
   public port ([guide](docs/tailnet-pocket-id-tsdproxy.md)).
-- **Docker for the agent**: let the agent run test containers through an
-  unprivileged Sysbox Docker-in-Docker sidecar, never the host's socket
+- **Docker for the agent**: let the agent run test containers through a
+  Docker-in-Docker sidecar, never the host's socket — either VM-isolated with
+  Kata Containers ([guide](docs/kata-docker.md)) or unprivileged with Sysbox
   ([guide](docs/sysbox-docker.md)).
 - **Superagent**: an autonomous agent that turns a GitHub repository's issues
   into pull requests ([below](#superagent-variant)).
@@ -125,7 +126,7 @@ _Debian packages_:
 | `redis-cli` | Redis client |
 | `sqlite3` | SQLite client |
 | `mysql`, `mysqldump` | MySQL clients (Debian's MariaDB) |
-| `docker`, `docker-compose` | Docker CLI plus `docker compose` and `docker buildx` plugins (client only; to give it a daemon, see [docs/sysbox-docker.md](docs/sysbox-docker.md)) |
+| `docker`, `docker-compose` | Docker CLI plus `docker compose` and `docker buildx` plugins (client only; to give it a daemon, see [docs/kata-docker.md](docs/kata-docker.md) or [docs/sysbox-docker.md](docs/sysbox-docker.md)) |
 | `pkg-config` | Build-time library discovery |
 
 _Release binaries_, sha256-pinned per architecture:
@@ -251,8 +252,9 @@ This project only packages other people's work:
   [xbzbing](https://github.com/xbzbing/dsh-git-panel),
   [cyberofficial](https://github.com/cyberofficial/dsh-plugin-chrome-controller) and
   [Momojie-S](https://github.com/Momojie-S/dsh-workspace-mcp).
-- [Pocket ID](https://pocket-id.org), [tsdproxy](https://github.com/almeidapaulopt/tsdproxy)
-  and [Sysbox](https://github.com/nestybox/sysbox), used by the optional
+- [Pocket ID](https://pocket-id.org), [tsdproxy](https://github.com/almeidapaulopt/tsdproxy),
+  [Kata Containers](https://katacontainers.io/) and
+  [Sysbox](https://github.com/nestybox/sysbox), used by the optional
   deployments.
 
 ## Development

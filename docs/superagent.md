@@ -181,7 +181,7 @@ directory root** setting. The plugin's own default is
 `$DSH_HOME/state/superagent/work`, in the Harness home; this image seeds
 `/workspace/.superagent-tickets` instead, beside the checkout
 `/workspace/<repo>`. Under `/workspace`, a Docker daemon that mounts only the
-workspace ([below](#running-docker-containers-inside-tests-sysbox)) sees a
+workspace ([below](#running-docker-containers-inside-tests-kata-containers-or-sysbox)) sees a
 Ticket's files at the same path, and the worktree's `.git` reaches the
 checkout's. `DSH_SUPERAGENT_TICKET_ROOT` (an absolute path) or the seed file's
 `executor.directory` choose another root; an empty `executor.directory` keeps
@@ -380,20 +380,35 @@ a single-repository, disposable blast radius:
   `orchestrator.sqlite` and `gh` tokens) is tracked in the
   `dsh-superagent-prototype` fork.
 
-## Running Docker containers inside tests (Sysbox)
+## Running Docker containers inside tests (Kata Containers or Sysbox)
 
-If the repository's test
-suite spins up disposable containers (for example `postgres:16-alpine`), add
-[compose.dind-sysbox.yaml](../compose.dind-sysbox.yaml) and then
-[compose.dind-sysbox.superagent.yaml](../compose.dind-sysbox.superagent.yaml) to
-the commands above. This gives the agents an unprivileged `docker:29-dind`
-sidecar run by [Nestybox Sysbox](https://github.com/nestybox/sysbox) (no
-`--privileged`, no host `/var/run/docker.sock`; the Harness home is never
-mounted into it). It works with every variant, but read its security model
-first: every session that can run `docker` gets root over the workspace. The
-guide is [docs/sysbox-docker.md](sysbox-docker.md): prerequisites (Sysbox
-CE ≥ v0.7.1, Linux ≥ 5.19, `ext4`/`xfs`), Unraid, verification, resource
-limits.
+If the repository's test suite spins up disposable containers (for example
+`postgres:16-alpine`), attach a `docker:29-dind` sidecar (never the host
+`/var/run/docker.sock`, and never mounting the Harness home into it). Two
+swappable overlays are provided:
+
+- **VM-isolated with [Kata Containers](https://katacontainers.io/)
+  (recommended on KVM-capable hosts; for untrusted repositories keep the
+  workspace a named volume, see the guide's security model):**
+  add [compose.dind-kata.yaml](../compose.dind-kata.yaml) and then
+  [compose.dind-kata.superagent.yaml](../compose.dind-kata.superagent.yaml).
+  Runs `dind` in a lightweight QEMU microVM with its own guest Linux kernel
+  (`runtime-rs`), so a kernel exploit in test code stops at the hypervisor.
+  The shared `/workspace` is the exception: with a host directory, root in
+  `dind` can plant root-owned files in it.
+  Guide: [docs/kata-docker.md](kata-docker.md).
+- **OS-level isolation with [Nestybox Sysbox](https://github.com/nestybox/sysbox)
+  (when `/dev/kvm` is unavailable):** add
+  [compose.dind-sysbox.yaml](../compose.dind-sysbox.yaml) and then
+  [compose.dind-sysbox.superagent.yaml](../compose.dind-sysbox.superagent.yaml).
+  Runs an unprivileged `dind` sidecar in a Linux user namespace (shared host
+  kernel; requires Sysbox CE ≥ v0.7.1, Linux ≥ 5.19, `ext4`/`xfs`). Guide:
+  [docs/sysbox-docker.md](sysbox-docker.md).
+
+Both work with every variant, share the same `dind-guard.sh` firewall, and use
+separate storage volumes (`dind-kata-data` vs `dind-data`). Read the security
+model first: under either runtime, every session that can run `docker` gets
+root over `/workspace`.
 
 Bind mounts (`docker run -v`) resolve on the `dind` side, where only
 `/workspace` exists: Ticket directories must be under it, which is the default
@@ -409,10 +424,10 @@ deployment seeded before this setting existed is, and an image update does
 not change that:
 
 Run the commands from the stack's checkout, with its `COMPOSE_FILE` (see
-[sysbox-docker.md](sysbox-docker.md)).
+[kata-docker.md](kata-docker.md) or [sysbox-docker.md](sysbox-docker.md)).
 
 1. Check that `dind` mounts the Superagent's workspace (the stack includes
-   `compose.dind-sysbox.superagent.yaml`):
+   `compose.dind-kata.superagent.yaml` or `compose.dind-sysbox.superagent.yaml`):
    `docker compose -p dsh-superagent exec dind ls /workspace` lists the checkout.
 2. With `DSH_SUPERAGENT_REPO_DIR=/workspace` only (checkout at the mount
    root), keep the new root out of `git status` first:
