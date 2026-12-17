@@ -162,6 +162,12 @@ checkout's. `DSH_SUPERAGENT_TICKET_ROOT` (an absolute path) or the seed file's
 the plugin's default. With `DSH_SUPERAGENT_REPO_DIR=/workspace` the root lies
 inside the checkout: add `.superagent-tickets/` to its `.git/info/exclude`.
 
+An Executor's shell gets `TMPDIR=<ticket>/.tmp`, which ignores itself for git,
+when its Ticket lives under one of the roots above: the seeded one, the
+plugin's default, or `DSH_SUPERAGENT_TICKET_ROOT`. A root set only in the
+panel or in the seed file's `executor.directory` is not recognized (#375):
+Tickets there may share one `.tmp` or get no `TMPDIR` at all.
+
 Like every declarative setting, this only seeds a fresh volume. To move an
 existing deployment, see
 [Moving the ticket directory root](#moving-the-ticket-directory-root).
