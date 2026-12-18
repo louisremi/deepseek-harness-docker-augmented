@@ -540,9 +540,10 @@ When you configure `DSH_BROWSER_CDP_URL` (e.g.
 `ws://browser:8787/devtools/browser`), the entrypoint serves a read-only
 model-facing `AGENTS.md` (`/tmp/dsh-augmented-agents`, regenerated on every
 start) made of the image's copy, then the friction-log instructions when that
-mode is on, then a `## Browser sidecar` section naming the endpoint. An
-`http(s)://` URL that names a host (not an IP) adds a hint about the DevTools
-`Host` check (below).
+mode is on, then a `## Browser sidecar` section naming the endpoint and
+explaining how to open a local dev server in the Harness container from the
+sidecar. An `http(s)://` URL that names a host (not an IP) also adds a hint
+about the DevTools `Host` check (below).
 Without `DSH_BROWSER_CDP_URL`, `AGENTS.md` says the container has no browser
 and that browser tests are not possible.
 
@@ -709,3 +710,32 @@ needs to say `connectOverCDP("http://172.30.250.10:9222")` (the `Host`-header
 hint is only added for a URL that names a host). A name in
 `DSH_BROWSER_CDP_URL` (for example `http://browser:9222`) works only when the
 agent resolves it to an IP first, and then that IP must be in `NO_PROXY` too.
+
+### Reaching a local dev server from the sidecar
+
+Because the browser sidecar runs in its own container, `localhost` inside the
+browser is the sidecar itself, not `deepseek-harness`. When an Executor starts
+a local server inside `deepseek-harness` for screenshots or browser tests:
+
+- **Bind and URL path:** bind the server to `0.0.0.0` (not `127.0.0.1`) and
+  have the sidecar navigate to `http://<harness-browser-ip>:<port>` using
+  `deepseek-harness`'s IP on `superagent-browser` (from `ip -4 addr`). The
+  injected `## Browser sidecar` section of `AGENTS.md` gives the agent these
+  instructions automatically.
+- **Dev-server origin checks (Next.js, Vite, …):** opening the app by
+  container IP or hostname instead of `localhost` triggers cross-origin dev
+  guards in frameworks such as Next.js (`allowedDevOrigins` blocks `/_next/*`
+  and `/_next/hmr`, so SSR HTML renders while React stays unhydrated) and Vite
+  (`server.allowedHosts`). For screenshots and UI verification, prefer running
+  a production build (`next build && next start`, `vite preview`), which does
+  not enforce dev-origin checks; when dev mode is required, allow the Harness's
+  browser-network IP (or `superagent-browser` subnet) in the project's
+  dev-origin config—or add it temporarily and revert before committing.
+- **Sidecar egress and SSRF rules:** Kitesurf blocks private/RFC1918 IPs by
+  default, and the Chromium-behind-Squid example routes all HTTP traffic
+  through Squid (which denies non-CONNECT requests and `private_nets`). If
+  Chromium needs to reach a dev server on `deepseek-harness` alongside the
+  egress overlay, add `--proxy-bypass-list=<harness-browser-ip>` (or the
+  `superagent-browser` subnet, never all RFC1918 space) to Chromium's
+  `command:` so LAN and metadata addresses remain blocked. Keep DSH's own Web
+  relay off `superagent-browser` as required above.
