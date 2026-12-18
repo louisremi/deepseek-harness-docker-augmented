@@ -1728,6 +1728,8 @@ in_container "${cdp_c}" '
   grep -qF "## Browser sidecar" "${agents_dir}/AGENTS.md"
   grep -qF "connectOverCDP(\"'"${cdp_url}"'\")" "${agents_dir}/AGENTS.md"
   grep -qF "connect_over_cdp(\"'"${cdp_url}"'\")" "${agents_dir}/AGENTS.md"
+  grep -qF "0.0.0.0" "${agents_dir}/AGENTS.md"
+  grep -qF "allowedDevOrigins" "${agents_dir}/AGENTS.md"
   if grep -qF "127.0.0.1:9222" "${agents_dir}/AGENTS.md"; then echo "local CDP endpoint advertised" >&2; exit 1; fi
   if grep -qF "noVNC" "${agents_dir}/AGENTS.md"; then echo "noVNC advertised" >&2; exit 1; fi
   if grep -qF "Host\` header" "${agents_dir}/AGENTS.md"; then echo "Host-header hint on a ws:// URL" >&2; exit 1; fi

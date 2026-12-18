@@ -394,6 +394,17 @@ if ! is_info_cmd "$@"; then
           printf '%s\n' "  at \`${DSH_BROWSER_CDP_URL}\`."
           printf '%s\n' "- Connect from Playwright with \`connectOverCDP(\"${DSH_BROWSER_CDP_URL}\")\`"
           printf '%s\n' "  (Node) or \`connect_over_cdp(\"${DSH_BROWSER_CDP_URL}\")\` (Python)."
+          printf '%s\n' "- The browser runs in a separate container, so \`localhost\` inside it is the"
+          printf '%s\n' "  sidecar, not this container. To open a server started here, bind it to"
+          printf '%s\n' "  \`0.0.0.0\` and navigate the browser to this container's IP on the shared"
+          printf '%s\n' "  browser network (check \`ip -4 addr\`)."
+          printf '%s\n' "- Dev servers that restrict cross-origin dev requests (such as Next.js"
+          printf '%s\n' "  \`allowedDevOrigins\`, which blocks \`/_next/*\` and leaves SSR pages"
+          printf '%s\n' "  unhydrated, or Vite \`server.allowedHosts\`) may reject requests via a"
+          printf '%s\n' "  container IP or name. Prefer a production build/server (e.g."
+          printf '%s\n' "  \`next build && next start\`) for screenshots and UI checks; if dev mode is"
+          printf '%s\n' "  required, temporarily allow the container IP and revert the config before"
+          printf '%s\n' "  committing."
           # The DevTools `Host` check only matters for an http(s) URL naming a
           # host (an IP literal or localhost always passes).
           cdp_host="${DSH_BROWSER_CDP_URL#*://}"; cdp_host="${cdp_host%%/*}"; cdp_host="${cdp_host%%:*}"
