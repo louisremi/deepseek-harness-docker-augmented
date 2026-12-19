@@ -10,7 +10,7 @@
     "@xbzbing/dsh-git-panel": "1.22.4",
     "dsh-plugin-chrome-controller": "github:cyberofficial/dsh-plugin-chrome-controller#48e453ad714fc6c158986e82d8d46e0ec77b4b44",
     "dsh-plugin-subscriptions": "0.11.1",
-    "dshmarket": "1.88.3"
+    "dshmarket": "1.88.4"
   },
   "dshPlugins": {
     "enabled": ["@louisremi/dsh-github-login", "@louisremi/dsh-oidc-login"]
